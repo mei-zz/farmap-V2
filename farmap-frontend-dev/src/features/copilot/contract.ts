@@ -132,7 +132,7 @@ export type CopilotRouteResult = {
   contextVersion?: number;
   memoryId?: string;
   memoryScope?: "USER" | "FARM" | "FIELD";
-  memoryType?: "USER_PREFERENCE" | "FARM_PREFERENCE" | "FIELD_PREFERENCE" | "OPERATING_CONSTRAINT" | "COMMUNICATION_PREFERENCE";
+  memoryType?: "USER_PREFERENCE" | "FARM_PREFERENCE" | "FIELD_PREFERENCE" | "OPERATING_CONSTRAINT" | "COMMUNICATION_PREFERENCE" | "ORCHARD_PROFILE";
   relevantLongTermMemories?: CopilotMemoryView[];
   originalQuery?: string;
   normalizedQuery?: string;
@@ -161,8 +161,11 @@ export type CopilotConversationTurn = {
   message: string;
   intent?: CopilotIntent;
   createdAt?: string;
+  traceId?: string;
   responseMetadata?: {
     schemaVersion?: number;
+    /** Ordered public parts persisted by the presentation emitter. */
+    messageParts?: unknown[];
     uiBlocks?: unknown[];
     presentation?: unknown;
     knowledgeCount?: number | null;
