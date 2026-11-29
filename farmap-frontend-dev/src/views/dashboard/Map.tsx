@@ -16,7 +16,7 @@ import Window from "@/components/Window";
 import { getMonitorAccessToken, getMonitorPreview } from "../monitor/monitorService";
 import type { FarmCamera } from "@/features/farm/cameras";
 import { cameraBindingLabel, cameraSourceLabel, selectedCameraContext } from "@/features/farm/cameras";
-import type { MaturityParcel } from "@/features/maturity/service";
+import { stageLabel, type MaturityParcel } from "@/features/maturity/service";
 import { maturityMapColor, maturityShapes, type Coordinate } from "@/features/maturity/geometry";
 import MaturitySchematic from "@/features/maturity/MaturitySchematic";
 import { useCopilotStore } from "@/store/copilot";
@@ -483,7 +483,7 @@ export default function MapContainer(props: MapProps) {
       );
 
       // Legacy / maturity baseline outline
-      if (maturityParcels || partitionMode === "none" || voronoiCells.length === 0) {
+      if (partitionMode === "none" || voronoiCells.length === 0) {
         if (pathArr.length >= 3) {
           const polygon = new api.Polygon();
           polygon.setOptions({
@@ -543,11 +543,17 @@ export default function MapContainer(props: MapProps) {
         const baseFillOpacity = !isFilterMatch ? 0.1 : isHighlighted ? 0.54 : 0.34;
         const baseStrokeOpacity = !isFilterMatch ? 0.25 : isHighlighted ? 0.96 : 0.72;
 
+        const cellParcel = maturityParcels?.find((p) => p.fieldId === cell.fieldId);
+        const cellFill = maturityParcels
+          ? cellParcel && cellParcel.stage && cellParcel.stage !== "UNKNOWN"
+            ? maturityMapColor(cellParcel.stage)
+            : "#94a3b8"
+          : tone.fill;
         const cellPolygons: AMap.Polygon[] = [];
         for (const ring of cell.polygons) {
           const poly = new api.Polygon({
             path: ring as [number, number][],
-            fillColor: tone.fill,
+            fillColor: cellFill,
             fillOpacity: baseFillOpacity,
             strokeColor: isHighlighted ? "#ecfdf5" : tone.stroke,
             strokeOpacity: baseStrokeOpacity,
@@ -609,11 +615,16 @@ export default function MapContainer(props: MapProps) {
           const isSelected = selectedFieldId === field.fieldId;
           const tone = TONE_PALETTE[fieldTone(field.fieldId)];
           const code = shortFieldCode(field.name);
-          const text = camCount > 0 ? `${code} · ${camCount}路` : code;
+          const badgeParcel = maturityParcels?.find((p) => p.fieldId === field.fieldId);
+          const text = maturityParcels
+            ? `${code} · ${badgeParcel?.stage ? stageLabel(badgeParcel.stage) : "未评估"}`
+            : camCount > 0
+              ? `${code} · ${camCount}路`
+              : code;
           const badge = new api.Marker({
             position: new api.LngLat(field.longitude!, field.latitude!),
             title: field.name,
-            content: `<div style="display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:${isSelected ? "rgba(16,185,129,0.95)" : "rgba(10,25,18,0.84)"};color:#fff;border:1.5px solid ${isSelected ? "#ecfdf5" : tone.stroke};font-size:11px;font-weight:700;letter-spacing:.02em;box-shadow:0 2px 10px rgba(0,0,0,.45);white-space:nowrap;cursor:pointer;backdrop-filter:blur(4px);">${escapeHtml(text)}</div>`,
+            content: `<div style="display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:${isSelected ? "rgba(16,185,129,0.95)" : "rgba(10,25,18,0.84)"};color:#fff;border:1.5px solid ${isSelected ? "#ecfdf5" : tone.stroke};font-size:11px;font-weight:700;letter-spacing:.02em;box-shadow:0 2px 10px rgba(0,0,0,.45);white-space:nowrap;cursor:pointer;backdrop-filter:blur(4px);width:max-content;">${escapeHtml(text)}</div>`,
             zIndex: isSelected ? 150 : 120,
           });
           badge.on("click", () => onFieldSelect?.(field.fieldId));
@@ -701,7 +712,7 @@ export default function MapContainer(props: MapProps) {
     if (maturityParcels) {
       drawPolygon(amap);
       const api = amapApiRef.current;
-      if (api) {
+      if (api && partitionMode !== "fields") {
         for (const shape of shapes) {
           const color = maturityMapColor(maturityParcels[shape.parcelIndex].stage);
           const selected = selectedMaturity === shape.parcelIndex;
@@ -724,7 +735,8 @@ export default function MapContainer(props: MapProps) {
             dot.style.cssText = `display:inline-block;width:${selectedMaturity === index ? 18 : 12}px;height:${selectedMaturity === index ? 18 : 12}px;border-radius:50%;background:${color};border:2px solid white;box-shadow:0 0 0 2px ${color}`;
             const caption = document.createElement("span");
             caption.textContent = parcel.name || "观测位置";
-            caption.style.cssText = "background:white;padding:2px 4px;border-radius:3px;font-size:12px";
+            caption.style.cssText = "background:white;padding:2px 4px;border-radius:3px;font-size:12px;white-space:nowrap;width:max-content";
+            markerContent.style.cssText = "display:inline-flex;align-items:center;gap:4px;white-space:nowrap;width:max-content";
             markerContent.append(dot, caption);
             const marker = new api.Marker({
               position: new api.LngLat(parcel.longitude!, parcel.latitude!),

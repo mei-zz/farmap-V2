@@ -678,7 +678,7 @@ export default function SpatialWorkspace() {
               infoKey={info}
               modeKey={layer === "maturity" ? "monitor" : layer}
               basemap={basemap}
-              partitionMode={layer === "monitor" ? partitionMode : "none"}
+              partitionMode={layer === "crop" ? "none" : layer === "maturity" ? "fields" : partitionMode}
               showCameraLabels={showCameraLabels}
               selectedFieldId={inspectedField?.fieldId}
               selectedCameraId={activeCamera?.cameraId}
@@ -690,11 +690,7 @@ export default function SpatialWorkspace() {
                 mapControlRef.current = api;
               }}
               maturityParcels={layer === "maturity" ? maturityParcels : undefined}
-              demoMaturityGeometry={
-                layer === "maturity" &&
-                maturity?.topology === "DEMO" &&
-                (maturity.mode === "FARM" || fields.length > 0)
-              }
+              demoMaturityGeometry={false}
               selectedMaturity={maturityIndex}
               onMaturitySelect={setMaturityIndex}
               slider={{
