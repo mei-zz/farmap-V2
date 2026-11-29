@@ -270,6 +270,7 @@ function MaturityOverview({ block, onOpenAnalysis }: ContentProps) {
 
 function InspectionProgress({ block }: ContentProps) {
   const counts = block.data?.inspection;
+  const samples = block.data?.samples ?? [];
   if (!counts) return <p role="status">{block.status === "failed" ? "巡检未完成" : "正在核对可观测范围…"}</p>;
   return <div className="farmap-inspection" aria-label="巡检统计">
     {counts.total > 0 ? <progress aria-label="已处理画面来源" value={counts.processed} max={counts.total} /> : <p>当前范围暂无可用画面来源。</p>}
@@ -278,6 +279,17 @@ function InspectionProgress({ block }: ContentProps) {
       <span>取得画面 <b>{counts.captured}</b></span>
       <span>有效识别 <b>{counts.valid}</b></span>
     </div>
+    {samples.length > 0 && <div className="farmap-inspection__samples" aria-label="已采集摄像头画面">
+      {samples.map((sample, index) => <figure key={`${sample.cameraId ?? sample.cameraName}-${index}`}>
+        {sample.imageUrl && <img src={sample.imageUrl} alt={`${sample.cameraName}采集画面`} loading="lazy" referrerPolicy="no-referrer" />}
+        <figcaption>
+          {sample.cameraName}
+          {sample.stage && sample.stage !== "UNKNOWN" ? ` · ${maturityStages[sample.stage].label}` : ""}
+          {typeof sample.confidence === "number" ? ` · 置信度 ${Math.round(sample.confidence * 100)}%` : ""}
+          {typeof sample.qualityScore === "number" ? ` · 画质 ${Math.round(sample.qualityScore * 100)}%` : ""}
+        </figcaption>
+      </figure>)}
+    </div>}
   </div>;
 }
 

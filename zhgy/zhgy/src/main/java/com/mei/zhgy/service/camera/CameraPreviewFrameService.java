@@ -62,7 +62,7 @@ public class CameraPreviewFrameService {
             @Value("${farmap.camera.preview.worker:pi-runtime/capture-preview.mjs}") String worker,
             @Value("${farmap.camera.preview.max-concurrency:4}") int maxConcurrency,
             @Value("${farmap.camera.preview.acquire-timeout-ms:20000}") long acquireTimeoutMs,
-            @Value("${farmap.camera.preview.timeout-ms:50000}") long processTimeoutMs,
+            @Value("${farmap.camera.preview.timeout-ms:65000}") long processTimeoutMs,
             @Value("${farmap.camera.preview.ready-timeout-ms:24000}") long readyTimeoutMs,
             @Value("${farmap.camera.preview.max-frame-bytes:6291456}") int maxFrameBytes) {
         this.previews = previews;

@@ -555,16 +555,29 @@ public class AgriculturalToolRegistry {
         for (String stage : stages) groups.add(new ArrayList<>());
         for (Object value : parcels) {
             if (!(value instanceof Map<?, ?> parcel) || parcel.get("fieldId") == null
-                    || !(parcel.get("name") instanceof String name) || !(parcel.get("observations") instanceof List<?> observations)) continue;
-            int[] counts = new int[stages.size()];
-            int total = 0;
-            for (Object raw : observations) if (raw instanceof Map<?, ?> observation && "SUCCESS".equals(observation.get("status"))) {
-                int index = stages.indexOf(String.valueOf(observation.get("stage")));
-                if (index >= 0) { counts[index]++; total++; }
+                    || !(parcel.get("name") instanceof String name)) continue;
+            double[] values = new double[stages.size()];
+            double total = 0;
+            if (parcel.get("stageCounts") instanceof Map<?, ?> distribution) {
+                for (int index = 0; index < stages.size(); index++) {
+                    double share = number(distribution.get(stages.get(index)));
+                    if (share > 0) { values[index] = share; total += share; }
+                }
             }
-            if (total == 0) continue;
+            if (total <= 0 && parcel.get("observations") instanceof List<?> observations) {
+                int count = 0;
+                for (Object raw : observations) if (raw instanceof Map<?, ?> observation && "SUCCESS".equals(observation.get("status"))) {
+                    int index = stages.indexOf(String.valueOf(observation.get("stage")));
+                    if (index >= 0) { values[index] += 1; count++; }
+                }
+                if (count > 0) {
+                    for (int index = 0; index < stages.size(); index++) values[index] = 100D * values[index] / count;
+                    total = 100;
+                }
+            }
+            if (total <= 0) continue;
             for (int index = 0; index < stages.size(); index++) {
-                groups.get(index).add(Map.of("label", name, "value", 100D * counts[index] / total));
+                groups.get(index).add(Map.of("label", name, "value", values[index]));
             }
             if (groups.get(0).size() == 20) break;
         }
@@ -579,12 +592,22 @@ public class AgriculturalToolRegistry {
     private ToolReply inspectionProgress(String key, FarmMaturityService.ScanProgress progress, String status) {
         return new ToolReply(null, data("componentType", "FarmInspectionProgress", "blockKey", key,
                 "title", "农场巡检进度", "status", status, "data", data("total", progress.total(),
-                        "processed", progress.processed(), "captured", progress.captured(), "valid", progress.valid())), false);
+                        "processed", progress.processed(), "captured", progress.captured(), "valid", progress.valid(),
+                        "samples", progress.samples())), false);
     }
 
     private static Map<String, Object> data(Object... entries) {
         Map<String, Object> result = new LinkedHashMap<>();
         for (int i = 0; i < entries.length; i += 2) if (entries[i + 1] != null) result.put((String) entries[i], entries[i + 1]);
         return result;
+    }
+
+    private static double number(Object value) {
+        if (value instanceof Number number) return number.doubleValue();
+        if (value instanceof String text) {
+            try { return Double.parseDouble(text.trim()); }
+            catch (NumberFormatException ignored) { return 0; }
+        }
+        return 0;
     }
 }

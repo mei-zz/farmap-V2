@@ -102,6 +102,94 @@ async function hasScenePixels(probe, jpeg) {
   }, jpeg.toString('base64'));
 }
 
+async function hasVisiblePixels(probe, jpeg) {
+  if (!Buffer.isBuffer(jpeg) || jpeg.length < 1_024) return false;
+  return probe.evaluate(async (encoded) => {
+    const sample = new Image();
+    sample.src = 'data:image/jpeg;base64,' + encoded;
+    await sample.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 48;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(sample, 0, 0, 48, 32);
+    const { data } = ctx.getImageData(0, 0, 48, 32);
+    let sum = 0;
+    let sumSq = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const luma = .21 * data[i] + .72 * data[i + 1] + .07 * data[i + 2];
+      sum += luma;
+      sumSq += luma * luma;
+    }
+    const count = data.length / 4;
+    const mean = sum / count;
+    const variance = sumSq / count - mean * mean;
+    return mean > 6 && variance > 12;
+  }, jpeg.toString('base64')).catch(() => false);
+}
+
+async function capturePlayerFrame(page, probe, timeout) {
+  const deadline = Date.now() + timeout;
+  let best = null;
+  let bestVisible = false;
+  while (Date.now() < deadline) {
+    const payload = await page.evaluate(() => new Promise((resolve) => {
+      if (typeof window.decoder === 'undefined' || !window.decoder) {
+        resolve(null);
+        return;
+      }
+      let settled = false;
+      const finish = (value) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+      const timer = setTimeout(() => finish(null), 3_500);
+      try {
+        // The EZUIKit player owns the decoded frame. Its capture API returns
+        // the frame bytes directly, avoiding WebGL/CSS screenshot pitfalls.
+        window.decoder.capturePicture(0, 'frame', (data) => {
+          clearTimeout(timer);
+          if (!data || !data.fileUint8Array) {
+            finish(null);
+            return;
+          }
+          const bytes = data.fileUint8Array instanceof Uint8Array
+            ? data.fileUint8Array
+            : new Uint8Array(data.fileUint8Array);
+          if (bytes.length < 8 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) {
+            finish(null);
+            return;
+          }
+          let binary = '';
+          const chunk = 0x8000;
+          for (let index = 0; index < bytes.length; index += chunk) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+          }
+          finish({ base64: btoa(binary), length: bytes.length });
+        }, true);
+      } catch {
+        finish(null);
+      }
+    })).catch(() => null);
+
+    if (payload?.base64) {
+      const buffer = Buffer.from(payload.base64, 'base64');
+      if (buffer.length >= 8 && buffer[0] === 0xFF && buffer[1] === 0xD8
+          && buffer[buffer.length - 2] === 0xFF && buffer[buffer.length - 1] === 0xD9) {
+        if (!best || buffer.length > best.length) best = buffer;
+        if (buffer.length >= 8_000 && await hasVisiblePixels(probe, buffer)) {
+          bestVisible = true;
+          return buffer;
+        }
+      }
+    }
+    await wait(700);
+  }
+  return bestVisible ? best : null;
+}
+
 async function loginVisible(page) {
   for (const frame of page.frames()) {
     try {
@@ -207,7 +295,7 @@ const watchdog = setTimeout(() => {
   if (browser) browser.close().catch(() => {}).finally(exit);
   else exit();
   setTimeout(exit, 1_000);
-}, Math.min(45_000, readyTimeout + 15_000));
+}, Math.min(60_000, readyTimeout + 36_000));
 
 try {
   const url = await previewUrl();
@@ -217,19 +305,24 @@ try {
   const page = await context.newPage();
   const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 12_000 });
   if (!response?.ok()) throw new Error('PREVIEW_UNAVAILABLE');
-  const start = Date.now();
-  const attemptedPlayback = new WeakSet();
-  let frame;
-  while (!frame && Date.now() - start < readyTimeout) {
-    if (await loginVisible(page).catch(() => false)) {
-      throw new Error('LOGIN_REQUIRED');
+  // Prefer the vendor player's own capture API. The fallback screenshot path
+  // remains for pages that do not expose EZUIKit's decoder.
+  let frame = await capturePlayerFrame(page, probe, Math.min(12_000, readyTimeout));
+  if (!frame) {
+    const start = Date.now();
+    const screenshotBudget = Math.min(20_000, readyTimeout);
+    const attemptedPlayback = new WeakSet();
+    while (!frame && Date.now() - start < screenshotBudget) {
+      if (await loginVisible(page).catch(() => false)) {
+        throw new Error('LOGIN_REQUIRED');
+      }
+      for (const player of page.frames().slice(0, 16)) {
+        // Player iframes can be replaced during startup. Try the new frame on the next pass.
+        frame = await renderedFrame(page, probe, player, Date.now() - start, attemptedPlayback).catch(() => null);
+        if (frame) break;
+      }
+      if (!frame) await wait(350);
     }
-    for (const player of page.frames().slice(0, 16)) {
-      // Player iframes can be replaced during startup. Try the new frame on the next pass.
-      frame = await renderedFrame(page, probe, player, Date.now() - start, attemptedPlayback).catch(() => null);
-      if (frame) break;
-    }
-    if (!frame) await wait(350);
   }
   if (!frame) throw new Error('MEDIA_TIMEOUT');
   await new Promise((resolve, reject) => process.stdout.write(frame, (error) => error ? reject(error) : resolve()));

@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.client.RestClientResponseException;
+import com.mei.zhgy.service.storage.TencentCosStorageService;
 import java.nio.file.*;
 import java.time.Instant;
 import java.util.*;
@@ -25,6 +26,7 @@ public class CameraSnapshotProvider {
     @Value("${zhgy.upload.base-url:http://localhost:24009/uploads}") private String uploadBaseUrl;
     private final FarmCameraService farmCameraService;
     private CameraPreviewFrameService previewFrames;
+    private TencentCosStorageService cosStorage;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Map<String, Long> lastCaptureAt = new ConcurrentHashMap<>();
@@ -41,6 +43,8 @@ public class CameraSnapshotProvider {
     }
     @Autowired
     public void setPreviewFrames(CameraPreviewFrameService previewFrames) { this.previewFrames = previewFrames; }
+    @Autowired(required = false)
+    public void setCosStorage(TencentCosStorageService cosStorage) { this.cosStorage = cosStorage; }
 
     public record Snapshot(String imageUrl, String capturedAt, String source) {}
     public static class CaptureRateLimitException extends IllegalStateException {
@@ -73,7 +77,7 @@ public class CameraSnapshotProvider {
             if (previewFrames != null) {
                 try {
                     byte[] frame = previewFrames.capture(camera);
-                    StoredImage stored = storeImage(frame, ".jpg");
+                    StoredImage stored = storeImage(frame, ".jpg", camera);
                     return new Snapshot(stored.url(), Instant.now().toString(), "HIKVISION_PREVIEW_FRAME");
                 } catch (IllegalStateException | java.io.IOException previewFailure) {
                     failure = new IllegalStateException("未能从实时预览取得可用画面", previewFailure);
@@ -140,7 +144,7 @@ public class CameraSnapshotProvider {
                 if (explicitOffline(json)) throw new CameraOfflineException();
                 throw new IllegalStateException(json.path("message").asText("该摄像头暂时无法抓取当前画面"));
             }
-            StoredImage stored = downloadToUploadBoundary(url);
+            StoredImage stored = downloadToUploadBoundary(url, camera);
             return new Snapshot(stored.url(), Instant.now().toString(), "HIKVISION_REMOTE_CAPTURE");
         } catch (RestClientResponseException error) {
             try {
@@ -178,7 +182,7 @@ public class CameraSnapshotProvider {
         return accessToken;
     }
 
-    private StoredImage downloadToUploadBoundary(String imageUrl) throws Exception {
+    private StoredImage downloadToUploadBoundary(String imageUrl, FarmCamera camera) throws Exception {
         ResponseEntity<byte[]> image = restTemplate.getForEntity(imageUrl, byte[].class);
         byte[] bytes = image.getBody();
         if (!image.getStatusCode().is2xxSuccessful() || bytes == null || bytes.length == 0) {
@@ -189,12 +193,20 @@ public class CameraSnapshotProvider {
         }
         MediaType contentType = image.getHeaders().getContentType();
         String extension = contentType != null && MediaType.IMAGE_PNG.isCompatibleWith(contentType) ? ".png" : ".jpg";
-        return storeImage(bytes, extension);
+        return storeImage(bytes, extension, camera);
     }
 
-    private StoredImage storeImage(byte[] bytes, String extension) throws java.io.IOException {
+    private StoredImage storeImage(byte[] bytes, String extension, FarmCamera camera) throws java.io.IOException {
         if (bytes == null || bytes.length == 0 || bytes.length > 10 * 1024 * 1024L) {
             throw new IllegalStateException("抓拍图片为空或超过 10MB");
+        }
+        if (cosStorage != null && cosStorage.configured()) {
+            try {
+                TencentCosStorageService.UploadResult uploaded = cosStorage.uploadFrame(bytes, camera);
+                return new StoredImage(uploaded.url(), uploaded.objectKey());
+            } catch (Exception error) {
+                log.warn("摄像头画面上传 COS 失败，回退本地存储，cameraId={}", camera.cameraId(), error);
+            }
         }
         Path root = Paths.get(uploadDir).toAbsolutePath().normalize();
         Files.createDirectories(root);

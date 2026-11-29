@@ -634,7 +634,9 @@ public class CopilotApplicationService {
         boolean farmScope = containsAny(lower, "全农场", "整个农场", "全园", "全果园", "成熟度分布", "整个果园", "whole farm");
         boolean imageScope = !farmScope && !images.isEmpty() && (containsAny(lower, "图片", "照片", "图中", "这张图", "image", "photo") || !containsAny(lower, "农场", "果园", "地块", "摄像头", "监控", "farm", "field", "camera"));
         boolean cameraScope = !farmScope && !imageScope && containsAny(lower, "摄像头", "监控", "camera");
-        boolean fieldScope = !farmScope && !imageScope && !cameraScope && containsAny(lower, "地块", "田块", "field");
+        boolean fieldScope = !farmScope && !imageScope && !cameraScope
+                && (containsAny(lower, "地块", "田块", "片区", "核心区", "监测区", "field")
+                || lower.matches(".*l-\\d+.*"));
         List<String> cameraIds = new ArrayList<>();
         if (cameraScope) {
             if (maturityCameras == null) { maturityGuidance(request, routed, userId, emitter, "摄像头目录暂不可用，请稍后重试。"); return; }
@@ -672,6 +674,24 @@ public class CopilotApplicationService {
             if (cameraIds.isEmpty()) { maturityGuidance(request, routed, userId, emitter, "请指定或选择当前农场中的摄像头。"); return; }
         }
         String fieldId = fieldScope && routed.getResolvedContext() != null ? routed.getResolvedContext().getFieldId() : null;
+        if (fieldScope && (fieldId == null || fieldId.isBlank()) && maturityCameras != null) {
+            var inventory = maturityCameras.list(farmId, userId);
+            var matches = inventory.stream()
+                    .filter(camera -> camera.fieldName() != null && !camera.fieldName().isBlank() && camera.fieldId() != null)
+                    .filter(camera -> {
+                        String fieldName = camera.fieldName().toLowerCase(Locale.ROOT);
+                        String shortCode = fieldName.split("\\s+")[0];
+                        return lower.contains(fieldName) || lower.contains(shortCode);
+                    })
+                    .map(camera -> camera.fieldId())
+                    .distinct()
+                    .toList();
+            if (matches.size() == 1) fieldId = matches.get(0);
+            else if (matches.size() > 1) {
+                maturityGuidance(request, routed, userId, emitter, "该名称对应多个地块，请指定 L-01、L-02 等片区编号。");
+                return;
+            }
+        }
         if (fieldScope && (fieldId == null || fieldId.isBlank())) { maturityGuidance(request, routed, userId, emitter, "请先选择要分析的地块。"); return; }
         String kind = imageScope ? "IMAGE" : cameraScope ? "CAMERA" : fieldScope ? "FIELD" : "FARM";
         performInspection(request, routed, userId, emitter, farmId, fieldId, cameraIds, imageScope ? images : List.of(), mode, kind);
@@ -692,7 +712,13 @@ public class CopilotApplicationService {
         try {
             report = maturityService.analyze(farmId, userId, cameraIds, fieldId, images, mode, kind, update -> {
                 if (progress == null) return;
-                progress.put("data", Map.of("total", update.total(), "processed", update.processed(), "captured", update.captured(), "valid", update.valid()));
+                Map<String, Object> progressData = new java.util.LinkedHashMap<>();
+                progressData.put("total", update.total());
+                progressData.put("processed", update.processed());
+                progressData.put("captured", update.captured());
+                progressData.put("valid", update.valid());
+                progressData.put("samples", update.samples());
+                progress.put("data", progressData);
                 if (!progressDeliveryFailed[0]) try {
                     updateArtifact(emitter, progress, "loading");
                     if (update.parcels() != null) emitBlock(emitter, "FarmMaturityCard", "农场成熟度分布", null,

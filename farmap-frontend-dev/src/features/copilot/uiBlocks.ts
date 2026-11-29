@@ -63,8 +63,9 @@ export type ChartSeries = {
 export type ChartThreshold = { label: string; value: number; unit?: string; axis?: "left" | "right"; seriesLabel?: string };
 export type ClarificationField = { id: string; label: string; required?: boolean; options?: { label: string; value: string }[] };
 export type MaturityStage = "UNRIPE" | "TURNING" | "RIPE" | "OVER_RIPE" | "MIXED" | "UNKNOWN";
-export type MaturityObservation = { cameraId?: string; cameraName: string; stage: MaturityStage; reason?: string; capturedAt?: string; imageUrl?: string; source?: string; quality?: string; status?: string; label?: string };
-export type MaturityParcel = { fieldId?: string; cameraId?: string; name: string; latitude?: number; longitude?: number; stage: MaturityStage; reason?: string; observations: MaturityObservation[] };
+export type MaturityStageCounts = Partial<Record<"UNRIPE" | "TURNING" | "RIPE" | "OVER_RIPE", number>>;
+export type MaturityObservation = { cameraId?: string; cameraName: string; stage: MaturityStage; reason?: string; capturedAt?: string; imageUrl?: string; source?: string; quality?: string; qualityScore?: number; confidence?: number; stageCounts?: MaturityStageCounts; visibleFruitCount?: number; status?: string; label?: string };
+export type MaturityParcel = { fieldId?: string; cameraId?: string; name: string; latitude?: number; longitude?: number; stage: MaturityStage; stageCounts?: MaturityStageCounts; confidence?: number; qualityScore?: number; cameraCount?: number; validCameraCount?: number; reason?: string; observations: MaturityObservation[] };
 export type AgentWeather = {
   farmName?: string; observedAt?: string; condition?: string; temperature?: string; humidity?: string;
   windDirection?: string; windPower?: string; source?: string;
@@ -113,6 +114,7 @@ export type BlockData = {
   from?: string;
   to?: string;
   inspection?: { total: number; processed: number; captured: number; valid: number };
+  samples?: MaturityObservation[];
   diagnosisId?: string;
   question?: string;
   originalRequest?: string;
@@ -491,15 +493,8 @@ function parseData(raw: unknown): BlockData | undefined {
       const stage = stages.find((value) => value === parcel.stage) ?? "UNKNOWN";
       const latitude = typeof parcel.latitude === "number" && Number.isFinite(parcel.latitude) && Math.abs(parcel.latitude) <= 90 ? parcel.latitude : undefined;
       const longitude = typeof parcel.longitude === "number" && Number.isFinite(parcel.longitude) && Math.abs(parcel.longitude) <= 180 ? parcel.longitude : undefined;
-      const observations = list(parcel.observations, 100, (entry) => {
-        const observation = record(entry);
-        const cameraName = string(observation?.cameraName);
-        if (!observation || !cameraName) return undefined;
-        let imageUrl: string | undefined;
-        try { const url = new URL(String(observation.imageUrl)); if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) imageUrl = url.href; } catch { /* ignore invalid image URLs */ }
-        return { cameraId: uiId(observation.cameraId), cameraName, stage: stages.find((value) => value === observation.stage) ?? (observation.stage === "OVERRIPE" ? "OVER_RIPE" : "UNKNOWN"), reason: string(observation.reason, 2000), capturedAt: date(observation.capturedAt), imageUrl, source: uiId(observation.source), quality: string(observation.quality, 60), status: string(observation.status, 60), label: string(observation.label ?? observation.phenologyStage ?? observation.growthStage, 120) };
-      });
-      return { fieldId: uiId(parcel.fieldId), cameraId: uiId(parcel.cameraId), name, latitude, longitude, stage, reason: string(parcel.reason, 2000), observations };
+      const observations = list(parcel.observations, 100, parseMaturityObservation);
+      return { fieldId: uiId(parcel.fieldId), cameraId: uiId(parcel.cameraId), name, latitude, longitude, stage, stageCounts: parseStageCounts(parcel.stageCounts), confidence: numberInRange(parcel.confidence, 0, 1), qualityScore: numberInRange(parcel.qualityScore, 0, 1), cameraCount: integerInRange(parcel.cameraCount, 0, 1000), validCameraCount: integerInRange(parcel.validCameraCount, 0, 1000), reason: string(parcel.reason, 2000), observations };
     }),
     items: list(input.items, 30, parseItem),
     metrics: list(input.metrics, 12, parseItem),
@@ -582,6 +577,7 @@ function parseData(raw: unknown): BlockData | undefined {
     taskFilter: (["active", "pending", "in-progress", "completed"] as const).find((value) => value === input.taskFilter),
     from: localDay(input.from), to: localDay(input.to),
     inspection: parseInspection(input),
+    samples: list(input.samples, 12, parseMaturityObservation),
     question: string(input.question, 600), originalRequest: string(input.originalRequest, 1200),
     phenologyTimeline: parsePhenologyTimeline(input.phenologyTimeline),
     sprayWeather: parseSprayWeather(input),
@@ -838,6 +834,51 @@ function parseInspection(input: Record<string, unknown>): BlockData["inspection"
     || ![total, processed, captured, valid].every(Number.isSafeInteger) || valid < 0
     || valid > captured || captured > processed || processed > total) return undefined;
   return { total, processed, captured, valid };
+}
+
+function parseStageCounts(value: unknown): MaturityStageCounts | undefined {
+  const input = record(value);
+  if (!input) return undefined;
+  const result: MaturityStageCounts = {};
+  let any = false;
+  for (const stage of ["UNRIPE", "TURNING", "RIPE", "OVER_RIPE"] as const) {
+    const share = numberInRange(input[stage], 0, 100);
+    if (share !== undefined) {
+      result[stage] = share;
+      any = true;
+    }
+  }
+  return any ? result : undefined;
+}
+
+function parseMaturityObservation(entry: unknown): MaturityObservation | undefined {
+  const observation = record(entry);
+  const cameraName = string(observation?.cameraName);
+  if (!observation || !cameraName) return undefined;
+  const stages: MaturityStage[] = ["UNRIPE", "TURNING", "RIPE", "OVER_RIPE", "MIXED", "UNKNOWN"];
+  let imageUrl: string | undefined;
+  try {
+    const url = new URL(String(observation.imageUrl));
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) imageUrl = url.href;
+  } catch {
+    // Ignore invalid image URLs.
+  }
+  return {
+    cameraId: uiId(observation.cameraId),
+    cameraName,
+    stage: stages.find((value) => value === observation.stage) ?? (observation.stage === "OVERRIPE" ? "OVER_RIPE" : "UNKNOWN"),
+    reason: string(observation.reason, 2000),
+    capturedAt: date(observation.capturedAt),
+    imageUrl,
+    source: uiId(observation.source),
+    quality: string(observation.quality, 60),
+    qualityScore: numberInRange(observation.qualityScore, 0, 1),
+    confidence: numberInRange(observation.confidence, 0, 1),
+    stageCounts: parseStageCounts(observation.stageCounts),
+    visibleFruitCount: integerInRange(observation.visibleFruitCount, 0, 1_000_000),
+    status: string(observation.status, 60),
+    label: string(observation.label ?? observation.phenologyStage ?? observation.growthStage, 120),
+  };
 }
 
 /** Detail hrefs are app routes, never arbitrary URLs from an event. */

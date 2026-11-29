@@ -32,7 +32,9 @@ public class FarmMaturityService {
     void setPresentationDataEnabled(boolean enabled) { this.presentationDataEnabled = enabled; }
     private JdbcTemplate jdbc;
     private CameraBindingService bindingService;
+    private MaturityModelAdapter maturityAdapter;
     @Autowired public void setBindingService(CameraBindingService bindingService) { this.bindingService = bindingService; }
+    @Autowired(required = false) public void setMaturityAdapter(MaturityModelAdapter maturityAdapter) { this.maturityAdapter = maturityAdapter; }
     private volatile boolean runSchemaReady;
     @Autowired public void setJdbc(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
@@ -96,14 +98,21 @@ public class FarmMaturityService {
     }
 
     public record ScanProgress(int total, int processed, int captured, int valid,
-                               String farmName, String observedAt, List<Map<String,Object>> parcels) {
+                               String farmName, String observedAt, List<Map<String,Object>> parcels,
+                               List<Map<String,Object>> samples) {
         public ScanProgress(int total, int processed, int captured, int valid) {
-            this(total, processed, captured, valid, null, null, null);
+            this(total, processed, captured, valid, null, null, null, List.of());
+        }
+
+        public ScanProgress(int total, int processed, int captured, int valid,
+                            String farmName, String observedAt, List<Map<String,Object>> parcels) {
+            this(total, processed, captured, valid, farmName, observedAt, parcels, List.of());
         }
 
         public Map<String,Object> distribution(Integer farmId) {
             return map("farmId", farmId, "farmName", farmName, "observedAt", observedAt, "parcels", parcels,
-                    "mode", "FARM", "kind", "MATURITY", "total", total, "processed", processed, "captured", captured, "valid", valid);
+                    "mode", "FARM", "kind", "MATURITY", "total", total, "processed", processed, "captured", captured, "valid", valid,
+                    "samples", samples);
         }
     }
 
@@ -218,7 +227,7 @@ public class FarmMaturityService {
                 if ("SUCCESS".equals(obs.get("status"))) valid++;
                 onProgress.accept(new ScanProgress(total, ++processed, captured, valid));
             }
-            String summary = "巡检 " + total + " 个画面来源，取得 " + captured + " 张画面，有效识别 " + valid + " 条。";
+            String summary = "巡检 " + total + " 个画面来源，取得 " + captured + " 张画面，有效识别 " + valid + " 条；片区结论按置信度×画质加权。";
             if (valid > 0) summary += "结论仅代表画面可见范围。";
             else if (observations.values().stream().anyMatch(value -> "CAPTURE_NOT_CONFIGURED".equals(value.get("status")))) {
                 summary += "摄像头取图服务不可用，当前没有可用于识别的画面。";
@@ -240,9 +249,21 @@ public class FarmMaturityService {
     private ScanProgress scanProgress(int total, int processed, int captured, int valid, boolean distribution,
                                       Integer farmId, String farmName, String observedAt, String mode, String fieldId, List<FarmField> fields,
                                       List<FarmCamera> cameras, Map<String,Map<String,Object>> bindings, Map<String,Map<String,Object>> observations) {
+        List<Map<String,Object>> samples = observations.values().stream()
+                .filter(observation -> observation.get("imageUrl") != null)
+                .limit(12)
+                .map(observation -> map("cameraId", observation.get("cameraId"),
+                        "cameraName", observation.get("cameraName"),
+                        "imageUrl", observation.get("imageUrl"),
+                        "stage", observation.get("stage"),
+                        "status", observation.get("status"),
+                        "qualityScore", observation.get("qualityScore"),
+                        "confidence", observation.get("confidence"),
+                        "capturedAt", observation.get("capturedAt")))
+                .toList();
         return distribution ? new ScanProgress(total, processed, captured, valid, farmName, observedAt,
-                assembleParcels(farmId, mode, fieldId, fields, cameras, bindings, observations))
-                : new ScanProgress(total, processed, captured, valid);
+                assembleParcels(farmId, mode, fieldId, fields, cameras, bindings, observations), samples)
+                : new ScanProgress(total, processed, captured, valid, null, null, null, samples);
     }
 
     private List<Map<String,Object>> assembleParcels(Integer farmId, String resolvedMode, String fieldId, List<FarmField> allFields,
@@ -265,7 +286,27 @@ public class FarmMaturityService {
                     obs.add(observation); assigned.add(camera.cameraId());
                 }
             }
-            if (!obs.isEmpty() || "FIELD".equals(resolvedMode) || "FARM".equals(resolvedMode)) parcels.add(map("fieldId", field.getFieldId(), "name", field.getName(), "latitude", field.getLatitude(), "longitude", field.getLongitude(), "sourceMode", field.getSourceMode(), "scope", demoGroup ? "DEMO_MONITORING_REGION" : null, "topology", demoGroup ? "DEMO" : null, "bindingSource", demoGroup ? "CURATED_PRESENTATION_TOPOLOGY" : null, "stage", aggregateMaps(obs), "reason", demoGroup ? "演示监测分组；分析仅基于实际摄像头画面，不能代表整个地块" : obs.isEmpty() ? "该地块没有已确认绑定的摄像头" : "根据有效画面汇总，仅代表镜头所见", "observations", obs));
+            if (!obs.isEmpty() || "FIELD".equals(resolvedMode) || "FARM".equals(resolvedMode)) {
+                MaturityAggregator.Aggregate aggregate = MaturityAggregator.aggregate(obs);
+                String reason = demoGroup
+                        ? "演示监测分组；分析仅基于实际摄像头画面，不能代表整个地块"
+                        : obs.isEmpty()
+                        ? "该地块没有已确认绑定的摄像头"
+                        : "根据有效画面按置信度×画质加权汇总，仅代表镜头所见";
+                if (aggregate.validCameras() > 0) {
+                    reason += "（有效 " + aggregate.validCameras() + "/" + obs.size() + " 路）";
+                }
+                parcels.add(map("fieldId", field.getFieldId(), "name", field.getName(),
+                        "latitude", field.getLatitude(), "longitude", field.getLongitude(),
+                        "sourceMode", field.getSourceMode(),
+                        "scope", demoGroup ? "DEMO_MONITORING_REGION" : null,
+                        "topology", demoGroup ? "DEMO" : null,
+                        "bindingSource", demoGroup ? "CURATED_PRESENTATION_TOPOLOGY" : null,
+                        "stage", aggregate.stage(), "stageCounts", aggregate.stageCounts(),
+                        "confidence", aggregate.confidence(), "qualityScore", aggregate.qualityScore(),
+                        "cameraCount", obs.size(), "validCameraCount", aggregate.validCameras(),
+                        "reason", reason, "observations", obs));
+            }
         }
         for (FarmCamera camera : selected) if (!assigned.contains(camera.cameraId())) { Map<String,Object> obs = observations.get(camera.cameraId()); parcels.add(map("cameraId", camera.cameraId(), "name", camera.name(), "latitude", camera.latitude(), "longitude", camera.longitude(), "scope", "UNASSIGNED_CAMERA", "stage", obs.get("stage"), "reason", "摄像头未确认真实地块归属；仅表示此画面", "observations", List.of(obs))); }
         return parcels;
@@ -303,6 +344,24 @@ public class FarmMaturityService {
     private Map<String,Object> observeImage(String url, String kind) { Map<String,Object> result = interpretImage(new CameraSnapshotProvider.Snapshot(url, Instant.now().toString(), "USER_UPLOAD"), kind); result.put("cameraName", "上传图片"); return result; }
     private Map<String,Object> interpretImage(CameraSnapshotProvider.Snapshot shot, String kind) {
         Map<String,Object> fallback = map("stage", "UNKNOWN", "label", "UNKNOWN", "reason", "视觉识别不可用或画面不足以判断", "status", "UNAVAILABLE", "quality", "UNKNOWN", "imageUrl", shot.imageUrl(), "capturedAt", shot.capturedAt(), "source", shot.source());
+        if (maturityAdapter != null && "MATURITY".equals(kind)) {
+            try {
+                MaturityModelAdapter.Inference inference = maturityAdapter.infer(shot.imageUrl(), kind, null);
+                if (inference != null) {
+                    boolean success = "SUCCESS".equals(inference.status());
+                    return map("stage", inference.stage(), "label", inference.label(),
+                            "reason", inference.reason(), "status", inference.status(),
+                            "quality", success ? "USABLE" : "INSUFFICIENT",
+                            "qualityScore", inference.qualityScore(),
+                            "confidence", inference.confidence(),
+                            "stageCounts", inference.stageCounts(),
+                            "visibleFruitCount", inference.visibleFruitCount(),
+                            "imageUrl", shot.imageUrl(), "capturedAt", shot.capturedAt(), "source", shot.source());
+                }
+            } catch (Exception ignored) {
+                // Fall through to the legacy single-stage parser for compatibility.
+            }
+        }
         try {
             String instruction = switch (kind) {
                 case "PHENOLOGY" -> "识别照片中可见植物的物候阶段，如萌芽、开花、坐果、果实发育或休眠；阶段不清楚时返回 UNKNOWN。";

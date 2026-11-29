@@ -24,6 +24,8 @@ class FarmMaturityCopilotTest {
         assertEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classify("\u519c\u573a\u54ea\u4e9b\u533a\u57df\u6700\u9002\u5408\u91c7\u6536").intent());
         assertEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classify("analyze CAM-01 camera").intent());
         assertNotEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classify("how to assess camera maturity").intent());
+        assertEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classify("帮我评估一下 L-01 核心区（或整个巫山农场）的脆李成熟度").intent());
+        assertEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classify("帮我评估一下 L-01 核心区脆李成熟度").intent());
         assertEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classifyHybrid("analyze maturity", null, true).finalClassification().intent());
         String request = "请用摄像头画面评估当前农场的果实成熟度，并展示全农场成熟度分布。";
         assertEquals(CopilotIntent.FARM_MATURITY_SCAN, router.classify(request).intent());

@@ -74,6 +74,37 @@ public class TencentCosStorageService {
     }
 
     /**
+     * Uploads a server-side camera frame (remote capture or headless preview
+     * frame) so the vision model receives a stable, signed image URL.
+     */
+    public UploadResult uploadFrame(byte[] bytes, FarmCamera camera) throws IOException {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_IMAGE_SIZE) {
+            throw new IllegalArgumentException("监控画面为空或超过 10MB");
+        }
+        if (!configured()) {
+            throw new IllegalStateException("腾讯云 COS 尚未配置");
+        }
+        boolean png = isPng(bytes);
+        String extension = png ? ".png" : ".jpg";
+        String contentType = png ? "image/png" : "image/jpeg";
+        String fieldSegment = safeSegment(camera.fieldId(), "unassigned-field");
+        String key = trimSlashes(prefix) + "/farm-" + camera.farmId()
+                + "/" + fieldSegment + "/" + LocalDate.now(ZoneOffset.UTC)
+                + "/camera-" + safeSegment(camera.serial(), "unknown") + "-" + UUID.randomUUID() + extension;
+
+        ObjectMetadata metadata = new ObjectMetadata();
+        metadata.setContentType(contentType);
+        metadata.setContentLength(bytes.length);
+        metadata.setCacheControl("public,max-age=86400");
+        try (var input = new java.io.ByteArrayInputStream(bytes)) {
+            PutObjectRequest request = new PutObjectRequest(bucket, key, input, metadata);
+            PutObjectResult result = getClient().putObject(request);
+            if (result == null) throw new IllegalStateException("腾讯云 COS 未返回上传结果");
+        }
+        return new UploadResult(key, buildReadUrl(key));
+    }
+
+    /**
      * Uploads a user-selected field image. This is deliberately separate from
      * camera capture: the image may be a downloaded vendor screenshot or a
      * manually taken detail photo, so there is no requirement for a remote
@@ -163,6 +194,12 @@ public class TencentCosStorageService {
     }
 
     private boolean blank(String value) { return value == null || value.isBlank(); }
+
+    private boolean isPng(byte[] bytes) {
+        return bytes.length >= 8
+                && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A;
+    }
 
     @PreDestroy
     public void close() {

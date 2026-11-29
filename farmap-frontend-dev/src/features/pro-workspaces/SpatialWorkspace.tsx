@@ -1,7 +1,10 @@
 import {
+  evaluateMaturity,
   getLatestMaturity,
+  getMaturityJob,
   getMaturityRuns,
   stageLabel,
+  type MaturityJob,
   type MaturityObservation,
   type MaturityReport,
 } from "@/features/maturity/service";
@@ -79,6 +82,10 @@ export default function SpatialWorkspace() {
   const [videoLoading, setVideoLoading] = useState(false);
   const [videoError, setVideoError] = useState("");
   const [accessToken, setAccessToken] = useState("");
+  const [evaluationScope, setEvaluationScope] = useState<"camera" | "field">("field");
+  const [maturityJobId, setMaturityJobId] = useState<string>();
+  const [maturityJob, setMaturityJob] = useState<MaturityJob>();
+  const [evaluationError, setEvaluationError] = useState("");
 
   const [diagnoses, setDiagnoses] = useState<AgriculturalDiagnosisSummary[]>();
   const [tasks, setTasks] = useState<OperationsTaskRaw[]>();
@@ -290,6 +297,73 @@ export default function SpatialWorkspace() {
     [currentField?.id, selectField, setContext],
   );
 
+  const triggerMaturityEvaluation = useCallback(async () => {
+    if (!inspectedField || farm.id <= 0 || maturityJob?.status === "RUNNING") return;
+    const cameraIds = evaluationScope === "camera"
+      ? (activeCamera ? [activeCamera.cameraId] : [])
+      : fieldCameras.map((camera) => camera.cameraId);
+    if (cameraIds.length === 0) {
+      setEvaluationError(evaluationScope === "camera" ? "请先选择摄像头" : "当前片区没有已关联摄像头");
+      return;
+    }
+    setEvaluationError("");
+    setMaturityJob(undefined);
+    try {
+      const job = await evaluateMaturity(farm.id, {
+        scope: evaluationScope === "camera" ? "CAMERA" : "FIELD",
+        cameraIds: evaluationScope === "camera" ? cameraIds : undefined,
+        fieldId: evaluationScope === "field" ? inspectedField.fieldId : undefined,
+      });
+      setMaturityJobId(job.jobId);
+      setMaturityJob({
+        jobId: job.jobId,
+        status: "RUNNING",
+        progress: { total: cameraIds.length, processed: 0, captured: 0, valid: 0 },
+      });
+    } catch (error) {
+      setEvaluationError(error instanceof Error ? error.message : "成熟度评估启动失败");
+    }
+  }, [activeCamera, evaluationScope, farm.id, fieldCameras, inspectedField, maturityJob?.status]);
+
+  useEffect(() => {
+    if (!maturityJobId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const job = await getMaturityJob(maturityJobId);
+        if (!active) return;
+        setMaturityJob(job);
+        const report = job.report;
+        if (job.status === "COMPLETED" && report) {
+          setMaturity(report);
+          setMaturityHistory((previous) => [
+            report,
+            ...previous.filter((item) => item.runId !== report.runId),
+          ].slice(0, 20));
+          setLayer("maturity");
+          setMaturityJobId(undefined);
+          return;
+        }
+        if (job.status === "FAILED") {
+          setEvaluationError(job.error || "成熟度评估失败");
+          setMaturityJobId(undefined);
+          return;
+        }
+        timer = setTimeout(poll, 1000);
+      } catch (error) {
+        if (!active) return;
+        setEvaluationError(error instanceof Error ? error.message : "成熟度进度读取失败");
+        timer = setTimeout(poll, 2000);
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [maturityJobId]);
+
   // Load recent diagnoses & operations tasks for inspected field
   useEffect(() => {
     let active = true;
@@ -458,6 +532,18 @@ export default function SpatialWorkspace() {
     }
     openCopilot();
   };
+
+  const maturityProgress = maturityJob?.progress;
+  const maturityPercent = maturityProgress && maturityProgress.total > 0
+    ? Math.min(100, Math.round((maturityProgress.processed / maturityProgress.total) * 100))
+    : 0;
+  const maturityStatusText = maturityJob?.status === "COMPLETED"
+    ? "评估完成，地图与右侧成熟度图表已更新"
+    : maturityJob?.status === "FAILED"
+      ? "评估失败"
+      : maturityProgress
+        ? `已采集 ${maturityProgress.captured}/${maturityProgress.total} 路 · 有效 ${maturityProgress.valid} 路 · 推理中`
+        : "等待摄像头画面";
 
   return (
     <main className="fm-spatial-shell">
@@ -843,19 +929,52 @@ export default function SpatialWorkspace() {
             <SpatialMaturityChart
               cropLabel={cropDisplayName(inspectedField?.crop) || "脆李"}
               observations={chartObservations.items}
+              stageCounts={selectedMaturityParcel?.stageCounts}
+              confidence={selectedMaturityParcel?.confidence}
               scopeLabel={chartObservations.scope}
             />
 
             <section className="fm-inspector-card" aria-label="片区实时监控画面">
-              <div className="fm-inspector-card__head">
+              <div className="fm-inspector-card__head fm-inspector-card__head--camera">
                 <strong>
                   <Video size={14} aria-hidden="true" />
                   片区实时监控画面
                 </strong>
-                <span className="fm-inspector-scope">
-                  {activeCamera ? `${activeCamera.serial} · ${activeCamera.name}` : "未绑定设备"}
-                </span>
+                <div className="fm-inspector-card__actions">
+                  <span className="fm-inspector-scope">
+                    {activeCamera ? `${activeCamera.serial} · ${activeCamera.name}` : "未绑定设备"}
+                  </span>
+                  <button
+                    type="button"
+                    className="fm-maturity-trigger-btn"
+                    disabled={!inspectedField || maturityJob?.status === "RUNNING"}
+                    onClick={() => void triggerMaturityEvaluation()}>
+                    {maturityJob?.status === "RUNNING" ? "评估中…" : "发起本片区成熟度评估"}
+                  </button>
+                </div>
               </div>
+
+              <div className="fm-maturity-trigger">
+                <label>
+                  <span>评估范围</span>
+                  <select
+                    value={evaluationScope}
+                    disabled={maturityJob?.status === "RUNNING"}
+                    onChange={(event) => setEvaluationScope(event.target.value as "camera" | "field")}>
+                    <option value="field">本片区全部 {fieldCameras.length} 路</option>
+                    <option value="camera" disabled={!activeCamera}>仅当前机位</option>
+                  </select>
+                </label>
+              </div>
+              {maturityJob?.progress && (
+                <div className="fm-maturity-progress" role="status" aria-live="polite">
+                  <div className="fm-maturity-progress__bar">
+                    <span style={{ width: `${maturityPercent}%` }} />
+                  </div>
+                  <span>{maturityStatusText}</span>
+                </div>
+              )}
+              {evaluationError && <p className="fm-maturity-error">{evaluationError}</p>}
 
               <div className="fm-inspector-video">
                 <span className={`fm-inspector-video__live${videoUrl ? "" : " is-offline"}`}>

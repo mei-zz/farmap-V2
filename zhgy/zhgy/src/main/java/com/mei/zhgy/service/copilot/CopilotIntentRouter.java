@@ -260,7 +260,7 @@ public class CopilotIntentRouter {
 
     private boolean isFarmMaturityScan(String text) {
         if (isAgentPlanningRequest(text)) return false;
-        boolean visualTopic = contains(text, "成熟度", "熟没熟", "熟了没有", "是否成熟", "果实熟了", "可采收分布", "物候", "生长情况", "长势", "生长状态", "ripe", "ripeness", "maturity", "phenology", "growth", "适合采收", "采收排序", "采收排名");
+        boolean visualTopic = contains(text, "成熟度", "成熟", "熟没熟", "熟了没有", "是否成熟", "果实熟了", "可采收分布", "物候", "生长情况", "长势", "生长状态", "ripe", "ripeness", "maturity", "phenology", "growth", "适合采收", "采收", "采收排序", "采收排名");
         boolean explicitCamera = contains(text, "摄像头", "camera") && contains(text, "分析", "评估", "查看", "看看", "比较", "对比", "analyze", "assess", "compare");
         if (!visualTopic && !explicitCamera) return false;
         if (contains(text, "不调用摄像头", "不要调用", "不用摄像头", "不使用摄像头", "不抓拍", "不要抓拍", "别抓拍", "不要分析", "不分析", "别分析", "不要扫描", "不扫描", "do not analyze", "do not scan", "只问原理", "仅解释")) return false;
@@ -268,7 +268,9 @@ public class CopilotIntentRouter {
         if (contains(text, "如何", "怎么", "原理", "什么是", "能不能", "是否可以", "how to")) {
             return contains(text, "帮我抓拍", "请抓拍", "现在抓拍", "请扫描", "帮我扫描");
         }
-        return requested && contains(text, "农场", "全园", "果园", "地块", "各区", "摄像头", "监控", "抓拍", "成熟度分布", "适合采收", "采收排序", "采收排名", "照片", "图片", "图中", "这张图", "farm", "camera", "orchard", "image", "photo");
+        boolean namedArea = contains(text, "片区", "核心区", "园区", "示范园")
+                || text.matches(".*l-\\d+.*");
+        return requested && (namedArea || contains(text, "农场", "全园", "果园", "地块", "各区", "摄像头", "监控", "抓拍", "成熟度分布", "适合采收", "采收排序", "采收排名", "照片", "图片", "图中", "这张图", "farm", "camera", "orchard", "image", "photo"));
     }
 
     private boolean isGreeting(String value) {
