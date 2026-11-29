@@ -11,7 +11,7 @@ import {
   Tabs,
   Typography,
 } from "antd";
-import { SearchOutlined } from "@ant-design/icons";
+import { SearchOutlined, ShareAltOutlined } from "@ant-design/icons";
 import {
   loadKnowledgeGraph,
   searchKnowledge,
@@ -235,7 +235,7 @@ export default function KnowledgeWorkspace() {
             ? "library"
             : requested === "review" && !canReview
               ? "library"
-              : ["library", "review", "cases"].includes(requested)
+              : ["library", "graph", "review", "cases"].includes(requested)
                 ? requested
                 : "library"
         }
@@ -246,6 +246,15 @@ export default function KnowledgeWorkspace() {
         }}
         items={[
           { key: "library", label: "知识资料", children: library },
+          {
+            key: "graph",
+            label: (
+              <span>
+                <ShareAltOutlined /> 知识图谱
+              </span>
+            ),
+            children: <KnowledgeExpertCenter graphOnly />,
+          },
           ...(canReview
             ? [
                 {

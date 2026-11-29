@@ -36,7 +36,7 @@ const aliases: Record<string, string> = {
   operations: "/planning?view=ledger", "operations/tasks": "/planning?view=ledger", "operations/recommendations": "/planning?view=recommendations",
   diagnosis: "/planning?view=records", "diagnosis/history": "/planning?view=records", "diagnosis/a12-demo": "/planning",
   analysis: "/planning", "analysis/a12-demo": "/planning", "call-model": "/monitoring?view=images",
-  "knowledge/library": "/knowledge", "knowledge/cases": "/knowledge?view=cases", "knowledge/expert-review": "/knowledge?view=review",
+  "knowledge/library": "/knowledge", "knowledge/graph": "/knowledge?view=graph", "knowledge/cases": "/knowledge?view=cases", "knowledge/expert-review": "/knowledge?view=review",
   expert: "/knowledge?view=review", "expert-history": "/knowledge?view=review",
   settings: "/admin", "settings/users": "/admin?view=users", "settings/models": "/admin?view=models", "settings/system": "/admin?view=system",
 };
