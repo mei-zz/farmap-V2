@@ -197,6 +197,7 @@ public final class CopilotPresentationEmitter {
             case "render_ui_block" -> "整理可交互结果";
             case "query_operations_tasks" -> "查询农事任务";
             case "inspect_camera_maturity" -> "巡检摄像头画面";
+            case "monitor_farm_maturity" -> "持续观测农场成熟度";
             case "propose_memory_update" -> "准备果园资料提案";
             default -> name;
         };

@@ -151,7 +151,7 @@ const maturityStages: Record<MaturityStage, { label: string; color: string }> = 
 function MaturityOverview({ block, onOpenAnalysis }: ContentProps) {
   const [report, setReport] = useState<{ id: string; data?: BlockData }>();
   const reportId = block.data?.runId;
-  const hasInlineObservations = Boolean(block.data?.parcels?.length);
+  const hasInlineObservations = Boolean(block.data?.parcels?.length || block.data?.watchEndsAt);
   useEffect(() => {
     if (!reportId || hasInlineObservations) return;
     let active = true;
@@ -165,7 +165,7 @@ function MaturityOverview({ block, onOpenAnalysis }: ContentProps) {
   const currentReport = report?.id === reportId ? report : undefined;
   const data = currentReport?.data ?? block.data;
   const parcels = data?.parcels ?? [];
-  if (reportId && data?.mode === "FARM") {
+  if (reportId && data?.mode === "FARM" && data.kind !== "MATURITY") {
     const observations = parcels.flatMap((parcel) => parcel.observations);
     const valid = observations.filter((item) => item.status === "SUCCESS").length;
     const samples = observations.filter((item) => item.imageUrl).slice(0, 3);
@@ -211,8 +211,14 @@ function MaturityOverview({ block, onOpenAnalysis }: ContentProps) {
   const east = Math.max(...mapped.map((parcel) => parcel.longitude!));
   const south = Math.min(...mapped.map((parcel) => parcel.latitude!));
   const north = Math.max(...mapped.map((parcel) => parcel.latitude!));
+  const displayTime = (value: string) => new Date(value).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai" });
   return <section className="farmap-maturity" aria-label="成熟度观测分布">
-    <div><strong>{data?.farmName || "农场"}</strong>{data?.observedAt && <span> · 观测时间：{data.observedAt}</span>}</div>
+    <div><strong>{data?.farmName || "农场"}</strong>{data?.observedAt && <span> · 观测时间 {displayTime(data.observedAt)}</span>}</div>
+    {data?.watchRound && <div role="status" className="farmap-inspection__metrics">
+      <span>{block.status === "loading" ? "实时观测中" : "实时观测结束"} · 第 {data.watchRound} 轮</span>
+      {block.status === "loading" && data.watchEndsAt && <span>预计 {displayTime(data.watchEndsAt)} 结束</span>}
+      {data.inspection && <span>已处理 {data.inspection.processed} / {data.inspection.total} · 有效识别 {data.inspection.valid}</span>}
+    </div>}
     <p>已列出 {parcels.length} 个地块或未绑定摄像头点位，其中 {observed} 个取得画面，{mapped.length} 个有位置坐标。</p>
     <p className="farmap-maturity__note">成熟度基于相机观测，仅反映画面中的情况，不能代表整个地块或作为准确采收依据。</p>
     {mapped.length > 0 && <figure className="farmap-block__plot">
@@ -223,12 +229,12 @@ function MaturityOverview({ block, onOpenAnalysis }: ContentProps) {
         {mapped.map((parcel, index) => {
           const x = west === east ? 320 : 44 + 552 * (parcel.longitude! - west) / (east - west);
           const y = south === north ? 85 : 132 - 92 * (parcel.latitude! - south) / (north - south);
-          return <g key={index}><circle cx={x} cy={y} r="11" fill={maturityStages[parcel.stage].color} stroke="#fff" strokeWidth="2" /><text x={x} y={y + 3} textAnchor="middle" fontSize="9" fill="#fff">{index + 1}</text><title>{parcel.name}：{maturityStages[parcel.stage].label}</title></g>;
+          return <g key={parcel.fieldId ?? parcel.cameraId ?? index}><circle cx={x} cy={y} r="11" fill={maturityStages[parcel.stage].color} stroke="#fff" strokeWidth="2" /><text x={x} y={y + 3} textAnchor="middle" fontSize="9" fill="#fff">{index + 1}</text><title>{parcel.name}：{maturityStages[parcel.stage].label}</title></g>;
         })}
       </svg><figcaption>有坐标的地块相对位置示意（非地块边界）</figcaption>
     </figure>}
     <div className="farmap-maturity__legend" aria-label="成熟度图例">{Object.entries(maturityStages).map(([stage, value]) => <span key={stage}><i style={{ background: value.color }} />{value.label}</span>)}</div>
-    {!parcels.length ? <p>暂无地块或相机观测数据。</p> : <ul className="farmap-maturity__parcels">{parcels.map((parcel, index) => <li key={`${parcel.fieldId ?? parcel.name}-${index}`}>
+    {!parcels.length ? <p>{block.status === "loading" ? "正在获取地块和摄像头画面…" : "暂无地块或相机观测数据。"}</p> : <ul className="farmap-maturity__parcels">{parcels.map((parcel, index) => <li key={parcel.fieldId ?? parcel.cameraId ?? `${parcel.name}-${index}`}>
       <div className="farmap-maturity__parcel-heading"><strong>{mapped.includes(parcel) ? `${mapped.indexOf(parcel) + 1}. ` : ""}{parcel.name}</strong><span style={{ color: maturityStages[parcel.stage].color }}>{maturityStages[parcel.stage].label}</span></div>
       {!parcel.fieldId && <small>未关联地块</small>}{parcel.latitude === undefined || parcel.longitude === undefined ? <small>无位置坐标</small> : null}
       {parcel.reason && <p>{parcel.reason}</p>}
@@ -236,11 +242,13 @@ function MaturityOverview({ block, onOpenAnalysis }: ContentProps) {
         <strong>{observation.cameraName}</strong> · {maturityStages[observation.stage].label}
         {observation.source === "BROWSER_CAMERA_FRAME" && <> · 上传的监控截图</>}
         {observation.source === "HIKVISION_REMOTE_CAPTURE" && <> · 云端抓拍</>}
-        {observation.capturedAt && <> · {observation.capturedAt}</>}
+        {observation.source === "HIKVISION_PREVIEW_FRAME" && <> · 实时预览取帧</>}
+        {observation.capturedAt && <> · {displayTime(observation.capturedAt)}</>}
         {observation.reason && <p>{observation.reason}</p>}
         {observation.imageUrl && <img src={observation.imageUrl} alt={`${observation.cameraName}的观测图像`} loading="lazy" referrerPolicy="no-referrer" />}
       </li>)}</ul></details> : <small>暂无相机观测</small>}
     </li>)}</ul>}
+    {reportId && onOpenAnalysis && <div className="farmap-block__actions"><button type="button" onClick={() => onOpenAnalysis(reportId, data?.farmId)}>打开空间分析 <ArrowUpRight size={14} /></button></div>}
   </section>;
 }
 
@@ -501,7 +509,7 @@ function AgentUiCard({ block, ...actions }: ContentProps) {
     <header className="farmap-block__heading">
       <span className="farmap-block__icon"><Icon size={17} /></span><h3>{block.title}</h3>
       {block.status !== "ready" && <span className="farmap-block__tag">{blockStatus[block.status]}</span>}
-      {((block.componentType === "FarmMaturityCard" && !block.data?.runId) || block.componentType === "ComparisonMatrixCard" || !!block.data?.series?.length || !!block.data?.locations?.length || block.actions.some((action) => action.type === "expand")) && <button type="button" className="farmap-block__icon-button" aria-label="展开分析视图" onClick={() => setLarge(true)}><Maximize2 size={15} /></button>}
+      {((block.componentType === "FarmMaturityCard" && (!block.data?.runId || block.data.kind === "MATURITY")) || block.componentType === "ComparisonMatrixCard" || !!block.data?.series?.length || !!block.data?.locations?.length || block.actions.some((action) => action.type === "expand")) && <button type="button" className="farmap-block__icon-button" aria-label="展开分析视图" onClick={() => setLarge(true)}><Maximize2 size={15} /></button>}
       <button type="button" className="farmap-block__icon-button" aria-expanded={expanded} aria-label={expanded ? "收起组件" : "展开组件"} onClick={() => setExpanded(!expanded)}><ChevronDown size={16} /></button>
     </header>
     {expanded && !large && content}

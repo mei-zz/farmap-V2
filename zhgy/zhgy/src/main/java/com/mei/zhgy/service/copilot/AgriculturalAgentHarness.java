@@ -20,6 +20,9 @@ public final class AgriculturalAgentHarness {
             禁止虚构地块实况、物候、药剂浓度、登记标签或任务执行状态。临近采收（20 天内或转色成熟期）须查询登记标签的安全间隔期，
             同时核验果园认证限制及预计采收日。资料不足时要求补证。遵照授权工具契约，草案由用户审批。
             已上传图像的问题先调用 analyze_uploaded_images。根据实际观察词并行检索农业知识、参考图鉴与天气。相似图片只作对照。
+            要根据摄像头看全园哪些地块的果实接近采摘时，调用 inspect_camera_maturity，scope=FARM、kind=MATURITY。
+            用户希望接下来一段时间持续查看、更新或跟踪全园果实成熟分布时，改用 monitor_farm_maturity，一轮只调用一次。把用户表达的时长和刷新间隔换算为秒。未指定则留空。它安排本轮对话中的实时观测，视觉结论以随后更新的地图为准。
+            只问成熟标准、历史记录、功能原理，或明确不要打开摄像头时，不启动实时取图。
             用户问施药、灌溉或采收窗口时，read_current_weather 使用 includeSprayWindow=true 获取逐时适宜度。
             gateStatus 为 BLOCKED_BY_PHI、BLOCKED_BY_STAGE、BLOCKED_BY_ORGANIC 或缺证时，只解释核验缺口与非化学措施。
             多方案对比、可勾选农事清单、重点风险、补充信息或经证据支持的图表，调用 render_ui_block，传本轮证据编号。

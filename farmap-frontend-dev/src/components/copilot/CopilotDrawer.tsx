@@ -4,7 +4,7 @@ import { applyChatActivity, chatToolLabel } from "@/features/copilot/chatActivit
 import { farmMaturityPrompt } from "@/features/farm/cameras";
 import MaturityWorkspace from "@/features/maturity/MaturityWorkspace";
 import { isExecutionBlock, parsePresentation } from "@/features/copilot/presentation";
-import { detailRoute, parseUiBlocks, uiId } from "@/features/copilot/uiBlocks";
+import { detailRoute, parseUiBlocks, uiId, type AgentUiBlock } from "@/features/copilot/uiBlocks";
 import { messagePartCitations, parseMessageParts } from "@/features/copilot/messageParts";
 import { isKnowledgeEvidenceBlock, useCopilotStream, type CopilotStreamSnapshot } from "@/features/copilot/useCopilotStream";
 import { routeMemoryMutation, type CopilotMemoryMutation } from "@/features/copilot/memoryEvents";
@@ -149,8 +149,7 @@ const COPILOT_ROUTE_TIMEOUT_MS = 12000;
 const COPILOT_COMMAND_TIMEOUT_MS = 15000;
 const COPILOT_MODEL_TIMEOUT_MS = 9000;
 const COPILOT_CHAT_TIMEOUT_MS = 45000;
-const MATURITY_CHAT_TIMEOUT_MS = 240_000;
-const maturityQuestionPattern = /成熟|熟没熟|熟了没有|果实熟了|采收|物候|长势|摄像头|ripeness|maturity/i;
+const INSPECTION_IDLE_TIMEOUT_MS = 120_000;
 const ACTIVE_DIAGNOSIS_KEY = "farmap.copilot.active-diagnosis";
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -790,6 +789,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     content: string,
     isActive: () => boolean,
     context: AIContext,
+    onInspectionActivity: () => void,
   ): Promise<CopilotStreamSnapshot> => {
     const assistantId = `copilot-stream-${requestId}`;
     const streamContext = toCopilotContext(context);
@@ -854,6 +854,10 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       }
       const responseCompleted = snapshot.terminal && snapshot.phase !== "aborted";
       const visibleBlocks = snapshot.blocks;
+      if (!snapshot.terminal && visibleBlocks.some((block) => block.componentType === "FarmInspectionProgress" || block.data?.watchEndsAt)) {
+        onInspectionActivity();
+        if (visibleBlocks.some((block) => block.data?.watchEndsAt)) activeChatRoute.current = undefined;
+      }
       const fallbackBody = responseCompleted && visibleBlocks.some((block) => !isExecutionBlock(block))
         ? snapshot.route?.clarificationQuestion || "本次查询结果已整理。" : "";
       const body = snapshot.presentation?.summary ?? (snapshot.text || fallbackBody);
@@ -971,11 +975,16 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     const sequence = requestSequence.current;
     activeRequestId.current = requestId;
     let requestTimedOut = false;
-    const requestTimeout = window.setTimeout(() => {
+    const onTimeout = () => {
       if (activeRequestId.current !== requestId) return;
       requestTimedOut = true;
       abortActiveChat();
-    }, maturityQuestionPattern.test(content) ? MATURITY_CHAT_TIMEOUT_MS : COPILOT_CHAT_TIMEOUT_MS);
+    };
+    let requestTimeout = window.setTimeout(onTimeout, COPILOT_CHAT_TIMEOUT_MS);
+    const renewInspectionTimeout = () => {
+      window.clearTimeout(requestTimeout);
+      requestTimeout = window.setTimeout(onTimeout, INSPECTION_IDLE_TIMEOUT_MS);
+    };
     setActivity({
       requestId,
       query: content,
@@ -990,7 +999,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     });
     const isActive = () => activeRequestId.current === requestId && requestSequence.current === sequence;
     try {
-      const streamed = await runStreamingChat(requestId, content, isActive, context);
+      const streamed = await runStreamingChat(requestId, content, isActive, context, renewInspectionTimeout);
       if (requestTimedOut) throw new Error("Copilot 请求超时");
       if (!isActive() || streamed.phase === "aborted") return;
       // Only a transport with zero server events permits compatibility routing.
@@ -1158,7 +1167,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     } catch (error: unknown) {
       if (isActive()) {
         const message = requestTimedOut
-          ? "本次请求超过 45 秒，已自动停止。你可以缩短问题后重试，或检查模型服务状态。"
+          ? "长时间未收到 Agent 更新，本次请求已停止。"
           : error instanceof Error && error.name === "AbortError"
             ? "本次请求已停止。"
             : `农业 Agent 未能完成本次请求：${error instanceof Error ? error.message : "服务暂不可用"}。未执行任何农事写入。`;
@@ -1492,6 +1501,17 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
 
   const cancelCopilotRequest = (notifyUser = true) => {
     if (!sending) return;
+    const assistantId = `copilot-stream-${activeRequestId.current}`;
+    const assistant = useCopilotStore.getState().messages.find((message) => message.id === assistantId);
+    if (assistant?.uiBlocks?.some((block) => block.data?.watchEndsAt && block.status === "loading")) {
+      const stopWatch = (block: AgentUiBlock): AgentUiBlock => block.data?.watchEndsAt
+        ? { ...block, status: "completed", summary: "实时观测已停止" } : block;
+      upsertMessage({
+        ...assistant,
+        uiBlocks: assistant.uiBlocks.map(stopWatch),
+        parts: assistant.parts?.map((part) => part.type === "ui_block" ? { ...part, block: stopWatch(part.block) } : part),
+      });
+    }
     setPendingAnalysis(false);
     requestSequence.current += 1;
     activeRequestId.current = undefined;

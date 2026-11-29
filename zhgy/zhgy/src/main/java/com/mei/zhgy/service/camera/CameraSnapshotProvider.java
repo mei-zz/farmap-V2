@@ -3,6 +3,7 @@ package com.mei.zhgy.service.camera;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -23,6 +24,7 @@ public class CameraSnapshotProvider {
     @Value("${zhgy.upload.dir:./uploads}") private String uploadDir;
     @Value("${zhgy.upload.base-url:http://localhost:24009/uploads}") private String uploadBaseUrl;
     private final FarmCameraService farmCameraService;
+    private CameraPreviewFrameService previewFrames;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Map<String, Long> lastCaptureAt = new ConcurrentHashMap<>();
@@ -37,6 +39,9 @@ public class CameraSnapshotProvider {
         requestFactory.setReadTimeout(15_000);
         this.restTemplate = new RestTemplate(requestFactory);
     }
+    @Autowired
+    public void setPreviewFrames(CameraPreviewFrameService previewFrames) { this.previewFrames = previewFrames; }
+
     public record Snapshot(String imageUrl, String capturedAt, String source) {}
     public static class CaptureRateLimitException extends IllegalStateException {
         public CaptureRateLimitException(String message) { super(message); }
@@ -48,6 +53,14 @@ public class CameraSnapshotProvider {
         public CaptureNotConfiguredException() { super("未配置云眸 Open API 抓图凭据"); }
     }
     public Snapshot capture(String cameraId, Long actorId) {
+        return captureCurrent(cameraId, actorId, true);
+    }
+
+    public Snapshot captureFresh(String cameraId, Long actorId) {
+        return captureCurrent(cameraId, actorId, false);
+    }
+
+    private Snapshot captureCurrent(String cameraId, Long actorId, boolean allowRecentUpload) {
         // Check ownership before consulting the cache or requesting the vendor.
         if (actorId == null) throw new IllegalArgumentException("用户未登录");
         if (cameraId == null || cameraId.isBlank()) throw new IllegalArgumentException("cameraId 不能为空");
@@ -55,9 +68,20 @@ public class CameraSnapshotProvider {
         try { return captureRemote(camera, null, null); }
         catch (CameraOfflineException offline) { throw offline; }
         catch (IllegalStateException error) {
-            BrowserFrame frame = recentBrowserFrame(camera.cameraId());
+            if (Thread.currentThread().isInterrupted()) throw error;
+            IllegalStateException failure = error;
+            if (previewFrames != null) {
+                try {
+                    byte[] frame = previewFrames.capture(camera);
+                    StoredImage stored = storeImage(frame, ".jpg");
+                    return new Snapshot(stored.url(), Instant.now().toString(), "HIKVISION_PREVIEW_FRAME");
+                } catch (IllegalStateException | java.io.IOException previewFailure) {
+                    failure = new IllegalStateException("未能从实时预览取得可用画面", previewFailure);
+                }
+            }
+            BrowserFrame frame = allowRecentUpload ? recentBrowserFrame(camera.cameraId()) : null;
             if (frame != null) return frame.snapshot();
-            throw error;
+            throw failure;
         }
     }
     /** Register only a frame already stored by the authenticated upload endpoint. */
@@ -165,6 +189,13 @@ public class CameraSnapshotProvider {
         }
         MediaType contentType = image.getHeaders().getContentType();
         String extension = contentType != null && MediaType.IMAGE_PNG.isCompatibleWith(contentType) ? ".png" : ".jpg";
+        return storeImage(bytes, extension);
+    }
+
+    private StoredImage storeImage(byte[] bytes, String extension) throws java.io.IOException {
+        if (bytes == null || bytes.length == 0 || bytes.length > 10 * 1024 * 1024L) {
+            throw new IllegalStateException("抓拍图片为空或超过 10MB");
+        }
         Path root = Paths.get(uploadDir).toAbsolutePath().normalize();
         Files.createDirectories(root);
         String fileName = "camera-" + UUID.randomUUID() + extension;

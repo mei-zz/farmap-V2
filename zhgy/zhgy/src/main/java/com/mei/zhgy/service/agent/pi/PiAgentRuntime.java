@@ -266,7 +266,8 @@ public class PiAgentRuntime {
         });
         ScheduledFuture<?> timeout = null;
         try {
-            long timeoutMillis = tool.multimodal() ? multimodalTimeoutMs : queryTimeoutMs;
+            long timeoutMillis = "inspect_camera_maturity".equals(tool.name())
+                    ? Math.max(multimodalTimeoutMs, 100_000) : tool.multimodal() ? multimodalTimeoutMs : queryTimeoutMs;
             timeout = toolTimers.schedule(() -> {
                 if (!completed.compareAndSet(false, true)) return;
                 query.cancel(true);

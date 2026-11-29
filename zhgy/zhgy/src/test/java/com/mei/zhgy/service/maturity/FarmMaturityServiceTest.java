@@ -6,11 +6,50 @@ import com.mei.zhgy.service.camera.*;
 import com.mei.zhgy.service.field.*;
 import com.mei.zhgy.vo.UserLoginResponseVO;
 import org.junit.jupiter.api.Test;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FarmMaturityServiceTest {
+    @Test void liveMapUpdatesInCompletionOrderAndKeepsUnboundEvidenceSeparate() {
+        var fields = mock(FarmFieldService.class);
+        var cameras = mock(FarmCameraService.class);
+        var shots = mock(CameraSnapshotProvider.class);
+        var model = mock(ModelGateway.class);
+        when(fields.requireFarm(1, 2L)).thenReturn(UserLoginResponseVO.FarmVO.builder().name("农场").build());
+        when(fields.list(1, 2L)).thenReturn(List.of(FarmField.builder().fieldId("f").name("地块").build()));
+        when(cameras.list(1, 2L)).thenReturn(List.of(camera("slow", "f"), camera("fast", "f")));
+        var mapUpdated = new CountDownLatch(1);
+        when(shots.captureFresh("slow", 2L)).thenAnswer(call -> {
+            mapUpdated.await(5, TimeUnit.SECONDS);
+            throw new CameraSnapshotProvider.CameraOfflineException();
+        });
+        when(shots.captureFresh("fast", 2L)).thenReturn(new CameraSnapshotProvider.Snapshot(
+                "https://example.org/current.jpg", "2026-11-29T00:00:00Z", "HIKVISION_PREVIEW_FRAME"));
+        when(model.complete(any())).thenReturn(ModelCallResult.builder().success(true).selectedModel("qwen3-vl-plus")
+                .content("{\"stage\":\"RIPE\",\"fruitVisible\":true,\"imageClear\":true,\"subjectVisible\":true,\"reason\":\"可见清晰果实\"}").build());
+        var service = new FarmMaturityService(fields, cameras, shots, model, new ObjectMapper());
+        service.setJdbc(mock(org.springframework.jdbc.core.JdbcTemplate.class));
+        var partials = new ArrayList<FarmMaturityService.ScanProgress>();
+
+        var report = service.analyzeLive(1, 2L, Duration.ofSeconds(12), update -> {
+            if (update.parcels() != null) partials.add(update);
+            if (update.valid() == 1) mapUpdated.countDown();
+        });
+
+        assertEquals(List.of(0, 1, 2), partials.stream().map(FarmMaturityService.ScanProgress::processed).toList());
+        List<Map<String, Object>> firstResult = partials.get(1).parcels();
+        assertEquals("UNKNOWN", firstResult.get(0).get("stage"));
+        assertEquals("UNKNOWN", firstResult.get(1).get("stage"));
+        assertEquals("RIPE", firstResult.get(2).get("stage"));
+        assertEquals("COMPLETED", report.get("status"));
+        verify(shots, never()).capture(anyString(), anyLong());
+    }
     @Test void failedCaptureDoesNotInventMaturityAndRetainsField() {
         FarmFieldService fields = mock(FarmFieldService.class);
         FarmCameraService cameras = mock(FarmCameraService.class);

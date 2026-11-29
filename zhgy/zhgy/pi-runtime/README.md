@@ -10,3 +10,9 @@ For each model tool call, stdout emits `{id,type:"tool_call_request",callId,tool
 
 Limits: 64 retained sessions, 30-minute idle expiry, 120 seconds and eight model turns per run, 16 tool calls, eight queued messages per run, 40 history entries, and 256 KiB input lines. Context trimming preserves the system message and a recent user-led suffix. Test with `npm test`.
 
+## Live camera previews
+
+The backend opens the authorized Hikvision live player in Chromium when remote capture is unavailable. The production image installs Chromium with its runtime dependencies. For local development, run `npm ci --ignore-scripts` in this directory, then run `npx playwright install chromium` or set `FARMAP_CAMERA_PREVIEW_CHROMIUM` to an installed Chrome executable.
+
+Timed maturity monitoring uses the existing Hikvision preview credentials (`HIKYUN_ACCESS_KEY`, `HIKYUN_SECRET_KEY`, `HIKYUN_PRODUCT_CODE`, and `HIKYUN_PROJECT_ID`) and the configured image-understanding model. The chat supports 10 seconds to 10 minutes of monitoring. The Agent defaults to two minutes when the request leaves the duration open. Each round uses fresh frames and updates one distribution map as observations arrive.
+

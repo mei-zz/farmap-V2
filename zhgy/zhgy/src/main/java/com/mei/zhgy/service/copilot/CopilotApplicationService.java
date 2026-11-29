@@ -12,6 +12,7 @@ import com.mei.zhgy.service.rag.KnowledgeEvidenceRetriever;
 import com.mei.zhgy.service.diagnosis.DiagnosisJobService;
 import com.mei.zhgy.service.field.FarmFieldService;
 import com.mei.zhgy.service.field.FarmField;
+import com.mei.zhgy.service.maturity.FarmMaturityService;
 import com.mei.zhgy.service.agent.AgentRuntime;
 import com.mei.zhgy.service.agent.AgentRun;
 import com.mei.zhgy.service.agent.AgentContext;
@@ -30,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import lombok.Data;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -44,6 +46,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static com.mei.zhgy.service.copilot.CopilotToolArguments.*;
 
@@ -321,6 +324,7 @@ public class CopilotApplicationService {
 
     private void streamChat(CopilotChatRequest request, Long userId, SseEmitter emitter) {
         UiStream ui = new UiStream();
+        emitter.onCompletion(() -> ui.connected = false);
         uiStreams.put(emitter, ui);
         requestUiStreams.put(request, ui);
         try {
@@ -455,6 +459,8 @@ public class CopilotApplicationService {
             String answer = streamModelAnswer(request, routed, facts, knowledge, userId, emitter);
             appendChatAnswer(request, routed, answer, userId, referenceImages);
             sendDone(emitter, "COMPLETED");
+        } catch (ChatDeliveryException disconnected) {
+            emitter.complete();
         } catch (PiTurnAborted aborted) {
             try { sendDone(emitter, "ABORTED"); }
             catch (IOException deliveryFailure) { emitter.completeWithError(deliveryFailure); }
@@ -497,6 +503,10 @@ public class CopilotApplicationService {
         }
         PiTurn turn = new PiTurn();
         String answer = runPiAnswer(request, route, facts, actor, emitter, null, turn, false);
+        if (turn.maturityWatch != null) {
+            streamMaturityWatch(request, route, actor, emitter, turn.maturityWatch);
+            return;
+        }
         if (!allowUngrounded) {
             if (!turn.grounded()) answer = "当前没有取得可验证的农业或地块资料。请补充地块、作物或现场证据。";
             streamDelta(emitter, answer);
@@ -505,6 +515,69 @@ public class CopilotApplicationService {
         boolean approval = presentHarnessDrafts(request, route, actor, emitter, turn, answer);
         appendChatAnswer(request, route, answer, actor);
         sendDone(emitter, approval ? "RUN_CREATED" : "COMPLETED");
+    }
+
+    private record MaturityWatch(int farmId, int durationSeconds, int intervalSeconds) {}
+
+    private void streamMaturityWatch(CopilotChatRequest request, CopilotRouteResult route, Long actor,
+                                     SseEmitter emitter, MaturityWatch watch) throws IOException {
+        UiStream ui = uiStreams.get(emitter);
+        String key = "live-maturity-map";
+        String title = "农场实时成熟度分布";
+        String interval = "计划每 " + watch.intervalSeconds() + " 秒巡检一次，采集较慢时会顺延。";
+        Instant endsAt = Instant.now().plusSeconds(watch.durationSeconds());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(watch.durationSeconds());
+        Map<String, Object> data = new LinkedHashMap<>(Map.of(
+                "farmId", watch.farmId(), "mode", "FARM", "kind", "MATURITY",
+                "watchEndsAt", endsAt.toString(), "watchRound", 1));
+        emitBlock(emitter, "FarmMaturityCard", title, interval, data, "loading", List.of(), key);
+        Map<String, Object> latest = Map.of();
+        int rounds = 0;
+        while (ui.connected && System.nanoTime() < deadline) {
+            long started = System.nanoTime();
+            int round = ++rounds;
+            var progress = new FarmMaturityService.ScanProgress[1];
+            latest = maturityService.analyzeLive(watch.farmId(), actor, Duration.ofNanos(deadline - started), update -> {
+                if (!ui.connected) throw new PiTurnAborted();
+                progress[0] = update;
+                try {
+                    if (update.parcels() == null) {
+                        send(emitter, "status", Map.of("message", "正在获取第 " + round + " 轮实时画面…"));
+                        return;
+                    }
+                    data.clear();
+                    data.putAll(update.distribution(watch.farmId()));
+                    data.put("watchRound", round);
+                    data.put("watchEndsAt", endsAt.toString());
+                    emitBlock(emitter, "FarmMaturityCard", title, interval, new LinkedHashMap<>(data), "loading", List.of(), key);
+                } catch (IOException | IllegalStateException disconnected) {
+                    throw new ChatDeliveryException(disconnected);
+                }
+            });
+            data.putAll(latest);
+            emitBlock(emitter, "FarmMaturityCard", title, interval, new LinkedHashMap<>(data), "loading", List.of(), key);
+            if (progress[0] != null && progress[0].total() == 0) break;
+            long next = Math.min(deadline, started + TimeUnit.SECONDS.toNanos(watch.intervalSeconds()));
+            if (deadline - next < TimeUnit.SECONDS.toNanos(5)) next = deadline;
+            while (ui.connected && System.nanoTime() < next) {
+                try {
+                    TimeUnit.NANOSECONDS.sleep(Math.min(next - System.nanoTime(), TimeUnit.SECONDS.toNanos(5)));
+                } catch (InterruptedException aborted) {
+                    Thread.currentThread().interrupt();
+                    throw new PiTurnAborted();
+                }
+                if (ui.connected && System.nanoTime() < next) {
+                    send(emitter, "status", Map.of("message", "正在等待下一次观测，已完成 " + rounds + " 轮巡检。"));
+                }
+            }
+        }
+        if (!ui.connected) return;
+        String lastScan = String.valueOf(latest.getOrDefault("summary", ""));
+        String summary = "共巡检 " + rounds + " 轮。" + lastScan;
+        emitBlock(emitter, "FarmMaturityCard", title, null, data,
+                "COMPLETED".equals(latest.get("status")) ? "ready" : "unavailable", List.of(), key);
+        publishSummary(emitter, summary);
+        finishPresentedTurn(request, route, actor, emitter, summary, null, List.of());
     }
 
     private boolean presentHarnessDrafts(CopilotChatRequest request, CopilotRouteResult route, Long actor,
@@ -608,6 +681,7 @@ public class CopilotApplicationService {
         String scope = switch (kind) { case "IMAGE" -> "上传图片"; case "CAMERA" -> "所选摄像头"; case "FIELD" -> "当前地块"; default -> "当前农场"; };
         Map<String, Object> progress = emitBlock(emitter, "FarmInspectionProgress", "农场巡检进度", "范围 · " + scope,
                 Map.of(), "loading", List.of());
+        String distributionKey = "farm-maturity-map";
         streamPiEvent(emitter, Map.of("type", "tool_execution_start", "toolName", "farm_maturity_scan"));
         boolean[] progressDeliveryFailed = {false};
         Map<String, Object> report;
@@ -615,7 +689,11 @@ public class CopilotApplicationService {
             report = maturityService.analyze(farmId, userId, cameraIds, fieldId, images, mode, kind, update -> {
                 if (progress == null) return;
                 progress.put("data", Map.of("total", update.total(), "processed", update.processed(), "captured", update.captured(), "valid", update.valid()));
-                if (!progressDeliveryFailed[0]) try { updateArtifact(emitter, progress, "loading"); }
+                if (!progressDeliveryFailed[0]) try {
+                    updateArtifact(emitter, progress, "loading");
+                    if (update.parcels() != null) emitBlock(emitter, "FarmMaturityCard", "农场成熟度分布", null,
+                            update.distribution(farmId), "loading", List.of(), distributionKey);
+                }
                 catch (IOException | IllegalStateException ignored) { progressDeliveryFailed[0] = true; }
             });
         } catch (RuntimeException failure) {
@@ -628,9 +706,11 @@ public class CopilotApplicationService {
         publishSummary(emitter, summary);
         Object runId = report.get("runId");
         if (runId != null) {
-            emitBlock(emitter, "FarmMaturityCard", "FARM".equals(kind) ? "农场视觉分析" : "视觉分析", summary,
-                    Map.of("runId", runId, "farmId", farmId, "mode", kind, "kind", mode),
-                    "NO_VALID_OBSERVATIONS".equals(report.get("status")) ? "unavailable" : "ready", List.of());
+            boolean farmMaturity = "FARM".equals(kind) && "MATURITY".equals(mode);
+            emitBlock(emitter, "FarmMaturityCard", farmMaturity ? "农场成熟度分布" : "视觉分析", summary,
+                    farmMaturity ? report : Map.of("runId", runId, "farmId", farmId, "mode", kind, "kind", mode),
+                    "NO_VALID_OBSERVATIONS".equals(report.get("status")) ? "unavailable" : "ready", List.of(),
+                    farmMaturity ? distributionKey : null);
             if ("FARM".equals(kind)) send(emitter, "analysis.workspace", Map.of("runId", runId, "farmId", farmId, "mode", kind));
             if (hasMaturityRecommendation(report)) emitMaturityRecommendation(emitter, String.valueOf(runId), fieldId);
         }
@@ -2010,6 +2090,7 @@ public class CopilotApplicationService {
         final int inheritedKnowledgeCount;
         AgentRuntime.TaskDraft draft;
         AgriculturalTaskDraftTool.Batch batch;
+        MaturityWatch maturityWatch;
         boolean conflictingDrafts;
 
         PiTurn() { this(CopilotContinuationGrounding.Evidence.EMPTY); }
@@ -2045,6 +2126,13 @@ public class CopilotApplicationService {
     private void observePiTool(SseEmitter emitter, String question, PiTurn turn, PiAgentRuntime.ToolObservation observation) {
         Object data = observation.reply().data();
         try {
+            if (turn != null && turn.maturityWatch == null && "monitor_farm_maturity".equals(observation.name())
+                    && data instanceof Map<?, ?> plan && "MONITOR_PLANNED".equals(plan.get("status"))
+                    && plan.get("farmId") instanceof Integer farmId
+                    && plan.get("durationSeconds") instanceof Integer duration
+                    && plan.get("intervalSeconds") instanceof Integer interval) {
+                turn.maturityWatch = new MaturityWatch(farmId, duration, interval);
+            }
             if (emitter != null) {
                 for (var citation : observation.reply().citations()) {
                     var payload = new LinkedHashMap<String, Object>();
@@ -2472,6 +2560,7 @@ public class CopilotApplicationService {
 
     private static final class UiStream {
         volatile boolean detached;
+        volatile boolean connected = true;
         final String runId = "chat-" + java.util.UUID.randomUUID();
         final CopilotPresentationEmitter parts = new CopilotPresentationEmitter(runId);
         final CopilotTurnTelemetry telemetry = new CopilotTurnTelemetry();
@@ -2600,7 +2689,7 @@ public class CopilotApplicationService {
     }
 
     private static final class ChatDeliveryException extends RuntimeException {
-        private ChatDeliveryException(IOException cause) { super(cause); }
+        private ChatDeliveryException(Exception cause) { super(cause); }
     }
 
     /**

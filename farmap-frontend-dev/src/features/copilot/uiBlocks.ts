@@ -64,7 +64,7 @@ export type ChartThreshold = { label: string; value: number; unit?: string; axis
 export type ClarificationField = { id: string; label: string; required?: boolean; options?: { label: string; value: string }[] };
 export type MaturityStage = "UNRIPE" | "TURNING" | "RIPE" | "OVER_RIPE" | "MIXED" | "UNKNOWN";
 export type MaturityObservation = { cameraId?: string; cameraName: string; stage: MaturityStage; reason?: string; capturedAt?: string; imageUrl?: string; source?: string; quality?: string; status?: string; label?: string };
-export type MaturityParcel = { fieldId?: string; name: string; latitude?: number; longitude?: number; stage: MaturityStage; reason?: string; observations: MaturityObservation[] };
+export type MaturityParcel = { fieldId?: string; cameraId?: string; name: string; latitude?: number; longitude?: number; stage: MaturityStage; reason?: string; observations: MaturityObservation[] };
 export type AgentWeather = {
   farmName?: string; observedAt?: string; condition?: string; temperature?: string; humidity?: string;
   windDirection?: string; windPower?: string; source?: string;
@@ -79,6 +79,8 @@ export type BlockData = {
   mode?: "FARM" | "CAMERA" | "FIELD" | "IMAGE";
   kind?: "MATURITY" | "PHENOLOGY" | "GROWTH";
   observedAt?: string;
+  watchEndsAt?: string;
+  watchRound?: number;
   parcels?: MaturityParcel[];
   summary?: string;
   items?: BlockItem[];
@@ -452,6 +454,8 @@ function parseData(raw: unknown): BlockData | undefined {
   const analytics = record(input.analytics);
   return {
     farmName: string(input.farmName), observedAt: date(input.observedAt), summary: string(input.summary, 2400),
+    watchEndsAt: date(input.watchEndsAt),
+    watchRound: typeof input.watchRound === "number" && Number.isSafeInteger(input.watchRound) && input.watchRound > 0 ? input.watchRound : undefined,
     farmId: typeof input.farmId === "number" && Number.isSafeInteger(input.farmId) && input.farmId > 0 ? input.farmId : undefined,
     fieldId,
     weather: parseWeather(input.weather),
@@ -479,7 +483,7 @@ function parseData(raw: unknown): BlockData | undefined {
         try { const url = new URL(String(observation.imageUrl)); if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) imageUrl = url.href; } catch { /* ignore invalid image URLs */ }
         return { cameraId: uiId(observation.cameraId), cameraName, stage: stages.find((value) => value === observation.stage) ?? (observation.stage === "OVERRIPE" ? "OVER_RIPE" : "UNKNOWN"), reason: string(observation.reason, 2000), capturedAt: date(observation.capturedAt), imageUrl, source: uiId(observation.source), quality: string(observation.quality, 60), status: string(observation.status, 60), label: string(observation.label ?? observation.phenologyStage ?? observation.growthStage, 120) };
       });
-      return { fieldId: uiId(parcel.fieldId), name, latitude, longitude, stage, reason: string(parcel.reason, 2000), observations };
+      return { fieldId: uiId(parcel.fieldId), cameraId: uiId(parcel.cameraId), name, latitude, longitude, stage, reason: string(parcel.reason, 2000), observations };
     }),
     items: list(input.items, 30, parseItem),
     metrics: list(input.metrics, 12, parseItem),

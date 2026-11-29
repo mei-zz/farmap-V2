@@ -72,6 +72,7 @@ const toolLabels: Record<string, string> = {
   search_historical_cases: "检索历史病例",
   analyze_uploaded_images: "分析上传图片",
   inspect_camera_maturity: "巡检摄像头画面",
+  monitor_farm_maturity: "持续观测农场成熟度",
   render_ui_block: "整理可交互结果",
   read_agricultural_knowledge: "检索农业知识",
   search_agricultural_knowledge: "检索农业知识",

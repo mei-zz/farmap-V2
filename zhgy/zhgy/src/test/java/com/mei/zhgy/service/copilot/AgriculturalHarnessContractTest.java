@@ -98,11 +98,11 @@ class AgriculturalHarnessContractTest {
         tools.addAll(AgriculturalToolRegistry.workspaceTools(fields, 1L,
                 new CopilotPreferenceTool(services.memories(), stable, "检查脆李", 1L, "chat", "turn")));
 
-        assertEquals(18, tools.size());
+        assertEquals(19, tools.size());
         assertEquals(java.util.Set.of("list_farm_fields", "read_field_context", "read_current_weather",
                 "query_operations_tasks", "read_monthly_guidance", "read_orchard_memory",
                 "search_agricultural_knowledge", "analyze_uploaded_images", "lookup_reference_atlas",
-                "search_historical_cases", "inspect_camera_maturity", "read_previous_analysis",
+                "search_historical_cases", "inspect_camera_maturity", "monitor_farm_maturity", "read_previous_analysis",
                 "render_ui_block", "propose_task_draft", "propose_memory_update",
                 "read_farm_directory", "navigate_workspace", "manage_user_preference"),
                 tools.stream().map(com.mei.zhgy.service.agent.pi.PiAgentRuntime.ReadTool::name).collect(java.util.stream.Collectors.toSet()));

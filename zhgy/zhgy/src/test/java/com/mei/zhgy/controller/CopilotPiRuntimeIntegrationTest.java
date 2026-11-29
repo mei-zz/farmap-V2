@@ -398,7 +398,7 @@ class CopilotPiRuntimeIntegrationTest {
             assertTrue(output.contains("已检查区域观测和任务。"), output);
             assertFalse(output.contains("event:diagnosis.job"), output);
             assertEquals(2, requests.size());
-            assertEquals(18, mapper.readTree(requests.get(0)).path("tools").size());
+            assertEquals(19, mapper.readTree(requests.get(0)).path("tools").size());
             assertTrue(requests.get(1).contains("maturity-verified"));
             verify(views).view(42, null, null, null, "tasks", null, 1L);
             verify(fields).accessibleFarms(1L);

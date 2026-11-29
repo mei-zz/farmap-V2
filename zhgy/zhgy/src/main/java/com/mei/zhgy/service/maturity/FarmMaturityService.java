@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import com.mei.zhgy.service.field.FieldAccessException;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
@@ -94,10 +95,32 @@ public class FarmMaturityService {
         return analyze(farmId, actorId, cameraIds, fieldId, trustedImageUrls, kind, mode, ignored -> {});
     }
 
-    public record ScanProgress(int total, int processed, int captured, int valid) {}
+    public record ScanProgress(int total, int processed, int captured, int valid,
+                               String farmName, String observedAt, List<Map<String,Object>> parcels) {
+        public ScanProgress(int total, int processed, int captured, int valid) {
+            this(total, processed, captured, valid, null, null, null);
+        }
+
+        public Map<String,Object> distribution(Integer farmId) {
+            return map("farmId", farmId, "farmName", farmName, "observedAt", observedAt, "parcels", parcels,
+                    "mode", "FARM", "kind", "MATURITY", "total", total, "processed", processed, "captured", captured, "valid", valid);
+        }
+    }
 
     public Map<String,Object> analyze(Integer farmId, Long actorId, List<String> cameraIds, String fieldId, List<String> trustedImageUrls,
                                      String kind, String mode, Consumer<ScanProgress> onProgress) {
+        return analyze(farmId, actorId, cameraIds, fieldId, trustedImageUrls, kind, mode, onProgress,
+                false, Duration.ofSeconds(TIMEOUT_SECONDS));
+    }
+
+    public Map<String,Object> analyzeLive(Integer farmId, Long actorId, Duration budget, Consumer<ScanProgress> onProgress) {
+        return analyze(farmId, actorId, List.of(), null, List.of(), "MATURITY", "FARM", onProgress,
+                true, budget.compareTo(Duration.ofSeconds(TIMEOUT_SECONDS)) > 0 ? Duration.ofSeconds(TIMEOUT_SECONDS) : budget);
+    }
+
+    private Map<String,Object> analyze(Integer farmId, Long actorId, List<String> cameraIds, String fieldId, List<String> trustedImageUrls,
+                                      String kind, String mode, Consumer<ScanProgress> onProgress, boolean fresh, Duration budget) {
+        long deadline = System.nanoTime() + budget.toNanos();
         var farm = fields.requireFarm(farmId, actorId);
         String resolvedKind = kind == null ? "MATURITY" : kind.toUpperCase(Locale.ROOT);
         String resolvedMode = mode == null ? "FARM" : mode.toUpperCase(Locale.ROOT);
@@ -126,67 +149,68 @@ public class FarmMaturityService {
             int processed = 0;
             int captured = 0;
             int valid = 0;
-            onProgress.accept(new ScanProgress(total, processed, captured, valid));
-            ExecutorService executor = Executors.newFixedThreadPool(4, r -> { Thread t = new Thread(r, "analysis-run"); t.setDaemon(true); return t; });
-            Map<String,Future<Map<String,Object>>> pending = new LinkedHashMap<>();
+            boolean distribution = "FARM".equals(resolvedMode) && "MATURITY".equals(resolvedKind);
+            var observations = new LinkedHashMap<String,Map<String,Object>>();
+            var capturable = new ArrayList<FarmCamera>();
             for (FarmCamera camera : selected) {
-                Map<String,Object> binding = confirmedBindings.get(camera.cameraId());
-                boolean validBinding = binding != null && Objects.equals(camera.fieldId(), binding.get("fieldId")) && allFields.stream().anyMatch(f -> Objects.equals(f.getFieldId(), camera.fieldId()) && isRealField(f));
+                var binding = confirmedBindings.get(camera.cameraId());
+                boolean validBinding = binding != null && Objects.equals(camera.fieldId(), binding.get("fieldId"))
+                        && allFields.stream().anyMatch(f -> Objects.equals(f.getFieldId(), camera.fieldId()) && isRealField(f));
                 boolean demoBinding = allFields.stream().anyMatch(f -> isDemoLink(farmId, f, camera));
-                if (validBinding || demoBinding) pending.put(camera.cameraId(), executor.submit(() -> observeKind(camera, actorId, resolvedKind)));
+                if (distribution || validBinding || demoBinding) {
+                    capturable.add(camera);
+                    observations.put(camera.cameraId(), pendingObservation(camera));
+                } else {
+                    var unavailable = unavailable(camera, "未确认真实地块及监测区绑定，未采集");
+                    unavailable.put("status", "UNBOUND");
+                    observations.put(camera.cameraId(), unavailable);
+                    processed++;
+                }
             }
-            Map<String,Map<String,Object>> observations = new LinkedHashMap<>();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
-            try {
-                for (FarmCamera camera : selected) {
-                    Future<Map<String,Object>> observationTask = pending.get(camera.cameraId());
-                    Map<String,Object> observation;
-                    if (observationTask == null) {
-                        observation = unavailable(camera, "未确认真实地块及监测区绑定，未采集");
-                        observation.put("status", "UNBOUND");
-                    } else {
-                        try {
-                            long remaining = deadline - System.nanoTime();
-                            if (remaining <= 0) throw new TimeoutException();
-                            observation = observationTask.get(remaining, TimeUnit.NANOSECONDS);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            observation = unavailable(camera, "采集中断");
-                        } catch (ExecutionException | TimeoutException e) {
-                            observationTask.cancel(true);
-                            observation = unavailable(camera, "采集或识别超时、失败");
+            String observedAt = Instant.now().toString();
+            onProgress.accept(scanProgress(total, processed, captured, valid, distribution, farmId, farm.getName(),
+                    observedAt, resolvedMode, fieldId, allFields, selected, confirmedBindings, observations));
+            if (!capturable.isEmpty()) {
+                ExecutorService executor = Executors.newFixedThreadPool(Math.min(4, capturable.size()));
+                var completed = new ExecutorCompletionService<Map<String,Object>>(executor);
+                var jobs = new HashMap<Future<Map<String,Object>>, FarmCamera>();
+                try {
+                    for (var camera : capturable) {
+                        jobs.put(completed.submit(() -> observeKind(camera, actorId, resolvedKind, fresh)), camera);
+                    }
+                    while (!jobs.isEmpty()) {
+                        long remaining = deadline - System.nanoTime();
+                        if (remaining <= 0) break;
+                        var task = completed.poll(Math.min(remaining, TimeUnit.SECONDS.toNanos(5)), TimeUnit.NANOSECONDS);
+                        if (task == null) {
+                            onProgress.accept(new ScanProgress(total, processed, captured, valid));
+                            continue;
                         }
+                        FarmCamera camera = jobs.remove(task);
+                        Map<String,Object> observation;
+                        try { observation = task.get(); }
+                        catch (ExecutionException failure) { observation = unavailable(camera, "画面采集或识别失败"); }
+                        observations.put(camera.cameraId(), observation);
+                        if (observation.get("imageUrl") != null) captured++;
+                        if ("SUCCESS".equals(observation.get("status"))) valid++;
+                        onProgress.accept(scanProgress(total, ++processed, captured, valid, distribution, farmId, farm.getName(),
+                                observedAt, resolvedMode, fieldId, allFields, selected, confirmedBindings, observations));
                     }
-                    observations.put(camera.cameraId(), observation);
-                    if (observation.get("imageUrl") != null) captured++;
-                    if ("SUCCESS".equals(observation.get("status"))) valid++;
-                    onProgress.accept(new ScanProgress(total, ++processed, captured, valid));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException("巡检已停止");
+                } finally {
+                    jobs.keySet().forEach(job -> job.cancel(true));
+                    executor.shutdownNow();
                 }
-            } finally { executor.shutdownNow(); }
-            for (Map<String,Object> binding : confirmedBindings.values()) {
-                Map<String,Object> obs = observations.get(String.valueOf(binding.get("cameraId")));
-                if (obs != null) { obs.put("areaId", binding.get("areaId")); obs.put("areaName", binding.get("areaName")); }
-            }
-            List<Map<String,Object>> parcels = new ArrayList<>();
-            Set<String> assigned = new HashSet<>();
-            boolean hasDemoTopology = false;
-            for (FarmField field : allFields) {
-                if ("FIELD".equals(resolvedMode) && !field.getFieldId().equals(fieldId)) continue;
-                List<Map<String,Object>> obs = new ArrayList<>();
-                boolean demoGroup = false;
-                for (FarmCamera camera : selected) {
-                    boolean demo = isDemoLink(farmId, field, camera);
-                    boolean confirmed = isRealField(field) && confirmedBindings.containsKey(camera.cameraId()) && Objects.equals(field.getFieldId(), camera.fieldId()) && !"CURATED_PRESENTATION_TOPOLOGY".equals(camera.bindingMethod());
-                    if (demo || confirmed) {
-                        Map<String,Object> observation = observations.get(camera.cameraId());
-                        if (demo) { observation.put("topology", "DEMO"); observation.put("areaId", "demo:" + field.getFieldId()); observation.put("areaName", field.getName()); observation.put("bindingSource", "CURATED_PRESENTATION_TOPOLOGY"); demoGroup = true; }
-                        obs.add(observation); assigned.add(camera.cameraId());
-                    }
+                for (var camera : jobs.values()) observations.put(camera.cameraId(), unavailable(camera, "本轮画面采集或识别超时"));
+                if (!jobs.isEmpty()) {
+                    processed += jobs.size();
+                    onProgress.accept(scanProgress(total, processed, captured, valid, distribution, farmId, farm.getName(),
+                            observedAt, resolvedMode, fieldId, allFields, selected, confirmedBindings, observations));
                 }
-                if (demoGroup) hasDemoTopology = true;
-                if (!obs.isEmpty() || "FIELD".equals(resolvedMode) || "FARM".equals(resolvedMode)) parcels.add(map("fieldId", field.getFieldId(), "name", field.getName(), "latitude", field.getLatitude(), "longitude", field.getLongitude(), "sourceMode", field.getSourceMode(), "scope", demoGroup ? "DEMO_MONITORING_REGION" : null, "topology", demoGroup ? "DEMO" : null, "bindingSource", demoGroup ? "CURATED_PRESENTATION_TOPOLOGY" : null, "stage", aggregateMaps(obs), "reason", demoGroup ? "演示监测分组；分析仅基于实际摄像头画面，不能代表整个地块" : obs.isEmpty() ? "该地块没有已确认绑定的摄像头" : "根据有效画面汇总，仅代表镜头所见", "observations", obs));
             }
-            for (FarmCamera camera : selected) if (!assigned.contains(camera.cameraId())) { Map<String,Object> obs = observations.get(camera.cameraId()); parcels.add(map("name", camera.name(), "latitude", camera.latitude(), "longitude", camera.longitude(), "scope", "UNASSIGNED_CAMERA", "stage", obs.get("stage"), "reason", "摄像头未确认真实地块归属；仅表示此画面", "observations", List.of(obs))); }
+            List<Map<String,Object>> parcels = assembleParcels(farmId, resolvedMode, fieldId, allFields, selected, confirmedBindings, observations);
             if ("IMAGE".equals(resolvedMode)) for (String url : trustedImageUrls) {
                 Map<String,Object> obs = observeImage(url, resolvedKind);
                 parcels.add(map("name", "上传图片", "scope", "IMAGE", "stage", obs.get("stage"), "reason", "仅代表上传画面", "observations", List.of(obs)));
@@ -197,14 +221,54 @@ public class FarmMaturityService {
             String summary = "巡检 " + total + " 个画面来源，取得 " + captured + " 张画面，有效识别 " + valid + " 条。";
             if (valid > 0) summary += "结论仅代表画面可见范围。";
             else if (observations.values().stream().anyMatch(value -> "CAPTURE_NOT_CONFIGURED".equals(value.get("status")))) {
-                summary += "云眸自动抓图未配置，当前没有可用于识别的画面。可在生产监测中上传对应摄像头的截图后重试。";
+                summary += "摄像头取图服务不可用，当前没有可用于识别的画面。";
             } else summary += "当前无有效证据，无法判断。";
             Map<String,Object> report = map("runId", UUID.randomUUID().toString(), "farmId", farmId, "farmName", farm.getName(), "mode", resolvedMode, "kind", resolvedKind, "observedAt", Instant.now().toString(), "parcels", parcels, "summary", summary, "status", valid > 0 ? "COMPLETED" : "NO_VALID_OBSERVATIONS");
-            if (hasDemoTopology) report.put("topology", "DEMO");
+            if (parcels.stream().anyMatch(parcel -> "DEMO".equals(parcel.get("topology")))) report.put("topology", "DEMO");
             boolean harvest = parcels.stream().flatMap(p -> ((List<?>) p.get("observations")).stream()).map(o -> (Map<?,?>)o).anyMatch(o -> "SUCCESS".equals(o.get("status")) && Set.of("RIPE", "OVER_RIPE").contains(o.get("stage")));
             report.put("recommendations", harvest && "MATURITY".equals(resolvedKind) ? List.of("建议实地复核可见成熟或过熟果实，结合品种与采收标准安排采收。") : List.of());
             saveRun(report, actorId); return report;
         } finally { SCAN_CAPACITY.release(); }
+    }
+
+    private Map<String,Object> pendingObservation(FarmCamera camera) {
+        var observation = unavailable(camera, "等待本轮实时画面");
+        observation.put("status", "PENDING");
+        return observation;
+    }
+
+    private ScanProgress scanProgress(int total, int processed, int captured, int valid, boolean distribution,
+                                      Integer farmId, String farmName, String observedAt, String mode, String fieldId, List<FarmField> fields,
+                                      List<FarmCamera> cameras, Map<String,Map<String,Object>> bindings, Map<String,Map<String,Object>> observations) {
+        return distribution ? new ScanProgress(total, processed, captured, valid, farmName, observedAt,
+                assembleParcels(farmId, mode, fieldId, fields, cameras, bindings, observations))
+                : new ScanProgress(total, processed, captured, valid);
+    }
+
+    private List<Map<String,Object>> assembleParcels(Integer farmId, String resolvedMode, String fieldId, List<FarmField> allFields,
+                                                    List<FarmCamera> selected, Map<String,Map<String,Object>> confirmedBindings,
+                                                    Map<String,Map<String,Object>> observations) {
+        List<Map<String,Object>> parcels = new ArrayList<>();
+        Set<String> assigned = new HashSet<>();
+        for (FarmField field : allFields) {
+            if ("FIELD".equals(resolvedMode) && !field.getFieldId().equals(fieldId)) continue;
+            List<Map<String,Object>> obs = new ArrayList<>();
+            boolean demoGroup = false;
+            for (FarmCamera camera : selected) {
+                boolean demo = isDemoLink(farmId, field, camera);
+                boolean confirmed = isRealField(field) && confirmedBindings.containsKey(camera.cameraId()) && Objects.equals(field.getFieldId(), camera.fieldId()) && !"CURATED_PRESENTATION_TOPOLOGY".equals(camera.bindingMethod());
+                if (demo || confirmed) {
+                    Map<String,Object> observation = new LinkedHashMap<>(observations.get(camera.cameraId()));
+                    var binding = confirmedBindings.get(camera.cameraId());
+                    if (binding != null) { observation.put("areaId", binding.get("areaId")); observation.put("areaName", binding.get("areaName")); }
+                    if (demo) { observation.put("topology", "DEMO"); observation.put("areaId", "demo:" + field.getFieldId()); observation.put("areaName", field.getName()); observation.put("bindingSource", "CURATED_PRESENTATION_TOPOLOGY"); demoGroup = true; }
+                    obs.add(observation); assigned.add(camera.cameraId());
+                }
+            }
+            if (!obs.isEmpty() || "FIELD".equals(resolvedMode) || "FARM".equals(resolvedMode)) parcels.add(map("fieldId", field.getFieldId(), "name", field.getName(), "latitude", field.getLatitude(), "longitude", field.getLongitude(), "sourceMode", field.getSourceMode(), "scope", demoGroup ? "DEMO_MONITORING_REGION" : null, "topology", demoGroup ? "DEMO" : null, "bindingSource", demoGroup ? "CURATED_PRESENTATION_TOPOLOGY" : null, "stage", aggregateMaps(obs), "reason", demoGroup ? "演示监测分组；分析仅基于实际摄像头画面，不能代表整个地块" : obs.isEmpty() ? "该地块没有已确认绑定的摄像头" : "根据有效画面汇总，仅代表镜头所见", "observations", obs));
+        }
+        for (FarmCamera camera : selected) if (!assigned.contains(camera.cameraId())) { Map<String,Object> obs = observations.get(camera.cameraId()); parcels.add(map("cameraId", camera.cameraId(), "name", camera.name(), "latitude", camera.latitude(), "longitude", camera.longitude(), "scope", "UNASSIGNED_CAMERA", "stage", obs.get("stage"), "reason", "摄像头未确认真实地块归属；仅表示此画面", "observations", List.of(obs))); }
+        return parcels;
     }
 
     private static boolean isRealField(FarmField field) { return field.getSourceMode() == null || !field.getSourceMode().startsWith("SYNTHETIC"); }
@@ -219,8 +283,15 @@ public class FarmMaturityService {
         Set<String> stages = new HashSet<>(); for (Map<String,Object> o : observations) { String stage = String.valueOf(o.getOrDefault("stage", "UNKNOWN")); if (!"UNKNOWN".equals(stage)) stages.add(stage); }
         return stages.isEmpty() ? "UNKNOWN" : stages.size() == 1 ? stages.iterator().next() : "MIXED";
     }
-    private Map<String,Object> observeKind(FarmCamera camera, Long actorId, String kind) {
-        try { CameraSnapshotProvider.Snapshot shot = snapshots.capture(camera.cameraId(), actorId); Map<String,Object> result = interpretImage(shot, kind); result.put("cameraId", camera.cameraId()); result.put("cameraName", camera.name()); return result; }
+    private Map<String,Object> observeKind(FarmCamera camera, Long actorId, String kind, boolean fresh) {
+        try {
+            var shot = fresh ? snapshots.captureFresh(camera.cameraId(), actorId) : snapshots.capture(camera.cameraId(), actorId);
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException("巡检已停止");
+            Map<String,Object> result = interpretImage(shot, kind);
+            result.put("cameraId", camera.cameraId());
+            result.put("cameraName", camera.name());
+            return result;
+        }
         catch (CameraSnapshotProvider.CameraOfflineException e) { Map<String,Object> result = unavailable(camera, "设备明确离线，未采集"); result.put("status", "OFFLINE"); return result; }
         catch (CameraSnapshotProvider.CaptureNotConfiguredException e) {
             Map<String,Object> result = unavailable(camera, "未配置自动抓图，暂无该摄像头的近期截图");

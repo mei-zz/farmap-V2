@@ -448,7 +448,7 @@ public class AgriculturalToolRegistry {
                     return inspection(scope, actor, List.of(), photos, args.text("focus"), "IMAGE", presentationEnabled, ignored -> {});
                 }, strings("imageUrls", "本轮已授权的图片引用", 8),
                 enumeration("focus", "关注的分析维度", true, "DISEASE", "MATURITY", "PHENOLOGY", "GROWTH"), fieldId));
-        tools.add(progressTool("inspect_camera_maturity", "检查指定摄像头、地块或全农场当前可用画面，生成独立报告。",
+        tools.add(progressTool("inspect_camera_maturity", "立即检查一次指定摄像头、地块或全农场的当前画面，生成视觉报告；整园果实成熟分布用 FARM。",
                 (args, progress) -> {
                     String mode = args.text("scope");
                     var scope = guard.authorize(active, null, args.text("fieldId"), "FIELD".equals(mode), actor);
@@ -459,6 +459,17 @@ public class AgriculturalToolRegistry {
                 }, enumeration("scope", "检查范围", true, "CAMERA", "FIELD", "FARM"), strings("cameraIds", "选定设备 ID", 12),
                 fieldId, enumeration("kind", "分析维度，默认成熟度", false, "MATURITY", "PHENOLOGY", "GROWTH")));
         if (presentationEnabled) {
+            tools.add(tool("monitor_farm_maturity", "在当前对话中限时重复观察整个农场实时画面，动态更新成熟度分布图。用于用户要求持续或定期更新时。",
+                    args -> {
+                        var scope = guard.authorize(active, args.integer("farmId"), null, false, actor);
+                        if (scope.farmId() == null) return ToolReply.error("FARM_REQUIRED");
+                        int duration = args.integer("durationSeconds") == null ? 120 : args.integer("durationSeconds");
+                        int interval = args.integer("intervalSeconds") == null ? Math.min(30, duration / 2) : args.integer("intervalSeconds");
+                        if (interval >= duration) return invalid("intervalSeconds", args.get("intervalSeconds"), List.of(), "刷新间隔必须短于观测时长");
+                        return ToolReply.result(data("status", "MONITOR_PLANNED", "farmId", scope.farmId(),
+                                "durationSeconds", duration, "intervalSeconds", interval));
+                    }, farmId, integer("durationSeconds", "观测总时长，以秒为单位，10 至 600 秒，默认 120 秒", 10, 600),
+                    integer("intervalSeconds", "希望多久刷新一次，以秒为单位，5 至 300 秒；省略时由系统选取", 5, 300)));
             var validator = new CopilotUiBlockValidator(evidence, guard, active, actor);
             tools.add(tool("render_ui_block", "展示经校验的对比矩阵、作业清单、风险、可信数据图表或澄清表单。",
                     validator::validate,
@@ -480,25 +491,34 @@ public class AgriculturalToolRegistry {
         if (scope.farmId() == null) return ToolReply.error("FARM_REQUIRED");
         String dimension = kind == null ? "MATURITY" : kind;
         String key = "inspection-" + UUID.randomUUID();
+        String distributionKey = key + ":map";
         FarmMaturityService.ScanProgress[] latest = {new FarmMaturityService.ScanProgress(0, 0, 0, 0)};
         if (presentationEnabled) progress.accept(inspectionProgress(key, latest[0], "loading"));
         Map<String, Object> report;
         try {
             report = maturity.analyze(scope.farmId(), actor, cameras, scope.fieldId(), photos, dimension, mode, update -> {
                 latest[0] = update;
-                if (presentationEnabled) progress.accept(inspectionProgress(key, update, "loading"));
+                if (presentationEnabled) {
+                    progress.accept(inspectionProgress(key, update, "loading"));
+                    if (update.parcels() != null) progress.accept(new ToolReply(null,
+                            data("componentType", "FarmMaturityCard", "title", "农场成熟度分布", "blockKey", distributionKey,
+                                    "data", update.distribution(scope.farmId()), "status", "loading"), false));
+                }
             });
         } catch (RuntimeException failed) {
             if (presentationEnabled) progress.accept(inspectionProgress(key, latest[0], "failed"));
             throw failed;
         }
         if (presentationEnabled) progress.accept(inspectionProgress(key, latest[0], "completed"));
+        boolean farmMaturity = "MATURITY".equals(dimension) && "FARM".equals(mode);
         var block = data("runId", report.get("runId"), "farmId", scope.farmId(), "kind", dimension, "mode", mode);
+        if (farmMaturity) block.putAll(report);
         var maturitySeries = "MATURITY".equals(dimension) ? maturitySeries(report.get("parcels")) : List.<Map<String, Object>>of();
         return new ToolReply(data("status", report.get("status"), "runId", report.get("runId"), "summary", report.get("summary"),
                 "farmId", scope.farmId(), "fieldId", scope.fieldId(), "recommendations", report.get("recommendations"),
                 "maturitySeries", maturitySeries, "uiBlockEmitted", presentationEnabled),
-                presentationEnabled ? data("componentType", "FarmMaturityCard", "title", "视觉分析", "data", block,
+                presentationEnabled ? data("componentType", "FarmMaturityCard", "title", farmMaturity ? "农场成熟度分布" : "视觉分析", "data", block,
+                        "blockKey", farmMaturity ? distributionKey : null,
                         "maturitySeries", maturitySeries,
                         "status", "NO_VALID_OBSERVATIONS".equals(report.get("status")) ? "unavailable" : "ready") : null, false);
     }
