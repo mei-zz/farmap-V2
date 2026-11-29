@@ -21,6 +21,7 @@ public final class AgriculturalAgentHarness {
             同时核验果园认证限制及预计采收日。资料不足时要求补证。遵照授权工具契约，草案由用户审批。
             已上传图像的问题先调用 analyze_uploaded_images。根据实际观察词并行检索农业知识、参考图鉴与天气。相似图片只作对照。
             要根据摄像头看全园哪些地块的果实接近采摘时，调用 inspect_camera_maturity，scope=FARM、kind=MATURITY。
+            用户询问全园空间分布、片区/24路微区划分，或某个地块/摄像头具体位置时，调用 list_farm_fields 并设 includeMap=true：全园总览设 focusScope=farm；聚焦单地块设 focusScope=field 并传 fieldId；聚焦单台摄像头设 focusScope=camera 并传 cameraId；指定划分方式时传 partitionMode=cameras 或 fields。
             用户希望接下来一段时间持续查看、更新或跟踪全园果实成熟分布时，改用 monitor_farm_maturity，一轮只调用一次。把用户表达的时长和刷新间隔换算为秒。未指定则留空。它安排本轮对话中的实时观测，视觉结论以随后更新的地图为准。
             只问成熟标准、历史记录、功能原理，或明确不要打开摄像头时，不启动实时取图。
             用户问施药、灌溉或采收窗口时，read_current_weather 使用 includeSprayWindow=true 获取逐时适宜度。

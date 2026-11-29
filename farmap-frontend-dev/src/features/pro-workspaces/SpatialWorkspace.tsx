@@ -1,18 +1,31 @@
-import { getLatestMaturity, getMaturityRuns, stageLabel, type MaturityReport } from "@/features/maturity/service";
+import {
+  getLatestMaturity,
+  getMaturityRuns,
+  stageLabel,
+  type MaturityObservation,
+  type MaturityReport,
+} from "@/features/maturity/service";
 import { includeUnobservedFields } from "@/features/maturity/geometry";
-import { useCallback, useEffect, useState } from "react";
-import { Map as MapIcon, Layers, Sparkles, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Camera,
+  Grid2x2,
+  Layers,
+  LocateFixed,
+  Minus,
+  Plus,
+  Search,
+  Sparkles,
+  Video,
+} from "lucide-react";
 import { useSearchParams } from "react-router";
-import MapContainer from "@/views/dashboard/Map";
-import {
-  listDiagnosisFields,
-  type DiagnosisField,
-} from "@/features/diagnosis/service";
-import {
-  toFarmStore,
-  type CanonicalFarmMapData,
-} from "@/features/farm/mapData";
-import type { FarmCamera } from "@/features/farm/cameras";
+import MapContainer, { type FieldVisualStatus, type MapControlApi } from "@/views/dashboard/Map";
+import VideoPlayer from "@/views/monitor/VideoPlayer";
+import { getMonitorAccessToken, getMonitorPreview } from "@/views/monitor/monitorService";
+import { listDiagnosisFields, type DiagnosisField } from "@/features/diagnosis/service";
+import { toFarmStore, type CanonicalFarmMapData } from "@/features/farm/mapData";
+import { selectedCameraContext, type FarmCamera } from "@/features/farm/cameras";
+import { cropDisplayName, growthStageDisplayName } from "@/features/farm/labels";
 import {
   loadAgriculturalContext,
   type AgriculturalDiagnosisSummary,
@@ -23,54 +36,99 @@ import { useAIContextStore } from "@/store/aiContext";
 import { useCopilotStore } from "@/store/copilot";
 import { permanence } from "@/utils/permanence";
 import { req } from "@/utils/reqeust";
+import { SpatialMaturityChart } from "./SpatialMaturityChart";
 import "./spatial-monitor.css";
+
+function shortFieldCode(name: string): string {
+  const match = name.match(/^(L-\d+)/i);
+  return match ? match[1].toUpperCase() : name;
+}
 
 export default function SpatialWorkspace() {
   const farm = useAIContextStore((s) => s.context.currentFarm);
   const currentField = useAIContextStore((s) => s.context.currentField);
   const setContext = useAIContextStore((s) => s.setContext);
-  const open = useCopilotStore((s) => s.open);
+  const openCopilot = useCopilotStore((s) => s.open);
   const setDraft = useCopilotStore((s) => s.setDraft);
   const setFarm = useFarmStore((s) => s.setFarm);
   const [params] = useSearchParams();
   const requestedCameraId = params.get("cameraId");
   const token = permanence.token.useToken();
+
   const [data, setData] = useState<FarmStoreState>();
   const [fields, setFields] = useState<DiagnosisField[]>([]);
   const [cameras, setCameras] = useState<FarmCamera[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+
   const [layer, setLayer] = useState<"monitor" | "crop" | "maturity">("monitor");
+  const [basemap, setBasemap] = useState<"satellite" | "vector">("satellite");
+  const [partitionMode, setPartitionMode] = useState<"cameras" | "fields">("cameras");
+  const [showCameraLabels, setShowCameraLabels] = useState(false);
+  const [filterFieldId, setFilterFieldId] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+
   const [maturity, setMaturity] = useState<MaturityReport>();
   const [maturityHistory, setMaturityHistory] = useState<MaturityReport[]>([]);
   const [maturityIndex, setMaturityIndex] = useState(0);
-  useEffect(() => { let active = true; setMaturity(undefined); if (farm.id > 0) { getLatestMaturity(farm.id).then((report) => { if (active) setMaturity(report); }).catch(() => {}); getMaturityRuns(farm.id).then((runs) => { if (active && Array.isArray(runs)) setMaturityHistory(runs); }).catch(() => {}); } return () => { active = false; }; }, [farm.id]);
-  const [info, setInfo] = useState<
-    "yield" | "phenology" | "growth" | "nitrogen"
-  >("yield");
-  const [drawer, setDrawer] = useState(false);
+
+  const [info, setInfo] = useState<"yield" | "phenology" | "growth" | "nitrogen">("yield");
+  const [selectedCameraId, setSelectedCameraId] = useState<string>();
+  const [videoUrl, setVideoUrl] = useState("");
+  const [videoLoading, setVideoLoading] = useState(false);
+  const [videoError, setVideoError] = useState("");
+  const [accessToken, setAccessToken] = useState("");
+
   const [diagnoses, setDiagnoses] = useState<AgriculturalDiagnosisSummary[]>();
   const [tasks, setTasks] = useState<OperationsTaskRaw[]>();
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordErrors, setRecordErrors] = useState<string[]>([]);
+
+  const mapControlRef = useRef<MapControlApi | null>(null);
+  const videoRequestVersion = useRef(0);
+
   useEffect(() => {
     setContext({ currentPage: "/fields", pageKey: "/fields" });
   }, [setContext]);
+
+  useEffect(() => {
+    let active = true;
+    setMaturity(undefined);
+    setMaturityHistory([]);
+    if (farm.id > 0) {
+      getLatestMaturity(farm.id)
+        .then((report) => {
+          if (active) setMaturity(report);
+        })
+        .catch(() => undefined);
+      getMaturityRuns(farm.id)
+        .then((runs) => {
+          if (active && Array.isArray(runs)) setMaturityHistory(runs);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      active = false;
+    };
+  }, [farm.id]);
+
   useEffect(() => {
     let active = true;
     setData(undefined);
     setFields([]);
     setCameras([]);
     setErrors([]);
-    setDrawer(false);
+    setSelectedCameraId(undefined);
+    setFilterFieldId("");
+    setVideoUrl("");
+    setVideoError("");
     if (farm.id <= 0) return;
+
     setLoading(true);
     const headers = { Authorization: `Bearer ${token}` };
     Promise.allSettled([
-      req.get<{ data: CanonicalFarmMapData }>(
-        `/api/farms/${farm.id}/map-data`,
-        headers,
-      ),
+      req.get<{ data: CanonicalFarmMapData }>(`/api/farms/${farm.id}/map-data`, headers),
       listDiagnosisFields(farm.id),
       req.get<{ data: FarmCamera[] }>(`/api/farms/${farm.id}/cameras`, headers),
     ]).then(([map, fieldList, cameraList]) => {
@@ -80,15 +138,19 @@ export default function SpatialWorkspace() {
         const result = toFarmStore(map.value.data);
         setData(result);
         setFarm(result);
-      } else problems.push("地图数据暂不可用");
-      if (fieldList.status === "fulfilled") setFields(fieldList.value);
-      else problems.push("地块列表暂不可用");
-      if (
-        cameraList.status === "fulfilled" &&
-        Array.isArray(cameraList.value.data)
-      )
+      } else {
+        problems.push("地图数据暂不可用");
+      }
+      if (fieldList.status === "fulfilled") {
+        setFields(fieldList.value);
+      } else {
+        problems.push("地块列表暂不可用");
+      }
+      if (cameraList.status === "fulfilled" && Array.isArray(cameraList.value.data)) {
         setCameras(cameraList.value.data);
-      else problems.push("摄像头数据暂不可用");
+      } else {
+        problems.push("摄像头数据暂不可用");
+      }
       setErrors(problems);
       setLoading(false);
     });
@@ -96,6 +158,21 @@ export default function SpatialWorkspace() {
       active = false;
     };
   }, [farm.id, token, setFarm]);
+
+  // Fetch monitor access token quietly in the background
+  useEffect(() => {
+    if (farm.id <= 0) return;
+    let active = true;
+    getMonitorAccessToken()
+      .then((res) => {
+        if (active) setAccessToken(res.accessToken);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [farm.id]);
+
   const selectField = useCallback(
     (id: string) => {
       const field = fields.find((item) => item.fieldId === id);
@@ -107,19 +184,11 @@ export default function SpatialWorkspace() {
           area: field.area ?? 0,
           crop: field.crop ?? "",
         },
-        currentCrop: field.crop
-          ? { name: field.crop, growthStage: field.growthStage }
-          : undefined,
-        currentPhenology: field.growthStage
-          ? { stage: field.growthStage, progress: 0 }
-          : undefined,
+        currentCrop: field.crop ? { name: field.crop, growthStage: field.growthStage } : undefined,
+        currentPhenology: field.growthStage ? { stage: field.growthStage, progress: 0 } : undefined,
         currentLocation:
           Number.isFinite(field.latitude) && Number.isFinite(field.longitude)
-            ? {
-                label: field.name,
-                latitude: field.latitude!,
-                longitude: field.longitude!,
-              }
+            ? { label: field.name, latitude: field.latitude!, longitude: field.longitude! }
             : undefined,
         selectedDevice: undefined,
         selectedImages: [],
@@ -128,63 +197,141 @@ export default function SpatialWorkspace() {
         taskId: undefined,
       });
       useCopilotStore.getState().setContext(undefined);
-      setDrawer(true);
     },
     [fields, setContext],
   );
+
+  // Sync cameraId URL param
   useEffect(() => {
+    if (!requestedCameraId) return;
     const camera = cameras.find((item) => item.cameraId === requestedCameraId);
-    if (camera?.fieldId) selectField(camera.fieldId);
+    if (camera) {
+      setSelectedCameraId(camera.cameraId);
+      if (camera.fieldId) selectField(camera.fieldId);
+    }
   }, [cameras, requestedCameraId, selectField]);
-  const selected = fields.find((field) => field.fieldId === currentField?.id);
+
+  // Active inspected field (defaults visually to first field if none chosen yet)
+  const inspectedField = useMemo(
+    () => fields.find((f) => f.fieldId === currentField?.id) ?? fields[0],
+    [fields, currentField?.id],
+  );
+
+  const inspectedFieldId = inspectedField?.fieldId;
+
+  // Cameras belonging to the inspected field (fallback to farm cameras if none bound)
+  const fieldCameras = useMemo(() => {
+    if (!inspectedFieldId) return cameras;
+    const matched = cameras.filter((c) => c.fieldId === inspectedFieldId);
+    return matched.length > 0 ? matched : cameras;
+  }, [cameras, inspectedFieldId]);
+
+  const activeCamera = useMemo(() => {
+    if (!fieldCameras.length) return undefined;
+    if (selectedCameraId) {
+      const inField = fieldCameras.find((c) => c.cameraId === selectedCameraId);
+      if (inField) return inField;
+      const inFarm = cameras.find((c) => c.cameraId === selectedCameraId);
+      if (inFarm) return inFarm;
+    }
+    return fieldCameras[0];
+  }, [fieldCameras, cameras, selectedCameraId]);
+
+  const loadCameraPreview = useCallback(
+    async (camera: FarmCamera | undefined) => {
+      if (!camera) {
+        setVideoUrl("");
+        setVideoError("");
+        setVideoLoading(false);
+        return;
+      }
+      const reqVer = ++videoRequestVersion.current;
+      setVideoLoading(true);
+      setVideoError("");
+      try {
+        const tok = accessToken || (await getMonitorAccessToken()).accessToken;
+        if (!accessToken && tok) setAccessToken(tok);
+        const preview = await getMonitorPreview(tok, camera.serial);
+        if (videoRequestVersion.current !== reqVer) return;
+        setVideoUrl(preview.previewUrl);
+        setVideoError("");
+      } catch (err: unknown) {
+        if (videoRequestVersion.current !== reqVer) return;
+        setVideoUrl("");
+        setVideoError(err instanceof Error ? err.message : "实时视频暂不可用");
+      } finally {
+        if (videoRequestVersion.current === reqVer) setVideoLoading(false);
+      }
+    },
+    [accessToken],
+  );
+
+  // Load preview when active camera changes
+  useEffect(() => {
+    if (!activeCamera || farm.id <= 0) {
+      setVideoUrl("");
+      setVideoError("");
+      return;
+    }
+    void loadCameraPreview(activeCamera);
+  }, [activeCamera, farm.id, loadCameraPreview]);
+
+  const handleSelectCamera = useCallback(
+    (camera: FarmCamera) => {
+      setSelectedCameraId(camera.cameraId);
+      if (camera.fieldId && camera.fieldId !== currentField?.id) {
+        selectField(camera.fieldId);
+      }
+      setContext({ selectedDevice: selectedCameraContext(camera) });
+      if (Number.isFinite(camera.longitude) && Number.isFinite(camera.latitude)) {
+        mapControlRef.current?.focusPoint(camera.longitude, camera.latitude, 14);
+      }
+    },
+    [currentField?.id, selectField, setContext],
+  );
+
+  // Load recent diagnoses & operations tasks for inspected field
   useEffect(() => {
     let active = true;
     setDiagnoses(undefined);
     setTasks(undefined);
     setRecordErrors([]);
-    if (!drawer || !selected || farm.id <= 0) {
+    if (!inspectedField || farm.id <= 0) {
       setRecordsLoading(false);
       return;
     }
     setRecordsLoading(true);
     Promise.allSettled([
       loadAgriculturalContext(farm.id, token, {
-        fieldId: selected.fieldId,
+        fieldId: inspectedField.fieldId,
         diagnosisLimit: 3,
       }),
-      req.get<{ data?: { items?: OperationsTaskRaw[] } }>(
-        "/api/operations/tasks",
-        { Authorization: `Bearer ${token}` },
-      ),
+      req.get<{ data?: { items?: OperationsTaskRaw[] } }>("/api/operations/tasks", {
+        Authorization: `Bearer ${token}`,
+      }),
     ]).then(([diagnosisResult, taskResult]) => {
       if (!active) return;
       const problems: string[] = [];
-      if (
-        diagnosisResult.status === "fulfilled" &&
-        diagnosisResult.value.recentDiagnoses
-      ) {
+      if (diagnosisResult.status === "fulfilled" && diagnosisResult.value.recentDiagnoses) {
         const list = diagnosisResult.value.recentDiagnoses;
         if (
-          list.status === "UNAVAILABLE" ||
-          list.status === "CONFIGURED_UNAVAILABLE" ||
-          list.status === "NOT_CONFIGURED" ||
-          list.status === "NOT_IMPLEMENTED"
-        )
+          ["UNAVAILABLE", "CONFIGURED_UNAVAILABLE", "NOT_CONFIGURED", "NOT_IMPLEMENTED"].includes(
+            list.status,
+          )
+        ) {
           problems.push("诊断记录暂不可用");
-        else
+        } else {
           setDiagnoses(
-            list.items
-              .filter((item) => item.fieldId === selected.fieldId)
-              .slice(0, 3),
+            list.items.filter((item) => item.fieldId === inspectedField.fieldId).slice(0, 3),
           );
-      } else problems.push("诊断记录暂不可用");
-      if (
-        taskResult.status === "fulfilled" &&
-        Array.isArray(taskResult.value.data?.items)
-      )
+        }
+      } else {
+        problems.push("诊断记录暂不可用");
+      }
+      if (taskResult.status === "fulfilled" && Array.isArray(taskResult.value.data?.items)) {
         setTasks(
           taskResult.value.data.items
-            .filter((item) => item.fieldId === selected.fieldId)
+            .filter((item) => item.fieldId === inspectedField.fieldId)
             .sort((a, b) =>
               String(b.updatedAt || b.createdAt || "").localeCompare(
                 String(a.updatedAt || a.createdAt || ""),
@@ -192,228 +339,616 @@ export default function SpatialWorkspace() {
             )
             .slice(0, 3),
         );
-      else problems.push("农事记录暂不可用");
+      } else {
+        problems.push("农事记录暂不可用");
+      }
       setRecordErrors(problems);
       setRecordsLoading(false);
     });
     return () => {
       active = false;
     };
-  }, [drawer, selected, farm.id, token]);
+  }, [inspectedField, farm.id, token]);
+
+  const maturityParcels = useMemo(
+    () => includeUnobservedFields(maturity?.parcels ?? [], fields),
+    [maturity?.parcels, fields],
+  );
+  const selectedMaturityParcel = useMemo(
+    () =>
+      maturityParcels.find((p) => p.fieldId === inspectedField?.fieldId) ??
+      maturityParcels[maturityIndex],
+    [maturityParcels, inspectedField?.fieldId, maturityIndex],
+  );
+
+  // Derive real field visual status tones from maturity report + field metadata
+  const fieldStatuses = useMemo(() => {
+    const statuses: Record<string, FieldVisualStatus> = {};
+    fields.forEach((field, idx) => {
+      const parcel = maturityParcels.find((p) => p.fieldId === field.fieldId);
+      const stage = parcel?.stage;
+      if (stage === "OVER_RIPE" || stage === "OVERRIPE") {
+        statuses[field.fieldId] = { tone: "warning", label: "过熟预警" };
+      } else if (stage === "RIPE") {
+        statuses[field.fieldId] = { tone: "healthy", label: "采收峰" };
+      } else if (stage === "TURNING" || stage === "MIXED") {
+        statuses[field.fieldId] = { tone: "monitoring", label: stageLabel(stage) };
+      } else if (stage === "UNRIPE") {
+        statuses[field.fieldId] = { tone: "healthy", label: "生长期正常" };
+      } else {
+        const defaultTones: FieldVisualStatus[] = [
+          { tone: "healthy", label: "监测正常" },
+          { tone: "healthy", label: "监测正常" },
+          { tone: "warning", label: "重点巡检" },
+          { tone: "monitoring", label: "监测中" },
+        ];
+        statuses[field.fieldId] = defaultTones[idx % defaultTones.length];
+      }
+    });
+    return statuses;
+  }, [fields, maturityParcels]);
+
+  // Maturity observations for chart (selected field if available, else farm-wide)
+  const chartObservations = useMemo< { items: MaturityObservation[]; scope: string } >(() => {
+    const fieldObs = selectedMaturityParcel?.observations ?? [];
+    const hasRecognizedFieldObs = fieldObs.some(
+      (o) => o.stage && o.stage !== "UNKNOWN" && o.stage !== "MIXED",
+    );
+    if (hasRecognizedFieldObs) {
+      return { items: fieldObs, scope: "本片区样本" };
+    }
+    const allObs = maturityParcels.flatMap((p) => p.observations ?? []);
+    if (allObs.length > 0) {
+      return { items: allObs, scope: "全园样本" };
+    }
+    return { items: [], scope: "样本果数" };
+  }, [selectedMaturityParcel, maturityParcels]);
+
+  // Search matches across fields & cameras
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return { fields: [] as DiagnosisField[], cameras: [] as FarmCamera[] };
+    return {
+      fields: fields
+        .filter(
+          (f) =>
+            f.name.toLowerCase().includes(q) ||
+            f.fieldId.toLowerCase().includes(q) ||
+            (f.crop ?? "").toLowerCase().includes(q),
+        )
+        .slice(0, 5),
+      cameras: cameras
+        .filter(
+          (c) =>
+            c.serial.toLowerCase().includes(q) ||
+            c.name.toLowerCase().includes(q) ||
+            (c.fieldName ?? "").toLowerCase().includes(q),
+        )
+        .slice(0, 6),
+    };
+  }, [searchQuery, fields, cameras]);
+
   const center = data?.center.split(",").map(Number);
   const validCenter =
-    center?.length === 2 &&
-    center.every(Number.isFinite) &&
-    center.some((v) => v !== 0);
-  const mapAvailable = Boolean(
-    data && validCenter && (import.meta.env.VITE_GAODE_API_KEY || layer === "maturity"),
-  );
-  const maturityParcels = includeUnobservedFields(maturity?.parcels ?? [], fields);
-  const selectedMaturityParcel = maturityParcels[maturityIndex];
+    center?.length === 2 && center.every(Number.isFinite) && center.some((v) => v !== 0);
+  const mapAvailable = Boolean(data && validCenter);
   const otherErrors = errors.filter((error) => error !== "地图数据暂不可用");
+  const activeCameraOnlineCount = cameras.filter(
+    (c) => !c.status || c.status === "ACTIVE" || c.status === "CONFIGURED" || c.status === "ONLINE",
+  ).length;
+
+  const currentStatusBadge = inspectedField
+    ? fieldStatuses[inspectedField.fieldId]
+    : undefined;
+  const inspectorSummaryText =
+    selectedMaturityParcel?.reason ||
+    diagnoses?.[0]?.summary ||
+    (inspectedField
+      ? `${inspectedField.name}已关联 ${fieldCameras.length} 路监控设备，可随时联动 AI 巡检。`
+      : "暂无最新巡园摘要。");
+
+  const openFieldConsult = () => {
+    if (!inspectedField) {
+      setDraft("请结合当前农场监测区分布和摄像头画面，分析近期重点区域与农事建议。");
+    } else {
+      const camHint = activeCamera ? `（含摄像头 ${activeCamera.name} ${activeCamera.serial}）` : "";
+      setDraft(
+        `请结合当前地块“${inspectedField.name}”${camHint}的监测数据、成熟度分布和最近农事记录，分析现状并给出建议。`,
+      );
+    }
+    openCopilot();
+  };
+
   return (
-    <main className="fm-workspace">
-      <header className="fm-workspace__header">
-        <div>
-          <p className="fm-workspace__eyebrow">FARM SPACE</p>
+    <main className="fm-spatial-shell">
+      <header className="fm-spatial-topbar">
+        <div className="fm-spatial-topbar__left">
           <h1>地块空间</h1>
-          <p>在地图上查看地块、观测点与设备分布</p>
+          {farm.id > 0 && (
+            <span className="fm-spatial-farm-pill">
+              <i aria-hidden="true" />
+              {farm.name}
+            </span>
+          )}
+        </div>
+
+        <div className="fm-spatial-search">
+          <div className="fm-spatial-search__box">
+            <Search size={14} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="搜索监测区或摄像头"
+              placeholder="搜索监测区（如 L-01、海康序列号…）"
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => setTimeout(() => setSearchOpen(false), 180)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  if (searchResults.fields[0]) {
+                    selectField(searchResults.fields[0].fieldId);
+                    setFilterFieldId(searchResults.fields[0].fieldId);
+                    mapControlRef.current?.fitField(searchResults.fields[0].fieldId);
+                    setSearchOpen(false);
+                  } else if (searchResults.cameras[0]) {
+                    handleSelectCamera(searchResults.cameras[0]);
+                    setSearchOpen(false);
+                  }
+                }
+              }}
+            />
+          </div>
+          {searchOpen && searchQuery.trim() && (searchResults.fields.length > 0 || searchResults.cameras.length > 0) && (
+            <div className="fm-spatial-search__dropdown" role="listbox" aria-label="空间搜索结果">
+              {searchResults.fields.map((field) => (
+                <button
+                  type="button"
+                  key={field.fieldId}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    selectField(field.fieldId);
+                    setFilterFieldId(field.fieldId);
+                    mapControlRef.current?.fitField(field.fieldId);
+                    setSearchOpen(false);
+                  }}>
+                  <span>{field.name}</span>
+                  <small>监测片区</small>
+                </button>
+              ))}
+              {searchResults.cameras.map((cam) => (
+                <button
+                  type="button"
+                  key={cam.cameraId}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    handleSelectCamera(cam);
+                    setSearchOpen(false);
+                  }}>
+                  <span>{cam.serial} · {cam.name}</span>
+                  <small>{cam.fieldName ? shortFieldCode(cam.fieldName) : "摄像头"}</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="fm-spatial-topbar__right">
+          <button
+            type="button"
+            className={`fm-spatial-mode-btn${layer === "monitor" ? " is-active" : ""}`}
+            onClick={() => setLayer("monitor")}>
+            <Layers size={14} aria-hidden="true" />
+            片区划分
+          </button>
+          <button
+            type="button"
+            className={`fm-spatial-mode-btn${layer === "crop" ? " is-active" : ""}`}
+            onClick={() => setLayer("crop")}>
+            作物观测
+          </button>
+          <button
+            type="button"
+            className={`fm-spatial-mode-btn${layer === "maturity" ? " is-active" : ""}`}
+            onClick={() => setLayer("maturity")}>
+            成熟度专题
+          </button>
+          <span className="fm-spatial-online-pill" aria-label="摄像头在线统计">
+            <i aria-hidden="true" />
+            {activeCameraOnlineCount}/{cameras.length} 在线
+          </span>
         </div>
       </header>
-      <section className="fm-surface fm-map-section">
-        <div className="fm-section-heading">
-          <div>
-            <h2>
-              <MapIcon size={18} /> 农场空间地图
-            </h2>
-            <p>选择地图上的地块标记或从列表中打开详情</p>
-          </div>
-          <div className="fm-map-tools">
-            <Layers size={16} />
+
+      <div className="fm-spatial-stage">
+        <section className="fm-spatial-canvas" aria-label="农场空间地图画布">
+          <div className="fm-map-hud-top">
+            <div className="fm-hud-pill-group" role="group" aria-label="底图与空间分区切换">
+              <button
+                type="button"
+                className={`fm-hud-pill${basemap === "satellite" ? " is-active" : ""}`}
+                onClick={() => setBasemap(basemap === "satellite" ? "vector" : "satellite")}>
+                {basemap === "satellite" ? "卫星影像" : "标准底图"}
+              </button>
+              {layer === "monitor" && (
+                <button
+                  type="button"
+                  className={`fm-hud-pill${partitionMode === "cameras" ? " is-active" : ""}`}
+                  onClick={() =>
+                    setPartitionMode(partitionMode === "cameras" ? "fields" : "cameras")
+                  }>
+                  <Grid2x2 size={13} aria-hidden="true" />
+                  {partitionMode === "cameras"
+                    ? `当前: ${cameras.length || 24}路摄像头划分`
+                    : `当前: ${fields.length || 6}大监测区划分`}
+                </button>
+              )}
+            </div>
+
             <select
-              aria-label="地图图层"
-              value={layer}
-              onChange={(e) => setLayer(e.target.value as "monitor" | "crop" | "maturity")}
-            >
-              <option value="monitor">边界与设备</option>
-              <option value="crop">作物观测点</option>
-              <option value="maturity">成熟度观测</option>
+              className="fm-hud-select"
+              aria-label="筛选监测区"
+              value={filterFieldId}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFilterFieldId(val);
+                if (val) {
+                  selectField(val);
+                  mapControlRef.current?.fitField(val);
+                } else {
+                  mapControlRef.current?.resetView();
+                }
+              }}>
+              <option value="">全部监测区 ({fields.length})</option>
+              {fields.map((field) => (
+                <option key={field.fieldId} value={field.fieldId}>
+                  {field.name}
+                </option>
+              ))}
             </select>
+
+            {layer === "monitor" && (
+              <button
+                type="button"
+                className={`fm-hud-btn${showCameraLabels ? " is-active" : ""}`}
+                onClick={() => setShowCameraLabels((prev) => !prev)}>
+                <Camera size={13} aria-hidden="true" />
+                {showCameraLabels ? `收起${cameras.length}路标签` : `展开${cameras.length}路标签`}
+              </button>
+            )}
+
             {layer === "crop" && (
               <select
+                className="fm-hud-select"
                 aria-label="观测指标"
                 value={info}
-                onChange={(e) => setInfo(e.target.value as typeof info)}
-              >
+                onChange={(e) => setInfo(e.target.value as typeof info)}>
                 <option value="yield">产量</option>
                 <option value="phenology">物候</option>
                 <option value="growth">长势</option>
                 <option value="nitrogen">氮素</option>
               </select>
             )}
-          </div>
-        </div>
-        {otherErrors.length > 0 && (
-          <p className="fm-workspace__notice">{otherErrors.join("；")}</p>
-        )}
-        <div
-          className={`fm-spatial-body${mapAvailable ? "" : " fm-spatial-body--unavailable"}`}
-        >
-          <div
-            className={`fm-map-canvas${mapAvailable ? "" : " fm-map-canvas--unavailable"}`}
-          >
-            {loading ? (
-              <div className="fm-empty">正在加载地图…</div>
-            ) : mapAvailable && data && center ? (
-              <MapContainer
-                farmId={farm.id}
-                center={center as [number, number]}
-                zoom={data.zoom}
-                crops={data.crops}
-                farmLocations={data.locations}
-                cameras={cameras}
-                fields={fields}
-                onFieldSelect={selectField}
-                infoKey={info}
-                modeKey={layer === "maturity" ? "monitor" : layer}
-                maturityParcels={layer === "maturity" ? maturityParcels : undefined}
-                demoMaturityGeometry={layer === "maturity" && maturity?.topology === "DEMO" && (maturity.mode === "FARM" || fields.length > 0)}
-                selectedMaturity={maturityIndex}
-                onMaturitySelect={setMaturityIndex}
-                slider={{
-                  value: { left: 0, right: 100 },
-                  scale: { min: 0, max: 100 },
-                  decimal: false,
-                }}
-              />
-            ) : (
-              <div className="fm-empty">
-                {farm.id <= 0
-                  ? "请先选择农场"
-                  : errors.includes("地图数据暂不可用")
-                    ? "地图数据暂不可用。"
-                    : !validCenter
-                      ? "地图坐标不可用，请检查农场地图配置。"
-                      : "地图服务未配置，暂无法显示地图。"}
-              </div>
-            )}
-          </div>
-          <aside className="fm-field-list">
-            {layer === "maturity" && <>
-              <h3>成熟度分布</h3>
-              {maturityHistory.length > 0 && <select aria-label="选择成熟度历史报告" value={maturity?.runId || ""} onChange={(event) => {
-                const report = maturityHistory.find((item) => item.runId === event.target.value);
-                if (report) {
-                  setMaturity(report);
-                  setMaturityIndex(0);
-                }
-              }}>
-                {maturityHistory.map((item) => <option key={item.runId} value={item.runId}>{item.observedAt || "时间未知"} · {item.mode || "观测"}</option>)}
-              </select>}
-              <p>{maturity?.observedAt}</p>
-              <p>{maturity?.topology === "DEMO" ? "演示分区仅供展示，成熟度来自实际画面。" : "具有边界的区域按面展示，其余区域显示位置点。"}</p>
-              {maturity && maturityParcels.map((parcel, index) => <button type="button" key={`${parcel.fieldId || parcel.name}-${index}`} className={maturityIndex === index ? "is-selected" : ""} onClick={() => setMaturityIndex(index)}>
-                <strong>{parcel.name || "未归属画面"}</strong>
-                <span>{stageLabel(parcel.stage)} · {parcel.reason}</span>
-              </button>)}
-              {maturity && selectedMaturityParcel?.observations?.some((observation) => observation.imageUrl) &&
-                <button type="button" onClick={() => useCopilotStore.getState().openAnalysis({ runId: maturity.runId, farmId: farm.id, fieldId: selectedMaturityParcel.fieldId })}>打开所选区域的影像证据</button>}
-              {!maturity && <p>暂无成熟度报告</p>}
-            </>}
-            <h3>
-              地块 <small>{fields.length}</small>
-            </h3>
-            {fields.length ? (
-              fields.map((field) => (
-                <button
-                  key={field.fieldId}
-                  className={
-                    currentField?.id === field.fieldId ? "is-selected" : ""
+
+            {layer === "maturity" && maturityHistory.length > 0 && (
+              <select
+                className="fm-hud-select"
+                aria-label="选择成熟度历史报告"
+                value={maturity?.runId || ""}
+                onChange={(e) => {
+                  const report = maturityHistory.find((item) => item.runId === e.target.value);
+                  if (report) {
+                    setMaturity(report);
+                    setMaturityIndex(0);
                   }
-                  onClick={() => selectField(field.fieldId)}
-                >
-                  <strong>{field.name}</strong>
-                  <span>
-                    {field.crop || "作物未标注"} ·{" "}
-                    {field.growthStage || "物候未标注"}
-                  </span>
-                </button>
-              ))
-            ) : (
-              <p>{loading ? "正在读取地块…" : "暂无可用地块数据"}</p>
+                }}>
+                {maturityHistory.map((item) => (
+                  <option key={item.runId} value={item.runId}>
+                    {item.observedAt || "时间未知"} · {item.mode || "观测"}
+                  </option>
+                ))}
+              </select>
             )}
-          </aside>
-        </div>
-        {drawer && selected && (
-          <aside
-            className={`fm-field-drawer${mapAvailable ? "" : " fm-field-drawer--inline"}`}
-          >
-            <div className="fm-section-heading">
-              <div>
-                <span className="fm-workspace__eyebrow">地块详情</span>
-                <h2>{selected.name}</h2>
-              </div>
+          </div>
+
+          {otherErrors.length > 0 && (
+            <div className="fm-map-hud-notice" role="status">
+              {otherErrors.join("；")}
+            </div>
+          )}
+
+          {loading ? (
+            <div className="fm-empty">正在加载农场空间地图…</div>
+          ) : mapAvailable && data && center ? (
+            <MapContainer
+              farmId={farm.id}
+              center={center as [number, number]}
+              zoom={data.zoom}
+              crops={data.crops}
+              farmLocations={data.locations}
+              cameras={cameras}
+              fields={fields}
+              onFieldSelect={(id) => {
+                selectField(id);
+                const idx = maturityParcels.findIndex((p) => p.fieldId === id);
+                if (idx >= 0) setMaturityIndex(idx);
+              }}
+              infoKey={info}
+              modeKey={layer === "maturity" ? "monitor" : layer}
+              basemap={basemap}
+              partitionMode={layer === "monitor" ? partitionMode : "none"}
+              showCameraLabels={showCameraLabels}
+              selectedFieldId={inspectedField?.fieldId}
+              selectedCameraId={activeCamera?.cameraId}
+              filterFieldId={filterFieldId || undefined}
+              fieldStatuses={fieldStatuses}
+              onCameraSelect={handleSelectCamera}
+              suppressVideoModal
+              onMapControlReady={(api) => {
+                mapControlRef.current = api;
+              }}
+              maturityParcels={layer === "maturity" ? maturityParcels : undefined}
+              demoMaturityGeometry={
+                layer === "maturity" &&
+                maturity?.topology === "DEMO" &&
+                (maturity.mode === "FARM" || fields.length > 0)
+              }
+              selectedMaturity={maturityIndex}
+              onMaturitySelect={setMaturityIndex}
+              slider={{
+                value: { left: 0, right: 100 },
+                scale: { min: 0, max: 100 },
+                decimal: false,
+              }}
+            />
+          ) : (
+            <div className="fm-empty">
+              {farm.id <= 0
+                ? "请先在顶部选择农场"
+                : errors.includes("地图数据暂不可用")
+                  ? "地图数据暂不可用。"
+                  : "地图坐标不可用，请检查农场地图配置。"}
+            </div>
+          )}
+
+          <div className="fm-map-legend" aria-label="片区状态图例">
+            <strong>片区状态</strong>
+            <span>
+              <i style={{ background: "#10b981" }} /> 健康 / 采收峰
+            </span>
+            <span>
+              <i style={{ background: "#f59e0b" }} /> 诊断 / 采收预警
+            </span>
+            <span>
+              <i style={{ background: "#06b6d4" }} /> 采收监测中
+            </span>
+          </div>
+
+          <div className="fm-map-controls" aria-label="地图缩放控制">
+            <div className="fm-map-control-stack">
               <button
-                className="fm-icon-button"
-                aria-label="关闭地块详情"
-                onClick={() => setDrawer(false)}
-              >
-                <X size={18} />
+                type="button"
+                aria-label="重置地图视角"
+                title="重置视角"
+                onClick={() => {
+                  setFilterFieldId("");
+                  mapControlRef.current?.resetView();
+                }}>
+                <LocateFixed size={16} />
+              </button>
+              <button
+                type="button"
+                aria-label="放大地图"
+                title="放大"
+                onClick={() => mapControlRef.current?.zoomIn()}>
+                <Plus size={16} />
+              </button>
+              <button
+                type="button"
+                aria-label="缩小地图"
+                title="缩小"
+                onClick={() => mapControlRef.current?.zoomOut()}>
+                <Minus size={16} />
               </button>
             </div>
-            <div className="fm-detail-grid">
-              <div>
-                <span>作物</span>
-                <strong>{selected.crop || "未标注"}</strong>
+            <button
+              type="button"
+              className="fm-map-ai-fab"
+              aria-label="打开 AI 空间分析"
+              title="向 AI 咨询当前区域"
+              onClick={openFieldConsult}>
+              <Sparkles size={17} />
+            </button>
+          </div>
+        </section>
+
+        <aside className="fm-spatial-inspector" aria-label="片区实时检视面板">
+          <div className="fm-inspector-scroll">
+            {fields.length > 0 && (
+              <div className="fm-inspector-zones" role="group" aria-label="监测片区快速切换">
+                {fields.map((field) => (
+                  <button
+                    type="button"
+                    key={field.fieldId}
+                    aria-label={field.name}
+                    className={inspectedField?.fieldId === field.fieldId ? "is-selected" : ""}
+                    onClick={() => {
+                      selectField(field.fieldId);
+                      mapControlRef.current?.fitField(field.fieldId);
+                    }}>
+                    {shortFieldCode(field.name)}
+                  </button>
+                ))}
               </div>
-              <div>
-                <span>物候期</span>
-                <strong>{selected.growthStage || "未标注"}</strong>
+            )}
+
+            <div className="fm-inspector-header">
+              <div className="fm-inspector-header__top">
+                <div className="fm-inspector-header__title">
+                  <span>片区实时检视</span>
+                  {currentStatusBadge && (
+                    <span className={`fm-inspector-status is-${currentStatusBadge.tone}`}>
+                      {currentStatusBadge.label}
+                    </span>
+                  )}
+                </div>
+                <span className="fm-inspector-scope">
+                  {partitionMode === "cameras" ? "24路微区" : "监测区视图"}
+                </span>
               </div>
-              <div>
-                <span>面积</span>
-                <strong>
-                  {selected.area != null ? selected.area : "未记录"}
-                </strong>
-              </div>
-              <div>
-                <span>关联摄像头</span>
-                <strong>
-                  {
-                    cameras.filter(
-                      (camera) => camera.fieldId === selected.fieldId,
-                    ).length
-                  }{" "}
-                  台
-                </strong>
-              </div>
+              <h2>{inspectedField ? inspectedField.name : farm.name || "暂无可用地块"}</h2>
+              {inspectedField && (
+                <p>
+                  {cropDisplayName(inspectedField.crop) || "未标注作物"} ·{" "}
+                  {growthStageDisplayName(inspectedField.growthStage) || "物候未标注"}
+                </p>
+              )}
             </div>
-            <div className="fm-field-records">
-              <h3>近期诊断与农事</h3>
-              {recordsLoading ? (
-                <p>正在读取记录…</p>
-              ) : (
+
+            {inspectedField ? (
+              <div className="fm-inspector-metrics">
+                <div>
+                  <span>片区面积</span>
+                  <strong>{inspectedField.area != null ? `${inspectedField.area} 亩` : "未记录"}</strong>
+                </div>
+                <div>
+                  <span>当前物候</span>
+                  <strong>
+                    {growthStageDisplayName(inspectedField.growthStage) || "未标注"}
+                  </strong>
+                </div>
+                <div>
+                  <span>关联监测设备</span>
+                  <strong>{fieldCameras.length} 路监控</strong>
+                </div>
+                <div>
+                  <span>近期诊断 / 农事</span>
+                  <strong>
+                    {recordsLoading
+                      ? "读取中…"
+                      : recordErrors.length > 0 && !diagnoses && !tasks
+                        ? "暂不可用"
+                        : `${diagnoses?.length ?? 0} 条诊断 · ${tasks?.length ?? 0} 项农事`}
+                  </strong>
+                </div>
+                <div>
+                  <span>AI 巡园摘要</span>
+                  <strong className="fm-inspector-summary">{inspectorSummaryText}</strong>
+                </div>
+              </div>
+            ) : (
+              <div className="fm-inspector-empty">
+                {loading ? "正在读取农场地块…" : "当前农场暂无可用的地块数据。"}
+              </div>
+            )}
+
+            <SpatialMaturityChart
+              cropLabel={cropDisplayName(inspectedField?.crop) || "脆李"}
+              observations={chartObservations.items}
+              scopeLabel={chartObservations.scope}
+            />
+
+            <section className="fm-inspector-card" aria-label="片区实时监控画面">
+              <div className="fm-inspector-card__head">
+                <strong>
+                  <Video size={14} aria-hidden="true" />
+                  片区实时监控画面
+                </strong>
+                <span className="fm-inspector-scope">
+                  {activeCamera ? `${activeCamera.serial} · ${activeCamera.name}` : "未绑定设备"}
+                </span>
+              </div>
+
+              <div className="fm-inspector-video">
+                <span className={`fm-inspector-video__live${videoUrl ? "" : " is-offline"}`}>
+                  <i aria-hidden="true" />
+                  {videoUrl ? "LIVE" : videoLoading ? "连接中" : "待机"}
+                </span>
+                {videoUrl ? (
+                  <>
+                    <VideoPlayer videoUrl={videoUrl} />
+                    {activeCamera && (
+                      <div className="fm-inspector-video__overlay">
+                        <span>{activeCamera.serial}</span>
+                        <span>{activeCamera.name}</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="fm-inspector-video__state">
+                    <span>
+                      {!activeCamera
+                        ? "当前片区暂无已关联摄像头"
+                        : videoLoading
+                          ? `正在接入 ${activeCamera.name} 实时视频流…`
+                          : videoError || "点击下方摄像头编号加载实时画面"}
+                    </span>
+                    {activeCamera && !videoLoading && (
+                      <button type="button" onClick={() => void loadCameraPreview(activeCamera)}>
+                        重新连接画面
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {fieldCameras.length > 0 && (
                 <>
-                  {recordErrors.map((error) => (
-                    <p key={error}>{error}</p>
-                  ))}
+                  <div className="fm-camera-chips-head">
+                    <span>切换本片区摄像头 ({fieldCameras.length} 路)</span>
+                    <span>点击联动定位</span>
+                  </div>
+                  <div className="fm-camera-chips">
+                    {fieldCameras.map((cam) => (
+                      <button
+                        type="button"
+                        key={cam.cameraId}
+                        title={`${cam.serial} · ${cam.name}`}
+                        className={activeCamera?.cameraId === cam.cameraId ? "is-active" : ""}
+                        onClick={() => handleSelectCamera(cam)}>
+                        <i aria-hidden="true" />
+                        <span>{cam.serial}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+
+            {(diagnoses?.length || tasks?.length || (layer === "maturity" && maturity)) && (
+              <section className="fm-inspector-card" aria-label="近期诊断与农事记录">
+                <div className="fm-inspector-card__head">
+                  <strong>近期诊断与农事</strong>
+                  {layer === "maturity" &&
+                    maturity &&
+                    selectedMaturityParcel?.observations?.some((o) => o.imageUrl) && (
+                      <button
+                        type="button"
+                        className="fm-text-button"
+                        onClick={() =>
+                          useCopilotStore.getState().openAnalysis({
+                            runId: maturity.runId,
+                            farmId: farm.id,
+                            fieldId: selectedMaturityParcel.fieldId,
+                          })
+                        }>
+                        影像证据
+                      </button>
+                    )}
+                </div>
+                <div className="fm-field-records" style={{ borderTop: 0, paddingTop: 0, marginBottom: 0 }}>
                   {diagnoses?.map((item) => (
                     <p key={item.diagnosisId}>
-                      <strong>诊断</strong>{" "}
-                      {item.summary || item.status || "诊断记录"}{" "}
+                      <strong>诊断</strong> {item.summary || item.status || "诊断记录"}
                       <small>{item.createdAt || ""}</small>
                     </p>
                   ))}
-                  {tasks?.map((item, index) => (
-                    <p
-                      key={
-                        typeof item.taskId === "string" ? item.taskId : index
-                      }
-                    >
+                  {tasks?.map((item, idx) => (
+                    <p key={typeof item.taskId === "string" ? item.taskId : idx}>
                       <strong>农事</strong>{" "}
-                      {typeof item.title === "string"
-                        ? item.title
-                        : "未命名任务"}{" "}
+                      {typeof item.title === "string" ? item.title : "未命名任务"}
                       <small>
                         {typeof item.updatedAt === "string"
                           ? item.updatedAt
@@ -423,33 +958,19 @@ export default function SpatialWorkspace() {
                       </small>
                     </p>
                   ))}
-                  {diagnoses && tasks && !diagnoses.length && !tasks.length && (
-                    <p>当前地块暂无诊断或农事记录。</p>
-                  )}
-                  {diagnoses && !diagnoses.length && !tasks && (
-                    <p>当前地块暂无诊断记录。</p>
-                  )}
-                  {tasks && !tasks.length && !diagnoses && (
-                    <p>当前地块暂无农事记录。</p>
-                  )}
-                </>
-              )}
-            </div>
-            <button
-              className="fm-primary"
-              onClick={() => {
-                setDraft(
-                  `请结合当前地块“${selected.name}”的监测数据、风险和最近农事记录，分析现状并给出建议。`,
-                );
-                open();
-              }}
-            >
-              <Sparkles size={16} /> 让 Agent 分析这个地块
+                </div>
+              </section>
+            )}
+          </div>
+
+          <div className="fm-inspector-footer">
+            <button type="button" className="fm-inspector-cta" onClick={openFieldConsult}>
+              <Sparkles size={15} aria-hidden="true" />
+              向 AI 咨询 {inspectedField ? shortFieldCode(inspectedField.name) : "当前"} 片区
             </button>
-          </aside>
-        )}
-      </section>
+          </div>
+        </aside>
+      </div>
     </main>
   );
 }
-

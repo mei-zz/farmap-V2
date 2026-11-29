@@ -94,9 +94,13 @@ public class CopilotApplicationService {
     private com.mei.zhgy.service.operations.OperationsTaskViewService workspaceTaskViews;
     private com.mei.zhgy.service.AgriculturalContextService monthlyGuidanceService;
     private com.mei.zhgy.service.camera.FarmCameraService maturityCameras;
+    private com.mei.zhgy.service.map.FarmMapDataService mapDataService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setMaturityCameras(com.mei.zhgy.service.camera.FarmCameraService service) { this.maturityCameras = service; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMapDataService(com.mei.zhgy.service.map.FarmMapDataService service) { this.mapDataService = service; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setCurrentWeatherService(com.mei.zhgy.service.CurrentWeatherService service) { this.currentWeatherService = service; }
@@ -799,7 +803,7 @@ public class CopilotApplicationService {
                     : ui.weather.farmName() + "目前天气为" + ui.weather.condition() + "。";
         } else {
             var relevant = ui.blocks.stream()
-                    .filter(block -> Set.of("ParcelOverviewCard", "FarmAnalyticsCard", "FarmMapCard").contains(block.get("componentType")))
+                    .filter(block -> Set.of("ParcelOverviewCard", "FarmAnalyticsCard", "FarmMapCard", "SpatialMapCard").contains(block.get("componentType")))
                     .filter(block -> "ready".equals(block.get("status")))
                     .map(block -> String.valueOf(block.get("title"))).distinct().toList();
             if (!relevant.isEmpty()) summary = "已读取" + String.join("和", relevant) + "。";
@@ -1782,7 +1786,7 @@ public class CopilotApplicationService {
     private List<PiAgentRuntime.ReadTool> liveTools(CopilotChatRequest request, CopilotStableContext active, Long actor,
                                                     boolean drafting, PiTurn turn, boolean canRender) {
         var services = new AgriculturalToolRegistry.CoreServices(farmFieldService, currentWeatherService,
-                agriculturalWeather, memories, maturityService, agentRuntime);
+                agriculturalWeather, memories, maturityService, agentRuntime, mapDataService, maturityCameras);
         var reads = new AgriculturalToolRegistry.CoreReads(scope -> readFieldFacts(request, scope, actor),
                 (scope, args) -> searchKnowledge(request, scope, args, actor, turn),
                 monthlyGuidanceService == null ? null : (farm, month) -> readMonthlyGuidance(farm, actor, month),
@@ -2470,8 +2474,10 @@ public class CopilotApplicationService {
         String query = safe(request.getMessage());
         String fieldId = routed.getResolvedContext().getFieldId();
         Integer farmId = parseInt(routed.getResolvedContext().getFarmId());
-        if (farmId == null && fieldId != null && !fieldId.isBlank() && contains(query, "天气", "气象"))
+        if (farmId == null && fieldId != null && !fieldId.isBlank()
+                && containsAny(query, "天气", "气象", "地图", "位置", "分布", "微区", "摄像头", "在哪")) {
             farmId = farmFieldService.get(fieldId, userId).getFarmId();
+        }
         boolean fieldQuery = containsAny(query, "地块档案", "地块信息", "地块概况", "地块状态", "地块面积", "地块种了什么", "当前地块详情");
         boolean farmQuery = containsAny(query, "有哪些地块", "几个地块", "多少个地块", "地块列表", "地块清单", "列出地块", "列出所有地块");
         if (fieldQuery && !farmQuery && fieldId != null && !fieldId.isBlank()) {
@@ -2487,15 +2493,16 @@ public class CopilotApplicationService {
             emitBlock(emitter, "FarmAnalyticsCard", "农场地块", rows.isEmpty() ? "暂无地块记录。" : null,
                     Map.of("items", rows), "ready", List.of(Map.of("label", "农场地块档案")));
         }
-        if (containsAny(query, "农场地图", "地块地图", "地块位置", "地块分布", "地块在哪里", "农场位置") && farmId != null) {
-            List<Map<String, Object>> locations = new ArrayList<>();
-            for (FarmField field : farmFieldService.list(farmId, userId)) {
-                if (field.getLatitude() != null && field.getLongitude() != null)
-                    locations.add(Map.of("id", field.getFieldId(), "label", field.getName(),
-                            "latitude", field.getLatitude(), "longitude", field.getLongitude()));
+        if (farmId != null && CopilotSpatialMapSupport.hasSpatialTriggerCandidate(query)) {
+            List<FarmField> authorizedFields = farmFieldService.list(farmId, userId);
+            var spatialCard = CopilotSpatialMapSupport.resolveAndBuildFromQuery(
+                    query, farmId, userId, fieldId, authorizedFields, mapDataService, maturityCameras);
+            if (spatialCard != null) {
+                emitBlock(emitter, spatialCard.componentType(), spatialCard.title(),
+                        spatialCard.hasAnyGeometry() ? null : "暂无地块坐标。",
+                        spatialCard.data(), spatialCard.hasAnyGeometry() ? "ready" : "unavailable",
+                        List.of(Map.of("label", "地块档案")));
             }
-            emitBlock(emitter, "FarmMapCard", "地块位置", locations.isEmpty() ? "暂无地块坐标。" : null,
-                    Map.of("locations", locations), locations.isEmpty() ? "unavailable" : "ready", List.of(Map.of("label", "地块档案")));
         }
         if (containsAny(query, "长势趋势", "长势图", "生长趋势", "生长曲线")) {
             emitBlock(emitter, "CropGrowthChart", "作物生长趋势", "暂无可用的生长观测序列。",

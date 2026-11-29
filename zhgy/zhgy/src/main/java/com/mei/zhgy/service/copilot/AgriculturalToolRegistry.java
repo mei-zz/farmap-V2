@@ -61,7 +61,15 @@ public class AgriculturalToolRegistry {
 
     record CoreServices(FarmFieldService fields, com.mei.zhgy.service.CurrentWeatherService weather,
                         AgriculturalWeatherAdvisor weatherAdvisor, CopilotLongTermMemoryService memories,
-                        FarmMaturityService maturity, com.mei.zhgy.service.agent.AgentRuntime workflows) {}
+                        FarmMaturityService maturity, com.mei.zhgy.service.agent.AgentRuntime workflows,
+                        com.mei.zhgy.service.map.FarmMapDataService mapData,
+                        com.mei.zhgy.service.camera.FarmCameraService cameras) {
+        CoreServices(FarmFieldService fields, com.mei.zhgy.service.CurrentWeatherService weather,
+                     AgriculturalWeatherAdvisor weatherAdvisor, CopilotLongTermMemoryService memories,
+                     FarmMaturityService maturity, com.mei.zhgy.service.agent.AgentRuntime workflows) {
+            this(fields, weather, weatherAdvisor, memories, maturity, workflows, null, null);
+        }
+    }
 
     record CoreReads(java.util.function.Function<CopilotSecurityGuard.ToolScope, Map<String, Object>> fieldFacts,
                      java.util.function.BiFunction<CopilotSecurityGuard.ToolScope, CopilotToolArguments, ToolReply> knowledge,
@@ -79,6 +87,8 @@ public class AgriculturalToolRegistry {
         var memories = services.memories();
         var maturityService = services.maturity();
         var agentRuntime = services.workflows();
+        var farmMapDataService = services.mapData();
+        var farmCameraService = services.cameras();
         var farm = integer("farmId", "农场编号，默认选中农场", 1, Integer.MAX_VALUE);
         var field = text("fieldId", "授权农场内的地块 ID 或完整名称，默认选中地块", 128);
         var runId = text("runId", "所查询的业务运行编号，默认当前报告或工作流", 128);
@@ -125,24 +135,38 @@ public class AgriculturalToolRegistry {
                 enumeration("category", "知识类别", false, "物候", "病虫害", "水肥", "修剪", "采收", "安全间隔期"),
                 text("productId", "可选的具体登记药剂编号，用于查已核验的标签和安全间隔", 128)));
         if (farmFieldService != null) {
-            tools.add(tool("list_farm_fields", "查询授权农场的地块目录和实际坐标，需要地图时设置 includeMap。",
+            tools.add(tool("list_farm_fields", "查询授权农场的地块目录和空间坐标；需要全园或局部定位地图时设 includeMap=true。",
                     args -> {
-                        ToolScope scope = guard.authorize(active, args.integer("farmId"), null, false, actor);
+                        String requestedScope = args.text("focusScope");
+                        String requestedFieldId = args.text("fieldId");
+                        String requestedCameraId = args.text("cameraId");
+                        String requestedPartitionMode = args.text("partitionMode");
+                        boolean useSelectedField = "field".equalsIgnoreCase(requestedScope) && requestedFieldId == null;
+                        ToolScope scope = guard.authorize(active, args.integer("farmId"), requestedFieldId, useSelectedField, actor);
                         if (scope.farmId() == null) return ToolReply.error("FARM_REQUIRED");
                         var authorizedFields = farmFieldService.list(scope.farmId(), actor);
                         List<Map<String, Object>> fields = authorizedFields.stream().limit(40)
                                 .map(item -> data("fieldId", item.getFieldId(), "name", item.getName(), "crop", item.getCrop(),
                                         "area", item.getArea(), "latitude", item.getLatitude(), "longitude", item.getLongitude()))
                                 .toList();
-                        var locations = args.bool("includeMap", false) && canRender && harness ? authorizedFields.stream()
-                                .filter(item -> item.getLatitude() != null && item.getLongitude() != null).limit(50)
-                                .map(item -> data("id", item.getFieldId(), "label", item.getName(),
-                                        "latitude", item.getLatitude(), "longitude", item.getLongitude())).toList() : List.of();
+                        CopilotSpatialMapSupport.SpatialCard spatialCard = args.bool("includeMap", false) && canRender && harness
+                                ? CopilotSpatialMapSupport.buildSpatialMapCard(
+                                        scope.farmId(), actor, authorizedFields, requestedScope,
+                                        scope.fieldId() != null ? scope.fieldId() : requestedFieldId,
+                                        requestedCameraId, requestedPartitionMode, farmMapDataService, farmCameraService)
+                                : null;
+                        boolean emitted = spatialCard != null && spatialCard.hasAnyGeometry();
+                        int cameraCount = emitted && spatialCard.data().get("cameras") instanceof List<?> camList ? camList.size() : 0;
                         return new ToolReply(data("status", "READY", "fields", fields, "fieldCount", authorizedFields.size(),
-                                "truncated", authorizedFields.size() > fields.size(), "uiBlockEmitted", !locations.isEmpty()),
-                                locations.isEmpty() ? null : data("componentType", "FarmMapCard", "title", "授权农场地块位置",
-                                        "blockKey", "farm-map-" + scope.farmId(), "data", data("locations", locations)), false);
-                    }, farm, bool("includeMap", "是否附加地块位置图层")));
+                                "cameraCount", cameraCount,
+                                "focusScope", emitted ? spatialCard.data().get("focusScope") : null,
+                                "truncated", authorizedFields.size() > fields.size(), "uiBlockEmitted", emitted),
+                                emitted ? data("componentType", spatialCard.componentType(), "title", spatialCard.title(),
+                                        "blockKey", spatialCard.blockKey(), "data", spatialCard.data()) : null, false);
+                    }, farm, bool("includeMap", "是否附加地块与摄像头空间分布地图"),
+                    enumeration("focusScope", "地图视角范围", false, "farm", "field", "camera"),
+                    field, text("cameraId", "局部定位的摄像头ID、序列号或名称", 128),
+                    enumeration("partitionMode", "空间微区划分方式", false, "cameras", "fields")));
         }
         if (currentWeatherService != null) {
             tools.add(tool("read_current_weather", "实时查询农场天气和预报。includeSprayWindow 可增加未来72小时农事天气评估。",

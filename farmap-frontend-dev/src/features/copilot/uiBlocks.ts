@@ -11,7 +11,7 @@ export const componentTypes = [
   "DiagnosisCard", "PestDiagnosisCard", "RiskAlertCard", "DiagnosisEvidenceCard",
   "FarmPlanCard", "FertilizerPlanCard", "IrrigationPlanCard", "FarmCalendarCard", "FarmTaskList",
   "ClarificationForm", "ConfirmationCard", "ApprovalCard", "TaskProgressCard", "FeedbackCard",
-  "EvidenceCard", "KnowledgeSourceCard", "ExpertReviewCard", "FarmMapCard", "FarmMaturityCard",
+  "EvidenceCard", "KnowledgeSourceCard", "ExpertReviewCard", "FarmMapCard", "SpatialMapCard", "FarmMaturityCard",
   "FarmInspectionProgress", "FarmRecommendationCard", "FarmAdviceCard", "OperationTaskCard", "OperationsQueryCard",
   "PlumPhenologyTimeline", "SprayWeatherWindowCard", "PestComparisonCard",
   "EChartsAnalyticsCard", "ComparisonMatrixCard", "ActionChecklistCard",
@@ -88,7 +88,23 @@ export type BlockData = {
   series?: ChartSeries[];
   thresholds?: ChartThreshold[];
   fields?: ClarificationField[];
-  locations?: { id: string; label: string; latitude: number; longitude: number }[];
+  locations?: { id: string; label: string; latitude: number; longitude: number; crop?: string; growthStage?: string; area?: number }[];
+  boundary?: [number, number][];
+  center?: [number, number];
+  zoom?: number;
+  focusScope?: "farm" | "field" | "camera";
+  cameraId?: string;
+  partitionMode?: "cameras" | "fields";
+  cameras?: {
+    cameraId: string;
+    serial: string;
+    name: string;
+    fieldId?: string;
+    fieldName?: string;
+    longitude: number;
+    latitude: number;
+    status?: string;
+  }[];
   runId?: string;
   analysisRunId?: string;
   taskId?: string;
@@ -510,7 +526,55 @@ function parseData(raw: unknown): BlockData | undefined {
       const longitude = point?.longitude;
       if (!id || !label || typeof latitude !== "number" || typeof longitude !== "number"
         || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return undefined;
-      return { id, label, latitude, longitude };
+      return {
+        id,
+        label,
+        latitude,
+        longitude,
+        crop: string(point?.crop, 60),
+        growthStage: string(point?.growthStage, 80),
+        area: numberInRange(point?.area, 0, 1_000_000),
+      };
+    }),
+    boundary: list(input.boundary, 400, (entry): [number, number] | undefined => {
+      if (Array.isArray(entry) && entry.length === 2) {
+        const lng = numberInRange(entry[0], -180, 180);
+        const lat = numberInRange(entry[1], -90, 90);
+        return lng !== undefined && lat !== undefined ? [lng, lat] : undefined;
+      }
+      const pt = record(entry);
+      const lng = numberInRange(pt?.longitude ?? pt?.lng, -180, 180);
+      const lat = numberInRange(pt?.latitude ?? pt?.lat, -90, 90);
+      return lng !== undefined && lat !== undefined ? [lng, lat] : undefined;
+    }),
+    center: Array.isArray(input.center) && input.center.length === 2
+      && numberInRange(input.center[0], -180, 180) !== undefined
+      && numberInRange(input.center[1], -90, 90) !== undefined
+      ? [Number(input.center[0]), Number(input.center[1])]
+      : undefined,
+    zoom: numberInRange(input.zoom, 3, 20),
+    focusScope: (["farm", "field", "camera"] as const).find((value) => value === input.focusScope),
+    cameraId: uiId(input.cameraId),
+    partitionMode: (["cameras", "fields"] as const).find((value) => value === input.partitionMode),
+    cameras: list(input.cameras, 80, (entry) => {
+      const cam = record(entry);
+      const cameraId = uiId(cam?.cameraId ?? cam?.id);
+      const serial = string(cam?.serial, 80) ?? cameraId;
+      const name = string(cam?.name, 120);
+      const longitude = cam?.longitude;
+      const latitude = cam?.latitude;
+      if (!cameraId || !serial || !name || typeof longitude !== "number" || typeof latitude !== "number"
+        || !Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return undefined;
+      return {
+        cameraId,
+        serial,
+        name,
+        fieldId: uiId(cam?.fieldId),
+        fieldName: string(cam?.fieldName, 120),
+        longitude,
+        latitude,
+        status: string(cam?.status, 40),
+      };
     }),
     runId: uiId(input.runId), diagnosisId: uiId(input.diagnosisId),
     analysisRunId: uiId(input.analysisRunId), taskId: uiId(input.taskId),

@@ -219,14 +219,10 @@ try {
   if (!response?.ok()) throw new Error('PREVIEW_UNAVAILABLE');
   const start = Date.now();
   const attemptedPlayback = new WeakSet();
-  let loginSince = 0;
   let frame;
   while (!frame && Date.now() - start < readyTimeout) {
     if (await loginVisible(page).catch(() => false)) {
-      if (loginSince === 0) loginSince = Date.now();
-      if (Date.now() - loginSince >= 1_500) throw new Error('LOGIN_REQUIRED');
-    } else {
-      loginSince = 0;
+      throw new Error('LOGIN_REQUIRED');
     }
     for (const player of page.frames().slice(0, 16)) {
       // Player iframes can be replaced during startup. Try the new frame on the next pass.

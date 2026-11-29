@@ -63,7 +63,8 @@ public final class CopilotPresentationEmitter {
             return List.of(Map.of("type", "confirm-memory", "label", "确认保存", "proposalId", proposal.proposalId(), "decision", "confirm"),
                     Map.of("type", "confirm-memory", "label", "忽略", "proposalId", proposal.proposalId(), "decision", "ignore"));
         }
-        if (!"FarmMapCard".equals(type) || !(data.get("locations") instanceof List<?> locations)) return List.of();
+        if ((!"FarmMapCard".equals(type) && !"SpatialMapCard".equals(type))
+                || !(data.get("locations") instanceof List<?> locations)) return List.of();
         List<Map<String, Object>> actions = new ArrayList<>();
         for (Object item : locations) {
             if (item instanceof Map<?, ?> location && location.get("id") != null && location.get("label") != null) {

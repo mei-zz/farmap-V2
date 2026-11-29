@@ -91,6 +91,19 @@
 .farmap-block__evidence button { min-height: 27px; padding: 2px 8px; border: 1px solid #d7e5da; border-radius: 7px; background: #fff; color: #23543e; font-size: 11px; cursor: pointer; }
 .farmap-block__evidence button:disabled { cursor: default; opacity: .7; }
 
+.farmap-spatial-embed { display: grid; gap: 10px; min-width: 0; }
+.farmap-spatial-embed__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.farmap-spatial-embed__scope { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: #edf6f0; border: 1px solid #cfe3d5; color: #195e43; font-size: 11px; font-weight: 650; }
+.farmap-spatial-embed__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.farmap-spatial-embed__tools button, .farmap-spatial-embed__open { min-height: 28px; padding: 3px 10px; border: 1px solid #d4e3d7; border-radius: 8px; background: #fff; color: #214e3a; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.farmap-spatial-embed__tools button.is-active { background: #14533c; border-color: #14533c; color: #fff; }
+.farmap-spatial-embed__canvas { width: 100%; height: 320px; border-radius: 12px; overflow: hidden; border: 1px solid #d9e6dc; background: #0f2419; }
+.farmap-block--large .farmap-spatial-embed__canvas { height: min(56vh, 460px); }
+.farmap-spatial-embed__chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.farmap-spatial-embed__chips button { min-height: 28px; padding: 3px 10px; border: 1px solid #d7e5da; border-radius: 8px; background: #f8fbf8; color: #1e4b38; font-size: 11px; font-weight: 600; cursor: pointer; }
+.farmap-spatial-embed__chips button.is-active { background: #176b4d; border-color: #176b4d; color: #fff; }
+.farmap-spatial-embed__open { margin-left: auto; background: #f2f8f4; border-color: #c7dfd0; }
+
 .farmap-phenology { display: grid; gap: 10px; min-width: 0; }
 .farmap-phenology p { margin: 0; }
 .farmap-phenology__meta { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 12px; color: #5c7063; font-size: 12px; }

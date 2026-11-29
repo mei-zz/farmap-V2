@@ -34,6 +34,8 @@ const LazyEChartsAnalyticsCard = lazy(() => import("./blocks/EChartsAnalyticsCar
   .then((module) => ({ default: module.EChartsAnalyticsCard })));
 const LazyEvidenceTrendChart = lazy(() => import("./blocks/EvidenceTrendChart")
   .then((module) => ({ default: module.EvidenceTrendChart })));
+const LazyEmbeddedSpatialMapCard = lazy(() => import("./blocks/EmbeddedSpatialMapCard")
+  .then((module) => ({ default: module.EmbeddedSpatialMapCard })));
 
 const blockStatus = { ready: "已获取", loading: "读取中", unavailable: "暂无数据", "needs-input": "待补充", completed: "已完成", failed: "暂不可用" };
 const runStatus: Record<AgentRun["status"], string> = {
@@ -117,9 +119,23 @@ function EvidenceTrendFrontCard({ block, ...actions }: ContentProps) {
   </Suspense>;
 }
 
-function MapOverview({ block, onSelectField, ...actions }: ContentProps) {
+function MapOverview({ block, onSelectField, onOpenDetail, ...actions }: ContentProps) {
   const locations = block.data?.locations ?? [];
-  if (!locations.length) return <DataRows block={block} onSelectField={onSelectField} {...actions} />;
+  const boundary = block.data?.boundary ?? [];
+  const cameras = block.data?.cameras ?? [];
+  if (!locations.length && !boundary.length && !cameras.length) {
+    return <DataRows block={block} onSelectField={onSelectField} onOpenDetail={onOpenDetail} {...actions} />;
+  }
+  const useInteractiveMap =
+    boundary.length >= 3 ||
+    cameras.length > 0 ||
+    block.componentType === "SpatialMapCard" ||
+    Boolean(import.meta.env.VITE_GAODE_API_KEY);
+  if (useInteractiveMap) {
+    return <Suspense fallback={<div className="farmap-chart-loading" role="status" aria-live="polite"><span>空间地图加载中…</span></div>}>
+      <LazyEmbeddedSpatialMapCard block={block} onSelectField={onSelectField} onOpenDetail={onOpenDetail} />
+    </Suspense>;
+  }
   const west = Math.min(...locations.map(({ longitude }) => longitude));
   const east = Math.max(...locations.map(({ longitude }) => longitude));
   const south = Math.min(...locations.map(({ latitude }) => latitude));
@@ -294,7 +310,7 @@ function ParcelOverview({ block, ...actions }: ContentProps) {
 const actionCards = new Set<BlockComponentType>(["FarmPlanCard", "FertilizerPlanCard", "IrrigationPlanCard", "FarmCalendarCard",
   "FarmTaskList", "ClarificationForm", "ConfirmationCard", "ApprovalCard", "TaskProgressCard", "FeedbackCard", "FarmRecommendationCard", "OperationTaskCard", "OperationsQueryCard", "ActionChecklistCard", "WorkspaceNavigationCard"]);
 const analysisCards = new Set<BlockComponentType>(["CropGrowthChart", "WeatherTrendChart", "SoilTrendChart", "ParcelCompareChart", "FarmAnalyticsCard",
-  "DiagnosisCard", "PestDiagnosisCard", "RiskAlertCard", "DiagnosisEvidenceCard", "EvidenceCard", "ExpertReviewCard", "FarmMapCard", "FarmMaturityCard", "FarmAdviceCard",
+  "DiagnosisCard", "PestDiagnosisCard", "RiskAlertCard", "DiagnosisEvidenceCard", "EvidenceCard", "ExpertReviewCard", "FarmMapCard", "SpatialMapCard", "FarmMaturityCard", "FarmAdviceCard",
   "SprayWeatherWindowCard", "PestComparisonCard", "EChartsAnalyticsCard", "ComparisonMatrixCard"]);
 
 function TaskQuery({ block, onOpenDetail }: ContentProps) {
@@ -422,7 +438,7 @@ const registry: Record<BlockComponentType, { content: (props: ContentProps) => R
   ConfirmationCard: { content: Workflow, icon: ListChecks }, ApprovalCard: { content: Workflow, icon: ListChecks },
   TaskProgressCard: { content: Workflow, icon: ListChecks }, FeedbackCard: { content: Clarification, icon: ListChecks },
   EvidenceCard: { content: DataRows, icon: BookOpen }, KnowledgeSourceCard: { content: DataRows, icon: BookOpen },
-  ExpertReviewCard: { content: DataRows, icon: BookOpen }, FarmMapCard: { content: MapOverview, icon: Map }, FarmMaturityCard: { content: MaturityOverview, icon: Map },
+  ExpertReviewCard: { content: DataRows, icon: BookOpen }, FarmMapCard: { content: MapOverview, icon: Map }, SpatialMapCard: { content: MapOverview, icon: Map }, FarmMaturityCard: { content: MaturityOverview, icon: Map },
   FarmInspectionProgress: { content: InspectionProgress, icon: ListChecks },
   FarmRecommendationCard: { content: Recommendation, icon: Sprout },
   FarmAdviceCard: { content: FarmAdvice, icon: Sprout },
@@ -509,7 +525,7 @@ function AgentUiCard({ block, ...actions }: ContentProps) {
     <header className="farmap-block__heading">
       <span className="farmap-block__icon"><Icon size={17} /></span><h3>{block.title}</h3>
       {block.status !== "ready" && <span className="farmap-block__tag">{blockStatus[block.status]}</span>}
-      {((block.componentType === "FarmMaturityCard" && (!block.data?.runId || block.data.kind === "MATURITY")) || block.componentType === "ComparisonMatrixCard" || !!block.data?.series?.length || !!block.data?.locations?.length || block.actions.some((action) => action.type === "expand")) && <button type="button" className="farmap-block__icon-button" aria-label="展开分析视图" onClick={() => setLarge(true)}><Maximize2 size={15} /></button>}
+      {((block.componentType === "FarmMaturityCard" && (!block.data?.runId || block.data.kind === "MATURITY")) || block.componentType === "ComparisonMatrixCard" || block.componentType === "SpatialMapCard" || !!block.data?.series?.length || !!block.data?.locations?.length || !!block.data?.boundary?.length || block.actions.some((action) => action.type === "expand")) && <button type="button" className="farmap-block__icon-button" aria-label="展开分析视图" onClick={() => setLarge(true)}><Maximize2 size={15} /></button>}
       <button type="button" className="farmap-block__icon-button" aria-expanded={expanded} aria-label={expanded ? "收起组件" : "展开组件"} onClick={() => setExpanded(!expanded)}><ChevronDown size={16} /></button>
     </header>
     {expanded && !large && content}

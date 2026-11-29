@@ -72,7 +72,7 @@ const privatePartTypes = new Set([
   "chain_of_thought", "chain-of-thought", "cot", "analysis", "analysis_delta",
 ]);
 const citationModalities = new Set<CitationModality>(["knowledge", "camera", "historical_case", "weather", "field", "atlas"]);
-const legacyTypeMap: Record<string, MessagePart["type"] | "evidence"> = {
+const legacyTypeMap: Record<string, MessagePart["type"] | "evidence" | "spatial_map"> = {
   tool: "tool_call",
   activity: "thinking",
   block: "ui_block",
@@ -242,6 +242,28 @@ export function parseMessagePart(value: unknown): MessagePart | undefined {
 
   if (normalizedType === "ui_block") {
     const block = parseUiBlock(input.block ?? input);
+    const blockKey = key(input.blockKey) ?? block?.blockId;
+    if (!block || !blockKey) return undefined;
+    const citations = parseCitations(input.citations);
+    return { type: "ui_block", blockKey, block, ...(citations.length ? { citations } : {}) };
+  }
+
+  if (normalizedType === "spatial_map") {
+    const payload = record(input.data) ?? input;
+    const block = parseUiBlock({
+      blockId: input.blockId ?? input.id ?? "spatial-map",
+      runId: input.runId ?? "spatial-run",
+      componentType: "SpatialMapCard",
+      schemaVersion: 1,
+      title: text(input.title, 120) ?? "空间分布地图",
+      summary: text(input.summary, 600),
+      status: input.status ?? "ready",
+      data: payload,
+      actions: Array.isArray(input.actions) ? input.actions : [],
+      provenance: Array.isArray(input.provenance) ? input.provenance : [],
+      createdAt: input.createdAt ?? new Date().toISOString(),
+      updatedAt: input.updatedAt ?? new Date().toISOString(),
+    });
     const blockKey = key(input.blockKey) ?? block?.blockId;
     if (!block || !blockKey) return undefined;
     const citations = parseCitations(input.citations);
