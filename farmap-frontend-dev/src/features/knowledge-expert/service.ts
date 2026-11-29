@@ -59,6 +59,7 @@ export type KnowledgeSearchResponse = {
     rerankScore?: number | null;
     retrievalScore?: number | null;
     content?: string;
+    classification?: string;
     embeddingModel?: string | null;
     rerankerModel?: string | null;
   }>;
