@@ -241,6 +241,21 @@ public class CopilotApplicationService {
         return conversations.resume(conversationId, userId);
     }
 
+    public void renameConversation(String conversationId, String title, Long userId) {
+        requireConversationService();
+        conversations.rename(conversationId, userId, title);
+    }
+
+    public void pinConversation(String conversationId, boolean pinned, Long userId) {
+        requireConversationService();
+        conversations.setPinned(conversationId, userId, pinned);
+    }
+
+    public void deleteConversation(String conversationId, Long userId) {
+        requireConversationService();
+        conversations.delete(conversationId, userId);
+    }
+
     public CopilotRouteResult route(CopilotRouteRequest request, Long userId) {
         return routes.route(request, userId);
     }

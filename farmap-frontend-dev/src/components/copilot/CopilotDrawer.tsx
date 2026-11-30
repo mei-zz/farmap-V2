@@ -38,7 +38,7 @@ import {
   searchHistoricalCases,
 } from "@/features/copilot/commandService";
 import { getOverviewCopilotContextLabel } from "@/features/overview/copilot/context";
-import { createCopilotConversation, createCopilotRequest, getCopilotConversationId, listCopilotConversations, listCopilotMemories, loadCopilotConversation, resumeCopilotConversation, revokeCopilotMemory, routeCopilot } from "@/features/copilot/service";
+import { createCopilotConversation, createCopilotRequest, deleteCopilotConversation, getCopilotConversationId, listCopilotConversations, listCopilotMemories, loadCopilotConversation, pinCopilotConversation, renameCopilotConversation, resumeCopilotConversation, revokeCopilotMemory, routeCopilot } from "@/features/copilot/service";
 import type { CopilotConversationListItem, CopilotConversationView, CopilotMemoryView, CopilotResponseMetadata, CopilotResponseMode } from "@/features/copilot/contract";
 import type { CopilotRouteResult } from "@/features/copilot/contract";
 import { toCopilotContext, type AIContext } from "@/store/aiContext";
@@ -1809,6 +1809,24 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         onRefreshConversations={() => void refreshConversationHistory()}
         onSelectConversation={(id) => void restoreConversation(id)}
         onStartNewConversation={() => void startNewConversation()}
+        onRenameConversation={async (id, title) => {
+          await renameCopilotConversation(id, title);
+          setConversationHistory((prev) => prev.map((c) => (c.conversationId === id ? { ...c, title } : c)));
+        }}
+        onTogglePinConversation={async (id, pinned) => {
+          await pinCopilotConversation(id, pinned);
+          setConversationHistory((prev) => {
+            const updated = prev.map((c) => (c.conversationId === id ? { ...c, pinned } : c));
+            return [...updated].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+          });
+        }}
+        onDeleteConversation={async (id) => {
+          await deleteCopilotConversation(id);
+          setConversationHistory((prev) => prev.filter((c) => c.conversationId !== id));
+          if (getCopilotConversationId() === id) {
+            void startNewConversation();
+          }
+        }}
         memories={memories}
         memoriesLoading={memoryLoading}
         onRevokeMemory={async (memoryId) => {

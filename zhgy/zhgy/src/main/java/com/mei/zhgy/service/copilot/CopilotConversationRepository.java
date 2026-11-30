@@ -18,4 +18,7 @@ public interface CopilotConversationRepository {
     default void updateAssistantMetadata(String conversationId, String turnId, Long userId, String metadata) {
         updateResult(conversationId, turnId, userId, metadata);
     }
+    default boolean rename(String conversationId, Long userId, String title) { return false; }
+    default boolean setPinned(String conversationId, Long userId, boolean pinned) { return false; }
+    default boolean delete(String conversationId, Long userId) { return false; }
 }

@@ -39,7 +39,7 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
     @Override
     public Optional<CopilotConversationSnapshot> find(String conversationId, Long userId) {
         ensureSchema();
-        List<CopilotConversationSnapshot> result = jdbc.query("SELECT conversation_id,user_id,status,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE conversation_id=? AND user_id=?", (rs, row) -> row(rs), conversationId, userId);
+        List<CopilotConversationSnapshot> result = jdbc.query("SELECT conversation_id,user_id,status,custom_title,pinned,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE conversation_id=? AND user_id=?", (rs, row) -> row(rs), conversationId, userId);
         if (result.isEmpty()) return Optional.empty();
         CopilotConversationSnapshot snapshot = result.get(0);
         snapshot.setRecentTurns(recentTurns(conversationId, userId, 10));
@@ -50,7 +50,7 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
     public List<CopilotConversationSnapshot> list(Long userId, int limit) {
         ensureSchema();
         int safeLimit = Math.max(1, Math.min(limit, 50));
-        return jdbc.query("SELECT conversation_id,user_id,status,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT " + safeLimit,
+        return jdbc.query("SELECT conversation_id,user_id,status,custom_title,pinned,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE user_id=? ORDER BY pinned DESC, updated_at DESC LIMIT " + safeLimit,
                 (rs, row) -> row(rs), userId);
     }
 
@@ -141,7 +141,7 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
                 .type(pendingType).question(rs.getString("pending_question"))
                 .createdAtTurn(rs.getInt("pending_created_turn")).expiresAfterTurns(rs.getInt("pending_expires_after_turn")).build();
         return CopilotConversationSnapshot.builder().conversationId(rs.getString("conversation_id")).userId(rs.getLong("user_id"))
-                .status(rs.getString("status")).activeContext(context).lastIntent(enumValue(rs.getString("last_intent")))
+                .status(rs.getString("status")).customTitle(rs.getString("custom_title")).pinned(rs.getBoolean("pinned")).activeContext(context).lastIntent(enumValue(rs.getString("last_intent")))
                 .summary(rs.getString("summary_json")).summaryVersion(rs.getInt("summary_version"))
                 .turnCount(rs.getInt("turn_count")).version(rs.getLong("version")).pendingClarification(pending)
                 .createdAt(instant(rs.getTimestamp("created_at"))).updatedAt(instant(rs.getTimestamp("updated_at")))
@@ -154,6 +154,31 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
                 .intent(enumValue(rs.getString("intent"))).traceId(rs.getString("trace_id"))
                 .clientMessageId(rs.getString("client_message_id")).resultJson(rs.getString("result_json"))
                 .createdAt(instant(rs.getTimestamp("created_at"))).build();
+    }
+
+    @Override
+    public boolean rename(String conversationId, Long userId, String title) {
+        ensureSchema();
+        return jdbc.update("UPDATE copilot_conversations SET custom_title=? WHERE conversation_id=? AND user_id=?",
+                title, conversationId, userId) > 0;
+    }
+
+    @Override
+    public boolean setPinned(String conversationId, Long userId, boolean pinned) {
+        ensureSchema();
+        return jdbc.update("UPDATE copilot_conversations SET pinned=? WHERE conversation_id=? AND user_id=?",
+                pinned ? 1 : 0, conversationId, userId) > 0;
+    }
+
+    @Override
+    public boolean delete(String conversationId, Long userId) {
+        ensureSchema();
+        int exists = jdbc.queryForObject("SELECT COUNT(*) FROM copilot_conversations WHERE conversation_id=? AND user_id=?",
+                Integer.class, conversationId, userId);
+        if (exists <= 0) return false;
+        jdbc.update("DELETE FROM copilot_turns WHERE conversation_id=?", conversationId);
+        return jdbc.update("DELETE FROM copilot_conversations WHERE conversation_id=? AND user_id=?",
+                conversationId, userId) > 0;
     }
 
     private void ensureSchema() {

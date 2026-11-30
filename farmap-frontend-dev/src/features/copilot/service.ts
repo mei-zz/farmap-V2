@@ -237,3 +237,29 @@ export async function prepareCopilotTaskBatch(tasks: DraftTaskPayload[]): Promis
   }
   return runs;
 }
+
+export async function renameCopilotConversation(conversationId: string, title: string): Promise<void> {
+  if (!hasAuthenticatedSession()) return;
+  await req.post<{ title: string }, unknown>(
+    `/api/copilot/conversations/${encodeURIComponent(conversationId)}/rename`,
+    { title },
+    auth(),
+  );
+}
+
+export async function pinCopilotConversation(conversationId: string, pinned: boolean): Promise<void> {
+  if (!hasAuthenticatedSession()) return;
+  await req.post<{ pinned: boolean }, unknown>(
+    `/api/copilot/conversations/${encodeURIComponent(conversationId)}/pin`,
+    { pinned },
+    auth(),
+  );
+}
+
+export async function deleteCopilotConversation(conversationId: string): Promise<void> {
+  if (!hasAuthenticatedSession()) return;
+  await req.delete<unknown>(
+    `/api/copilot/conversations/${encodeURIComponent(conversationId)}`,
+    auth(),
+  );
+}

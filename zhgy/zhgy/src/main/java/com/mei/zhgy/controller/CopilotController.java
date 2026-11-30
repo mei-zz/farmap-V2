@@ -48,6 +48,30 @@ public class CopilotController {
         return application.resumeConversation(conversationId, actor());
     }
 
+    public record RenameConversationRequest(String title) {}
+    public record PinConversationRequest(boolean pinned) {}
+
+    @PostMapping("/conversations/{conversationId}/rename")
+    public Map<String, Object> renameConversation(@PathVariable String conversationId,
+                                                  @RequestBody RenameConversationRequest request) {
+        application.renameConversation(conversationId, request == null ? null : request.title(), actor());
+        return Map.of("conversationId", conversationId, "title", request == null || request.title() == null ? "" : request.title().trim());
+    }
+
+    @PostMapping("/conversations/{conversationId}/pin")
+    public Map<String, Object> pinConversation(@PathVariable String conversationId,
+                                               @RequestBody PinConversationRequest request) {
+        boolean pinned = request != null && request.pinned();
+        application.pinConversation(conversationId, pinned, actor());
+        return Map.of("conversationId", conversationId, "pinned", pinned);
+    }
+
+    @DeleteMapping("/conversations/{conversationId}")
+    public Map<String, Object> deleteConversation(@PathVariable String conversationId) {
+        application.deleteConversation(conversationId, actor());
+        return Map.of("conversationId", conversationId, "deleted", true);
+    }
+
     @PostMapping("/route")
     public CopilotRouteResult route(@RequestBody CopilotRouteRequest request) {
         return application.route(request, actor());

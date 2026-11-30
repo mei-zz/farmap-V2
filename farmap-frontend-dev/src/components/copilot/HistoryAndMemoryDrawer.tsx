@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookMarked, Check, History, Plus, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
+import { BookMarked, Check, History, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
 import type { CopilotConversationListItem, CopilotIntent, CopilotMemoryView } from "@/features/copilot/contract";
 import "./history-memory-drawer.css";
 
@@ -17,6 +17,9 @@ export type HistoryAndMemoryDrawerProps = {
   onRefreshConversations: () => void;
   onSelectConversation: (conversationId: string) => void;
   onStartNewConversation: () => void;
+  onRenameConversation: (conversationId: string, title: string) => Promise<void> | void;
+  onTogglePinConversation: (conversationId: string, pinned: boolean) => Promise<void> | void;
+  onDeleteConversation: (conversationId: string) => Promise<void> | void;
   memories: CopilotMemoryView[];
   memoriesLoading: boolean;
   onRevokeMemory: (memoryId: string) => Promise<void> | void;
@@ -61,9 +64,9 @@ const QUICK_MEMORY_TEMPLATES = [
   { label: "记录预计采收时间", prompt: "记住：巫山脆李园 L-01 地块预计采收期为明年 7 月中旬。" },
 ];
 
-type TimeBucket = "今天" | "昨天" | "近 7 天" | "更早";
+type GroupBucket = "置顶" | "今天" | "昨天" | "近 7 天" | "更早";
 
-function getTimeBucket(iso?: string): TimeBucket {
+function getTimeBucket(iso?: string): Exclude<GroupBucket, "置顶"> {
   if (!iso) return "更早";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return "更早";
@@ -108,6 +111,9 @@ export function HistoryAndMemoryDrawer({
   onRefreshConversations,
   onSelectConversation,
   onStartNewConversation,
+  onRenameConversation,
+  onTogglePinConversation,
+  onDeleteConversation,
   memories,
   memoriesLoading,
   onRevokeMemory,
@@ -120,19 +126,31 @@ export function HistoryAndMemoryDrawer({
   const [selectedFarmId, setSelectedFarmId] = useState<string>("ALL");
   const [memoryScopeFilter, setMemoryScopeFilter] = useState<"ALL" | CopilotMemoryView["scope"]>("ALL");
   const [revokingId, setRevokingId] = useState<string>("");
+  const [editingId, setEditingId] = useState<string>("");
+  const [editingTitle, setEditingTitle] = useState<string>("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string>("");
+  const [busyId, setBusyId] = useState<string>("");
 
   useEffect(() => {
-    if (open) setActiveTab(initialTab);
+    if (open) {
+      setActiveTab(initialTab);
+      setEditingId("");
+      setConfirmDeleteId("");
+    }
   }, [open, initialTab]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        if (editingId) setEditingId("");
+        else if (confirmDeleteId) setConfirmDeleteId("");
+        else onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, editingId, confirmDeleteId, onClose]);
 
   const farmFilterOptions = useMemo(() => {
     const presentIds = new Set(
@@ -161,11 +179,12 @@ export function HistoryAndMemoryDrawer({
         (item.activeContext?.fieldId ?? "").toLowerCase().includes(q)
       );
     });
-    const order: TimeBucket[] = ["今天", "昨天", "近 7 天", "更早"];
-    const buckets = new Map<TimeBucket, CopilotConversationListItem[]>();
+    const order: GroupBucket[] = ["置顶", "今天", "昨天", "近 7 天", "更早"];
+    const buckets = new Map<GroupBucket, CopilotConversationListItem[]>();
     for (const key of order) buckets.set(key, []);
     for (const item of filtered) {
-      buckets.get(getTimeBucket(item.updatedAt))?.push(item);
+      const bucket: GroupBucket = item.pinned ? "置顶" : getTimeBucket(item.updatedAt);
+      buckets.get(bucket)?.push(item);
     }
     return order
       .map((label) => ({ label, items: buckets.get(label) ?? [] }))
@@ -181,6 +200,39 @@ export function HistoryAndMemoryDrawer({
       return text.includes(q);
     });
   }, [memories, memoryScopeFilter, searchQuery]);
+
+  async function saveRename(conversationId: string) {
+    const trimmed = editingTitle.trim();
+    if (!trimmed || busyId) return;
+    setBusyId(conversationId);
+    try {
+      await onRenameConversation(conversationId, trimmed);
+      setEditingId("");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function togglePin(item: CopilotConversationListItem) {
+    if (busyId) return;
+    setBusyId(item.conversationId);
+    try {
+      await onTogglePinConversation(item.conversationId, !item.pinned);
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function confirmDelete(conversationId: string) {
+    if (busyId) return;
+    setBusyId(conversationId);
+    try {
+      await onDeleteConversation(conversationId);
+      setConfirmDeleteId("");
+    } finally {
+      setBusyId("");
+    }
+  }
 
   if (!open) return null;
 
@@ -327,38 +379,143 @@ export function HistoryAndMemoryDrawer({
                       {group.items.map((item) => {
                         const isCurrent = currentConversationId === item.conversationId;
                         const isSwitching = switchingConversationId === item.conversationId;
+                        const isEditing = editingId === item.conversationId;
+                        const isConfirmingDelete = confirmDeleteId === item.conversationId;
+                        const isBusy = busyId === item.conversationId;
                         const farmName = resolveFarmName(item.activeContext?.farmId, farms);
                         const fieldLabel = formatFieldShort(item.activeContext?.fieldId);
                         const intentLabel = item.lastIntent ? INTENT_LABELS[item.lastIntent] : undefined;
                         return (
-                          <button
+                          <div
                             key={item.conversationId}
-                            type="button"
-                            className={`fm-history-card${isCurrent ? " is-current" : ""}`}
-                            disabled={Boolean(switchingConversationId)}
-                            onClick={() => {
-                              onSelectConversation(item.conversationId);
-                              onClose();
-                            }}
+                            className={`fm-history-card-wrap${isCurrent ? " is-current" : ""}${item.pinned ? " is-pinned" : ""}`}
                           >
-                            <div className="fm-history-card__top">
-                              <span className="fm-history-card__title">{item.title || "未命名农事对话"}</span>
-                              {isCurrent && (
-                                <span className="fm-history-card__current">
-                                  <Check size={11} /> 当前
-                                </span>
-                              )}
-                              {isSwitching && <span className="fm-history-card__current">恢复中…</span>}
-                            </div>
-                            <div className="fm-history-card__meta">
-                              {farmName && <span className="fm-history-tag fm-history-tag--farm">{farmName}</span>}
-                              {fieldLabel && <span className="fm-history-tag">{fieldLabel}</span>}
-                              {intentLabel && <span className="fm-history-tag">{intentLabel}</span>}
-                              <span className="fm-history-meta-text">
-                                {item.turnCount} 轮 · {formatUpdatedAt(item.updatedAt)}
-                              </span>
-                            </div>
-                          </button>
+                            {isEditing ? (
+                              <div className="fm-history-inline-edit">
+                                <input
+                                  type="text"
+                                  value={editingTitle}
+                                  maxLength={120}
+                                  autoFocus
+                                  aria-label="编辑会话标题"
+                                  onChange={(e) => setEditingTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      void saveRename(item.conversationId);
+                                    } else if (e.key === "Escape") {
+                                      setEditingId("");
+                                    }
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="fm-history-inline-btn fm-history-inline-btn--primary"
+                                  disabled={isBusy || !editingTitle.trim()}
+                                  onClick={() => void saveRename(item.conversationId)}
+                                >
+                                  保存
+                                </button>
+                                <button
+                                  type="button"
+                                  className="fm-history-inline-btn"
+                                  onClick={() => setEditingId("")}
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            ) : isConfirmingDelete ? (
+                              <div className="fm-history-confirm-delete">
+                                <span>确定删除这条会话记录？</span>
+                                <div style={{ display: "flex", gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    className="fm-history-inline-btn fm-history-inline-btn--danger"
+                                    disabled={isBusy}
+                                    onClick={() => void confirmDelete(item.conversationId)}
+                                  >
+                                    {isBusy ? "删除中" : "确认删除"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="fm-history-inline-btn"
+                                    onClick={() => setConfirmDeleteId("")}
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="fm-history-card"
+                                  disabled={Boolean(switchingConversationId) || isBusy}
+                                  onClick={() => {
+                                    onSelectConversation(item.conversationId);
+                                    onClose();
+                                  }}
+                                >
+                                  <div className="fm-history-card__top">
+                                    <span className="fm-history-card__title">{item.title || "未命名农事对话"}</span>
+                                    {isCurrent && (
+                                      <span className="fm-history-card__current">
+                                        <Check size={11} /> 当前
+                                      </span>
+                                    )}
+                                    {isSwitching && <span className="fm-history-card__current">恢复中…</span>}
+                                  </div>
+                                  <div className="fm-history-card__meta">
+                                    {farmName && <span className="fm-history-tag fm-history-tag--farm">{farmName}</span>}
+                                    {fieldLabel && <span className="fm-history-tag">{fieldLabel}</span>}
+                                    {intentLabel && <span className="fm-history-tag">{intentLabel}</span>}
+                                    <span className="fm-history-meta-text">
+                                      {item.turnCount} 轮 · {formatUpdatedAt(item.updatedAt)}
+                                    </span>
+                                  </div>
+                                </button>
+                                <div className="fm-history-card__actions">
+                                  <button
+                                    type="button"
+                                    className={`fm-history-act-btn${item.pinned ? " is-pinned" : ""}`}
+                                    disabled={isBusy}
+                                    aria-label={item.pinned ? "取消置顶" : "置顶会话"}
+                                    title={item.pinned ? "取消置顶" : "置顶"}
+                                    onClick={() => void togglePin(item)}
+                                  >
+                                    {item.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="fm-history-act-btn"
+                                    disabled={isBusy}
+                                    aria-label="重命名会话"
+                                    title="重命名"
+                                    onClick={() => {
+                                      setConfirmDeleteId("");
+                                      setEditingId(item.conversationId);
+                                      setEditingTitle(item.title || "");
+                                    }}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="fm-history-act-btn fm-history-act-btn--danger"
+                                    disabled={isBusy}
+                                    aria-label="删除会话"
+                                    title="删除"
+                                    onClick={() => {
+                                      setEditingId("");
+                                      setConfirmDeleteId(item.conversationId);
+                                    }}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
                         );
                       })}
                     </div>

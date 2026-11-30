@@ -206,4 +206,5 @@ export type CopilotConversationListItem = {
   turnCount: number;
   updatedAt?: string;
   activeContext?: CopilotStableContext;
+  pinned?: boolean;
 };

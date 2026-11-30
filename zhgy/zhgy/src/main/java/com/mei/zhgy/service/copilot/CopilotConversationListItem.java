@@ -18,4 +18,5 @@ public class CopilotConversationListItem {
     int turnCount;
     Instant updatedAt;
     CopilotStableContext activeContext;
+    boolean pinned;
 }

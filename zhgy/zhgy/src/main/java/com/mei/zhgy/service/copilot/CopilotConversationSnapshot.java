@@ -22,6 +22,8 @@ public class CopilotConversationSnapshot {
     @JsonIgnore
     private Long userId;
     private String status;
+    private String customTitle;
+    private boolean pinned;
     private CopilotStableContext activeContext;
     private CopilotIntent lastIntent;
     private String summary;
@@ -38,7 +40,7 @@ public class CopilotConversationSnapshot {
 
     public CopilotConversationSnapshot copy() {
         return CopilotConversationSnapshot.builder()
-                .conversationId(conversationId).userId(userId).status(status)
+                .conversationId(conversationId).userId(userId).status(status).customTitle(customTitle).pinned(pinned)
                 .activeContext(activeContext == null ? null : activeContext.copy())
                 .lastIntent(lastIntent).summary(summary).summaryVersion(summaryVersion)
                 .turnCount(turnCount).version(version)

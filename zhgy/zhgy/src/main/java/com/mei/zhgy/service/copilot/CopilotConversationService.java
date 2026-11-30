@@ -108,7 +108,8 @@ public class CopilotConversationService {
         return repository.list(userId, safeLimit).stream()
                 .map(snapshot -> CopilotConversationListItem.builder()
                         .conversationId(snapshot.getConversationId())
-                        .title(historyTitle(snapshot, userId))
+                        .title(snapshot.getCustomTitle() != null && !snapshot.getCustomTitle().isBlank() ? snapshot.getCustomTitle().trim() : historyTitle(snapshot, userId))
+                        .pinned(snapshot.isPinned())
                         .status(expired(snapshot) ? "INACTIVE" : snapshot.getStatus())
                         .lastIntent(snapshot.getLastIntent())
                         .turnCount(snapshot.getTurnCount())
@@ -121,6 +122,28 @@ public class CopilotConversationService {
     /** Explicit history selection renews the activity window and returns its bounded context. */
     public CopilotConversationView resume(String conversationId, Long userId) {
         return view(conversationId, userId);
+    }
+
+    public void rename(String conversationId, Long userId, String rawTitle) {
+        String title = rawTitle == null ? "" : rawTitle.trim();
+        if (title.isEmpty() || title.length() > 120) {
+            throw new CopilotConversationException("INVALID_TITLE", "会话标题需在 1 至 120 个字符之间。", 400);
+        }
+        if (!repository.rename(conversationId, userId, title)) {
+            throw new CopilotConversationException("CONVERSATION_NOT_FOUND", "未找到该历史会话。", 404);
+        }
+    }
+
+    public void setPinned(String conversationId, Long userId, boolean pinned) {
+        if (!repository.setPinned(conversationId, userId, pinned)) {
+            throw new CopilotConversationException("CONVERSATION_NOT_FOUND", "未找到该历史会话。", 404);
+        }
+    }
+
+    public void delete(String conversationId, Long userId) {
+        if (!repository.delete(conversationId, userId)) {
+            throw new CopilotConversationException("CONVERSATION_NOT_FOUND", "未找到该历史会话。", 404);
+        }
     }
 
     public CopilotContextAssembler.AssembledContext assemble(CopilotConversationSnapshot snapshot, CopilotPageContext page) {
