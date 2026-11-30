@@ -14,6 +14,8 @@ import com.mei.zhgy.service.field.FarmFieldService;
 import com.mei.zhgy.service.field.FarmField;
 import com.mei.zhgy.service.maturity.FarmMaturityService;
 import com.mei.zhgy.service.agent.AgentRuntime;
+import com.mei.zhgy.service.agent.AgronomyCriticService;
+import com.mei.zhgy.service.agent.AgronomyPolicyEngineService;
 import com.mei.zhgy.service.agent.AgentRun;
 import com.mei.zhgy.service.agent.AgentContext;
 import com.mei.zhgy.service.agent.pi.PiAgentRuntime;
@@ -88,6 +90,10 @@ public class CopilotApplicationService {
     private com.mei.zhgy.service.diagnosis.DiagnosisPersistenceService diagnosticRecords;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CopilotMemoryProposalService memoryProposals;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgronomyPolicyEngineService agronomyPolicyEngine;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgronomyCriticService agronomyCritic;
     private com.mei.zhgy.service.CurrentWeatherService currentWeatherService;
     private com.mei.zhgy.service.maturity.FarmMaturityService maturityService;
     private com.mei.zhgy.service.operations.OperationsTaskService workspaceTasks;
@@ -516,6 +522,7 @@ public class CopilotApplicationService {
             streamDelta(emitter, answer);
         }
         emitPiSource(emitter, turn);
+        answer = applyAgronomyCritic(request.getMessage(), facts, answer, emitter, true);
         boolean approval = presentHarnessDrafts(request, route, actor, emitter, turn, answer);
         appendChatAnswer(request, route, answer, actor);
         sendDone(emitter, approval ? "RUN_CREATED" : "COMPLETED");
@@ -1735,9 +1742,10 @@ public class CopilotApplicationService {
         if (commandReport != null) {
             message = bound(message, 4000) + "\n页面回传的命令结果：\n" + commandReport;
         }
+        Map<String, Object> livePolicySummary = buildLivePolicySummary(scope, facts, userId);
         String environment = harness.environment(LocalDate.now(COPILOT_ZONE).toString(), scope, facts.cropLabel(),
                 facts.growthStage(), orchardProfile(scope, userId), trustedImageUrls(request.getImageUrls()), request.getMessage(),
-                allowUngrounded, drafting, commandReport != null);
+                allowUngrounded, drafting, commandReport != null, livePolicySummary);
         boolean liveChat = view != null && emitter != null;
         String session = liveChat ? piSession(userId, view.getConversationId()) : userId + ":request:" + java.util.UUID.randomUUID();
         String scopeKey = java.util.stream.Stream.of(scope.getFarmId(), scope.getFieldId(), facts.crop(), facts.growthStage())
@@ -3050,4 +3058,40 @@ public class CopilotApplicationService {
 
     private void requireConversationService() { if (conversations == null) throw new CopilotConversationException("CONVERSATION_UNAVAILABLE", "conversation service unavailable", 503); }
 
+
+    private Map<String, Object> buildLivePolicySummary(CopilotStableContext scope, CopilotFacts facts, Long userId) {
+        if (agronomyPolicyEngine == null) return null;
+        try {
+            int policyFarmId = 7; if (scope != null && scope.getFarmId() != null && scope.getFarmId().trim().matches("\\d+")) policyFarmId = Integer.parseInt(scope.getFarmId().trim());
+            String cropHint = facts != null ? facts.cropLabel() : null;
+            Map<String, Object> eval = agronomyPolicyEngine.evaluateFarmPolicy(policyFarmId, cropHint, userId);
+            if (eval == null || eval.isEmpty()) return null;
+            Map<String, Object> summary = new java.util.LinkedHashMap<>();
+            summary.put("todaySprayWindow", eval.get("todaySprayWindow"));
+            summary.put("sprayWindowReason", eval.get("sprayWindowReason"));
+            summary.put("promptSummary", eval.get("promptSummary"));
+            summary.put("triggeredCount", eval.get("triggeredRules") instanceof List<?> l ? l.size() : 0);
+            return summary;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private String applyAgronomyCritic(String userQuery, CopilotFacts facts, String answer, SseEmitter emitter, boolean streamNotice) {
+        if (agronomyCritic == null || answer == null || answer.isBlank()) return answer;
+        try {
+            String targetCrop = facts != null && facts.cropLabel() != null && !facts.cropLabel().isBlank() ? facts.cropLabel() : "脆李";
+            AgronomyCriticService.CriticResult audit = agronomyCritic.auditAnswer(userQuery, answer, targetCrop);
+            if (audit == null || audit.passed() || audit.guardrailNotice() == null || audit.guardrailNotice().isBlank()) {
+                return answer;
+            }
+            String appended = "\n\n" + audit.guardrailNotice().trim();
+            if (streamNotice && emitter != null) {
+                streamDelta(emitter, appended);
+            }
+            return answer + appended;
+        } catch (Exception ex) {
+            return answer;
+        }
+    }
 }

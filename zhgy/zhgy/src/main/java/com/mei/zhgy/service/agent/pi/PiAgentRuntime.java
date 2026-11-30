@@ -346,7 +346,7 @@ public class PiAgentRuntime {
                 ProcessBuilder builder = new ProcessBuilder(node, worker);
                 Map<String, String> env = builder.environment();
                 Map<String, String> inherited = new HashMap<>(env); env.clear();
-                for (String name : List.of("PATH", "Path", "SystemRoot", "SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "TMP", "TEMP", "LANG", "LC_ALL")) {
+                for (String name : List.of("PATH", "Path", "SystemRoot", "SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "TMP", "TEMP", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy")) {
                     if (inherited.containsKey(name)) env.put(name, inherited.get(name));
                 }
                 env.put("FARMAP_OPENCODE_ENABLED", String.valueOf(openCodeEnabled));

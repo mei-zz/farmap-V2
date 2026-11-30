@@ -10,7 +10,10 @@ import com.mei.zhgy.service.agriculture.CropResolver;
 import com.mei.zhgy.service.agriculture.PhenologyService;
 import com.mei.zhgy.service.field.FarmFieldService;
 import com.mei.zhgy.service.historical.HistoricalCaseSearchService;
+import com.mei.zhgy.service.agent.AgronomyPolicyEngineService;
 import com.mei.zhgy.service.knowledge.AgriculturalStructuredKnowledgeService;
+import com.mei.zhgy.service.knowledge.AgronomyOntologyGraphService;
+import com.mei.zhgy.service.knowledge.MultimodalKnowledgeSearchService;
 import com.mei.zhgy.service.knowledge.PlumDefenseKnowledgeService;
 import com.mei.zhgy.service.maturity.FarmMaturityService;
 import com.mei.zhgy.service.operations.OperationsTaskViewService;
@@ -40,6 +43,12 @@ public class AgriculturalToolRegistry {
     private com.mei.zhgy.service.historical.ReviewedCaseTextSearch reviewedCases;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgriculturalStructuredKnowledgeService structuredAgronomy;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgronomyOntologyGraphService agronomyOntology;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MultimodalKnowledgeSearchService multimodalKnowledge;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgronomyPolicyEngineService agronomyPolicyEngine;
     private final VisualEvidenceRetriever visual;
     private final FarmMaturityService maturity;
     private final CropResolver crops;
@@ -482,6 +491,94 @@ public class AgriculturalToolRegistry {
                     return inspection(scope, actor, cameraIds, List.of(), args.text("kind"), mode, presentationEnabled, progress);
                 }, enumeration("scope", "检查范围", true, "CAMERA", "FIELD", "FARM"), strings("cameraIds", "选定设备 ID", 12),
                 fieldId, enumeration("kind", "分析维度，默认成熟度", false, "MATURITY", "PHENOLOGY", "GROWTH")));
+        if (agronomyOntology != null) {
+            tools.add(tool(
+                    "query_agronomy_ontology",
+                    "查询巫山脆李农艺本体知识图谱（物候期↔病虫害↔农事措施↔肥药配方），获取因果关系与原文依据。",
+                    args -> {
+                        String entity = args.text("entity");
+                        Map<String, Object> graph = agronomyOntology.buildOntologyGraph(null);
+                        @SuppressWarnings("unchecked")
+                        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.getOrDefault("nodes", List.of());
+                        @SuppressWarnings("unchecked")
+                        List<Map<String, Object>> edges = (List<Map<String, Object>>) graph.getOrDefault("edges", List.of());
+                        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+                        for (Map<String, Object> n : nodes) byId.put(String.valueOf(n.get("id")), n);
+
+                        String q = entity == null ? "" : entity.trim();
+                        List<Map<String, Object>> matchedNodes = new ArrayList<>();
+                        java.util.Set<String> matchedIds = new java.util.LinkedHashSet<>();
+                        for (Map<String, Object> n : nodes) {
+                            String label = String.valueOf(n.getOrDefault("label", ""));
+                            if (q.isEmpty() || label.contains(q) || q.contains(label)) {
+                                matchedNodes.add(n);
+                                matchedIds.add(String.valueOf(n.get("id")));
+                            }
+                        }
+                        List<Map<String, Object>> relations = new ArrayList<>();
+                        for (Map<String, Object> e : edges) {
+                            String s = String.valueOf(e.get("source"));
+                            String t = String.valueOf(e.get("target"));
+                            if (matchedIds.contains(s) || matchedIds.contains(t)) {
+                                Map<String, Object> sn = byId.get(s);
+                                Map<String, Object> tn = byId.get(t);
+                                relations.add(data(
+                                        "from", sn == null ? s : sn.get("label"),
+                                        "relation", e.get("label"),
+                                        "to", tn == null ? t : tn.get("label")
+                                ));
+                                if (relations.size() >= 12) break;
+                            }
+                        }
+                        return ToolReply.result(data(
+                                "status", matchedNodes.isEmpty() ? "EMPTY" : "READY",
+                                "queryEntity", q,
+                                "matchedEntities", matchedNodes.size() > 6 ? matchedNodes.subList(0, 6) : matchedNodes,
+                                "relations", relations
+                        ));
+                    },
+                    requiredText("entity", "要查询的脆李病虫害、物候期、农事措施或药剂名称（如：褐腐病、细菌性穿孔病、采后期）", 64)
+            ));
+        }
+        if (multimodalKnowledge != null) {
+            tools.add(tool(
+                    "search_multimodal_knowledge",
+                    "执行带作物硬隔离、Token预算控制与跨文档农艺冲突检测（混配禁忌/花期禁用/采前安全间隔期）的多模态知识检索。",
+                    args -> {
+                        String q = args.text("query");
+                        String cropArg = args.text("crop");
+                        Integer topK = args.integer("topK");
+                        Map<String, Object> res = multimodalKnowledge.search(
+                                actor, q, null, "ALL", 3, topK == null ? 5 : topK, true,
+                                null, cropArg == null || cropArg.isBlank() ? "plum" : cropArg, 1800, 2);
+                        return ToolReply.result(data(
+                                "status", res.getOrDefault("status", "OK"),
+                                "conflicts", res.getOrDefault("conflicts", List.of()),
+                                "chunks", res.getOrDefault("knowledgeChunks", List.of()),
+                                "referenceImages", res.getOrDefault("referenceImages", List.of())
+                        ));
+                    },
+                    requiredText("query", "检索关键词（如：采收期 褐腐病 防治、石硫合剂 混配）", 128),
+                    text("crop", "目标作物（默认 plum 脆李）", 32),
+                    integer("topK", "返回依据条数", 1, 8)
+            ));
+        }
+        if (agronomyPolicyEngine != null) {
+            tools.add(tool(
+                    "evaluate_agronomy_policy",
+                    "实时求值当前农场的农情预警规则（agri_signal_rule 高温/连阴雨/病斑阈值）与今日打药作业窗口。",
+                    args -> {
+                        var scope = guard.authorize(active, args.integer("farmId"), args.text("fieldId"), false, actor);
+                        int targetFarm = scope.farmId() != null ? scope.farmId() : 7;
+                        String cropArg = args.text("crop");
+                        Map<String, Object> eval = agronomyPolicyEngine.evaluateFarmPolicy(targetFarm, cropArg != null ? cropArg : crop, actor);
+                        return ToolReply.result(eval);
+                    },
+                    farmId,
+                    fieldId,
+                    text("crop", "作物名称（如 脆李）", 32)
+            ));
+        }
         if (presentationEnabled) {
             tools.add(tool("monitor_farm_maturity", "在当前对话中限时重复观察整个农场实时画面，动态更新成熟度分布图。用于用户要求持续或定期更新时。",
                     args -> {
