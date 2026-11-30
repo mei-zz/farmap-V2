@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Sprout, Map, Bug, CalendarDays, CloudSun, ArrowDown, ArrowUp, CornerDownRight, History, ImagePlus, Mic, Monitor, Moon, Plus, Square, Sun, Volume2, VolumeX } from "lucide-react";
+import { Sprout, Map, Bug, CalendarDays, CloudSun, ArrowDown, ArrowUp, CornerDownRight, BookMarked, History, ImagePlus, Mic, Monitor, Moon, Plus, Square, Sun, Volume2, VolumeX } from "lucide-react";
 import { useWorkspaceTheme } from "@/features/copilot/themeMode";
 import { applyChatActivity } from "@/features/copilot/chatActivity";
 import { farmMaturityPrompt } from "@/features/farm/cameras";
@@ -12,6 +12,7 @@ import { routeMemoryMutation, type CopilotMemoryMutation } from "@/features/copi
 import { CopilotEvidenceDrawer, type EvidenceSelection } from "./CopilotEvidenceDrawer";
 import { CopilotLegacyCommandPanel, type CommandBarResult } from "./CopilotLegacyCommandPanel";
 import { CopilotMessageStream } from "./CopilotMessageStream";
+import { HistoryAndMemoryDrawer, type FarmOption } from "./HistoryAndMemoryDrawer";
 import "./CopilotWorkspace.css";
 import { AgentExecutionTelemetryBar, type AgentTurnTelemetry } from "@/features/copilot/AgentExecutionTelemetryBar";
 import { InlineEditableApprovalCard, approvalItemsFromAgentRun, type ApprovalWorkOrderItem, type EditableApprovalParams } from "@/features/copilot/InlineEditableApprovalCard";
@@ -399,6 +400,18 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   }, [voiceOutputEnabled, sending, messages]);
   const [workbenchMode, setWorkbenchMode] = useState<CopilotWorkbenchMode>("CONSULT");
   const [conversationHistoryOpen, setConversationHistoryOpen] = useState(false);
+  const [drawerInitialTab, setDrawerInitialTab] = useState<"history" | "memory">("history");
+  const userFarms = useMemo<FarmOption[]>(() => {
+    try {
+      const raw = window.localStorage.getItem("user");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as { farms?: Array<{ id?: number; name?: string }> };
+      return (parsed.farms ?? [])
+        .filter((f): f is { id: number; name: string } => typeof f.id === "number" && typeof f.name === "string");
+    } catch {
+      return [];
+    }
+  }, []);
   const [conversationHistory, setConversationHistory] = useState<CopilotConversationListItem[]>([]);
   const [conversationHistoryLoading, setConversationHistoryLoading] = useState(false);
   const [conversationHistoryError, setConversationHistoryError] = useState("");
@@ -1689,18 +1702,33 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
             </div>
             <button
               type="button"
-              className={`fm-pill-btn${conversationHistoryOpen ? " is-active" : ""}`}
+              className={`fm-pill-btn${conversationHistoryOpen && drawerInitialTab === "history" ? " is-active" : ""}`}
               onClick={() => {
-                const next = !conversationHistoryOpen;
+                setDrawerInitialTab("history");
+                const next = !(conversationHistoryOpen && drawerInitialTab === "history");
                 setConversationHistoryOpen(next);
                 if (next) void refreshConversationHistory();
               }}
-              aria-expanded={conversationHistoryOpen}
-              aria-label={conversationHistoryOpen ? "收起历史会话" : "查看历史会话"}
-              title={conversationHistoryOpen ? "收起历史会话" : "查看历史会话"}
+              aria-expanded={conversationHistoryOpen && drawerInitialTab === "history"}
+              aria-label="查看历史会话"
+              title="历史对话"
             >
               <History size={14} />
               <span>历史</span>
+            </button>
+            <button
+              type="button"
+              className={`fm-pill-btn${conversationHistoryOpen && drawerInitialTab === "memory" ? " is-active" : ""}`}
+              onClick={() => {
+                setDrawerInitialTab("memory");
+                setConversationHistoryOpen((prev) => !(prev && drawerInitialTab === "memory"));
+              }}
+              aria-expanded={conversationHistoryOpen && drawerInitialTab === "memory"}
+              aria-label="管理果园记忆"
+              title="果园长期记忆"
+            >
+              <BookMarked size={14} />
+              <span>记忆</span>
             </button>
             <button
               type="button"
@@ -1769,45 +1797,28 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         {contextToast && <div className="farmap-copilot__context-toast" role="status" aria-live="polite">{contextToast}</div>}
       </section>
 
-      {conversationHistoryOpen && (
-        <section className="farmap-copilot__history is-open" aria-label="历史会话">
-          <header>
-            <span><HistoryOutlined /> 历史会话</span>
-            <Button type="link" size="small" loading={conversationHistoryLoading} onClick={() => void refreshConversationHistory()}>刷新</Button>
-          </header>
-          {conversationHistoryError && <Alert type="warning" showIcon message={conversationHistoryError} />}
-          {conversationHistoryLoading && conversationHistory.length === 0 ? (
-            <Text type="secondary">正在读取你的历史会话…</Text>
-          ) : conversationHistory.length === 0 ? (
-            <Text type="secondary">还没有可恢复的历史会话。新建对话后发送第一条消息，它会自动保存在当前账号下。</Text>
-          ) : (
-            <div className="farmap-copilot__history-list">
-              {conversationHistory.map((item) => {
-                const current = getCopilotConversationId() === item.conversationId;
-                const contextLabel = item.activeContext?.fieldId
-                  ? `地块 ${item.activeContext.fieldId}`
-                  : item.activeContext?.farmId ? `农场 ${item.activeContext.farmId}` : "尚未绑定地块";
-                return (
-                  <button
-                    type="button"
-                    key={item.conversationId}
-                    className={current ? "is-current" : ""}
-                    disabled={Boolean(switchingConversationId)}
-                    onClick={() => void restoreConversation(item.conversationId)}
-                  >
-                    <span>
-                      <b>{item.title}</b>
-                      <small>{contextLabel} · {item.turnCount} 条记录 · {formatConversationUpdatedAt(item.updatedAt)}</small>
-                    </span>
-                    <em>{switchingConversationId === item.conversationId ? "恢复中…" : current ? "当前" : "继续"}</em>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <small className="farmap-copilot__history-note">仅显示当前登录账号的会话；切换后会恢复该会话已验证的上下文。</small>
-        </section>
-      )}
+      <HistoryAndMemoryDrawer
+        open={conversationHistoryOpen}
+        initialTab={drawerInitialTab}
+        onClose={() => setConversationHistoryOpen(false)}
+        conversations={conversationHistory}
+        conversationsLoading={conversationHistoryLoading}
+        conversationsError={conversationHistoryError}
+        currentConversationId={getCopilotConversationId()}
+        switchingConversationId={switchingConversationId}
+        onRefreshConversations={() => void refreshConversationHistory()}
+        onSelectConversation={(id) => void restoreConversation(id)}
+        onStartNewConversation={() => void startNewConversation()}
+        memories={memories}
+        memoriesLoading={memoryLoading}
+        onRevokeMemory={async (memoryId) => {
+          await revokeCopilotMemory(memoryId);
+          setMemories((current) => current.filter((item) => item.memoryId !== memoryId));
+        }}
+        onQuickAddMemoryPrompt={(prompt) => setDraft(prompt)}
+        farms={userFarms}
+        formatUpdatedAt={formatConversationUpdatedAt}
+      />
 
       {!conversationHistoryOpen && (
         <div className="farmap-copilot__tools-row">

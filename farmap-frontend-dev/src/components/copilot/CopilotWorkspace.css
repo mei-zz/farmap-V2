@@ -995,3 +995,15 @@
 [data-theme="dark"] .farmap-copilot__turn-activity li span {
   color: #88bfa3 !important;
 }
+
+[data-theme="dark"] .farmap-copilot-workspace__suggestions button,
+[data-theme="dark"] .farmap-copilot-workspace__suggestion {
+  background: #15231e !important;
+  border-color: #273e34 !important;
+  color: #dcebe3 !important;
+}
+[data-theme="dark"] .farmap-copilot-workspace__suggestions button:hover,
+[data-theme="dark"] .farmap-copilot-workspace__suggestion:hover {
+  background: #1c3129 !important;
+  border-color: #38946c !important;
+}
