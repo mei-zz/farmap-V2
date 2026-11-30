@@ -78,7 +78,7 @@ public class PiAgentRuntime {
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules()
             .disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     private final Object lock = new Object();
-    private final ExecutorService queries = new ThreadPoolExecutor(8, 8, 0, TimeUnit.MILLISECONDS,
+    private final ExecutorService queries = new ThreadPoolExecutor(12, 12, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(128), runnable -> {
         Thread thread = new Thread(runnable, "farmap-pi-tool");
         thread.setDaemon(true);
@@ -159,6 +159,7 @@ public class PiAgentRuntime {
         String id = UUID.randomUUID().toString(); request.put("id", id);
         BlockingQueue<Object> queue = new ArrayBlockingQueue<>(2048);
         Map<String, ToolInvocation> inFlight = new LinkedHashMap<>();
+        Map<String, ToolCompletion> turnReadCache = new ConcurrentHashMap<>();
         Worker w;
         ToolSet initial = tools.isEmpty() ? null : new ToolSet(request, tools);
         synchronized (lock) {
@@ -214,7 +215,7 @@ public class PiAgentRuntime {
                     if (++toolCalls > MAX_TOOL_CALLS) {
                         abortRunQuietly(w, request); throw failure("TOOL_LIMIT");
                     }
-                    dispatchTool(w, request, frame, queue, inFlight);
+                    dispatchTool(w, request, frame, queue, inFlight, turnReadCache);
                 } else if ("done".equals(type)) {
                     String status = frame.path("status").asText();
                     if (!"completed".equals(status) && !"aborted".equals(status)) throw failure("INVALID_RESPONSE");
@@ -241,8 +242,16 @@ public class PiAgentRuntime {
         }
     }
 
+    private static boolean isCacheableReadTool(String name) {
+        if (name == null || name.isBlank()) return false;
+        if ("inspect_camera_maturity".equals(name)) return false;
+        return !(name.startsWith("prepare_") || name.startsWith("create_") || name.startsWith("update_")
+                || name.startsWith("save_") || name.startsWith("delete_") || name.startsWith("schedule_")
+                || name.startsWith("approve_") || name.startsWith("reject_") || name.startsWith("propose_"));
+    }
+
     private void dispatchTool(Worker w, Map<String, Object> request, JsonNode frame, BlockingQueue<Object> queue,
-                              Map<String, ToolInvocation> inFlight) throws IOException {
+                              Map<String, ToolInvocation> inFlight, Map<String, ToolCompletion> turnReadCache) throws IOException {
         String id = (String) request.get("id");
         String callId = frame.path("callId").asText();
         String toolsetId = frame.path("toolsetId").asText();
@@ -257,10 +266,21 @@ public class PiAgentRuntime {
             sendToolReply(w, id, callId, "{\"status\":\"INVALID_TOOL_REQUEST\"}", true);
             return;
         }
+        String cacheKey = isCacheableReadTool(name) ? name + "|" + args.toString() : null;
+        if (cacheKey != null) {
+            ToolCompletion cached = turnReadCache.get(cacheKey);
+            if (cached != null) {
+                receive(w, id, new ToolCompletion(callId, cached.name(), cached.reply(), cached.text()));
+                return;
+            }
+        }
         AtomicBoolean completed = new AtomicBoolean();
         FutureTask<Void> query = new FutureTask<>(() -> {
             ToolCompletion completion = invoke(tool, callId, args,
                     progress -> { if (!completed.get()) receive(w, id, new ToolProgress(callId, name, progress)); });
+            if (cacheKey != null && !completion.reply().isError()) {
+                turnReadCache.putIfAbsent(cacheKey, completion);
+            }
             if (completed.compareAndSet(false, true)) receive(w, id, completion);
             return null;
         });

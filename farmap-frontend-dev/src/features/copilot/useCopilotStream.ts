@@ -427,16 +427,29 @@ export function useCopilotStream() {
       options.onUpdate?.(next);
     };
 
+    let hardCeilingTimer: number | undefined;
+    const armIdleTimer = () => {
+      if (options.timeoutMs === undefined) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (hardCeilingTimer !== undefined) window.clearTimeout(hardCeilingTimer);
+      timer = window.setTimeout(() => {
+        timedOut = true;
+        options.onTimeout?.();
+        controller.abort();
+      }, options.timeoutMs);
+    };
     try {
       if (options.timeoutMs !== undefined) {
-        timer = window.setTimeout(() => {
+        armIdleTimer();
+        hardCeilingTimer = window.setTimeout(() => {
           timedOut = true;
           options.onTimeout?.();
           controller.abort();
-        }, options.timeoutMs);
+        }, Math.max(180_000, options.timeoutMs * 3));
       }
       const onEvent = (event: ServerSentEvent) => {
         if (!mountedRef.current || generationRef.current !== generation) return;
+        armIdleTimer();
         const next = applyEvent(snapshotRef.current, event);
         if (next !== snapshotRef.current) commit(next);
       };

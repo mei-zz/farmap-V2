@@ -845,9 +845,11 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       }
       const responseCompleted = snapshot.terminal && snapshot.phase !== "aborted";
       const visibleBlocks = snapshot.blocks;
-      if (!snapshot.terminal && visibleBlocks.some((block) => block.componentType === "FarmInspectionProgress" || block.data?.watchEndsAt)) {
+      if (!snapshot.terminal && snapshot.eventCount > 0) {
         onInspectionActivity();
-        if (visibleBlocks.some((block) => block.data?.watchEndsAt)) activeChatRoute.current = undefined;
+      }
+      if (!snapshot.terminal && visibleBlocks.some((block) => block.data?.watchEndsAt)) {
+        activeChatRoute.current = undefined;
       }
       const fallbackBody = responseCompleted && visibleBlocks.some((block) => !isExecutionBlock(block))
         ? snapshot.route?.clarificationQuestion || "本次查询结果已整理。" : "";
@@ -974,10 +976,17 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       requestTimedOut = true;
       abortActiveChat();
     };
+    const streamStartedAt = Date.now();
+    const MAX_STREAM_DURATION_MS = 180_000;
     let requestTimeout = window.setTimeout(onTimeout, COPILOT_CHAT_TIMEOUT_MS);
     const renewInspectionTimeout = () => {
       window.clearTimeout(requestTimeout);
-      requestTimeout = window.setTimeout(onTimeout, INSPECTION_IDLE_TIMEOUT_MS);
+      const remaining = MAX_STREAM_DURATION_MS - (Date.now() - streamStartedAt);
+      if (remaining <= 0) {
+        onTimeout();
+        return;
+      }
+      requestTimeout = window.setTimeout(onTimeout, Math.min(COPILOT_CHAT_TIMEOUT_MS, remaining));
     };
     setActivity({
       requestId,
@@ -1385,9 +1394,9 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     navigate(`/analysis/${encodeURIComponent(progress.runId)}${suffix}`);
   }
 
-  const approveWorkOrder = async (item: ApprovalWorkOrderItem, _edited: EditableApprovalParams): Promise<AgentRun | undefined> => {
+  const approveWorkOrder = async (item: ApprovalWorkOrderItem, edited: EditableApprovalParams): Promise<AgentRun | undefined> => {
     try {
-      const next = await approveAgentAction(item.runId, item.actionId);
+      const next = await approveAgentAction(item.runId, item.actionId, edited);
       setAgentProgress((current) => current ? { ...current, run: next, error: undefined } : current);
       setAgentStreamNonce((value) => value + 1);
       return next;

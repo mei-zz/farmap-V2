@@ -31,8 +31,25 @@ export async function getAgentRun(runId: string): Promise<AgentRun> {
   catch { throw new AgentRuntimeUnavailableError(); }
 }
 
-export async function approveAgentAction(runId: string, actionId: string): Promise<AgentRun> {
-  try { return await req.post<Record<string, never>, AgentRun>(`/api/agent/runs/${encodeURIComponent(runId)}/actions/${encodeURIComponent(actionId)}/approve`, {}, auth()); }
+export type ApproveActionOverrides = {
+  title?: string;
+  detail?: string;
+  scheduledFor?: string;
+  priority?: "HIGH" | "MEDIUM" | "LOW";
+};
+
+export async function approveAgentAction(
+  runId: string,
+  actionId: string,
+  overrides?: ApproveActionOverrides,
+): Promise<AgentRun> {
+  const payload = overrides ? {
+    ...(overrides.title?.trim() ? { title: overrides.title.trim() } : {}),
+    ...(overrides.detail?.trim() ? { detail: overrides.detail.trim() } : {}),
+    ...(overrides.scheduledFor?.trim() ? { scheduledFor: overrides.scheduledFor.trim() } : {}),
+    ...(overrides.priority ? { priority: overrides.priority } : {}),
+  } : {};
+  try { return await req.post<ApproveActionOverrides, AgentRun>(`/api/agent/runs/${encodeURIComponent(runId)}/actions/${encodeURIComponent(actionId)}/approve`, payload, auth()); }
   catch { throw new AgentRuntimeUnavailableError(); }
 }
 

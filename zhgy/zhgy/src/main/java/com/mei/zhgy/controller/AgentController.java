@@ -93,8 +93,15 @@ public class AgentController {
     @PostMapping("/runs/{runId}/execute")
     public AgentRun execute(@PathVariable String runId) { return runtime.execute(runId, currentUser()); }
 
+    public record ApprovalOverrideRequest(String title, String detail, String scheduledFor, String priority) {}
+
     @PostMapping("/runs/{runId}/actions/{actionId}/approve")
-    public AgentRun approve(@PathVariable String runId, @PathVariable String actionId) { return runtime.approve(runId, actionId, currentUser()); }
+    public AgentRun approve(@PathVariable String runId, @PathVariable String actionId,
+                            @RequestBody(required = false) ApprovalOverrideRequest overrides) {
+        AgentRuntime.ApprovalOverride override = overrides == null ? null : new AgentRuntime.ApprovalOverride(
+                overrides.title(), overrides.detail(), overrides.scheduledFor(), overrides.priority());
+        return runtime.approve(runId, actionId, currentUser(), override);
+    }
 
     @PostMapping("/runs/{runId}/actions/{actionId}/reject")
     public AgentRun reject(@PathVariable String runId, @PathVariable String actionId) { return runtime.reject(runId, actionId, currentUser()); }

@@ -37,6 +37,40 @@ import java.util.concurrent.TimeUnit;
 public class AgentRuntime {
     private static final String PI_DRAFT = "pi-tool-draft";
 
+    public record ApprovalOverride(String title, String detail, String scheduledFor, String priority) {
+        public ApprovalOverride {
+            if (title != null) {
+                title = title.trim();
+                if (title.isEmpty()) title = null;
+                else if (title.length() > 120) throw new IllegalArgumentException("Invalid approval title override");
+            }
+            if (detail != null) {
+                detail = detail.trim();
+                if (detail.isEmpty()) detail = null;
+                else if (detail.length() > 1200) throw new IllegalArgumentException("Invalid approval detail override");
+            }
+            if (scheduledFor != null) {
+                scheduledFor = scheduledFor.trim();
+                if (scheduledFor.isEmpty()) scheduledFor = null;
+                else {
+                    if (!scheduledFor.matches("\\d{4}-\\d{2}-\\d{2}")) throw new IllegalArgumentException("ISO task date required");
+                    try { scheduledFor = LocalDate.parse(scheduledFor).toString(); }
+                    catch (java.time.format.DateTimeParseException error) { throw new IllegalArgumentException("Invalid task date", error); }
+                }
+            }
+            if (priority != null) {
+                priority = priority.trim().toUpperCase(java.util.Locale.ROOT);
+                if (priority.isEmpty()) priority = null;
+                else if (!java.util.Set.of("HIGH", "MEDIUM", "LOW").contains(priority)) {
+                    throw new IllegalArgumentException("Invalid approval priority override");
+                }
+            }
+        }
+        public boolean hasChanges() {
+            return title != null || detail != null || scheduledFor != null || priority != null;
+        }
+    }
+
     public record TaskDraft(String fieldId, String title, String detail, String scheduledFor,
                             @com.fasterxml.jackson.annotation.JsonIgnore List<DiagnosisEvidenceVO> supportingEvidence) {
         public TaskDraft(String title, String detail, String scheduledFor) {
@@ -627,9 +661,21 @@ public class AgentRuntime {
     }
 
     public AgentRun approve(String runId, String actionId) {
+        return approve(runId, actionId, (ApprovalOverride) null);
+    }
+
+    public AgentRun approve(String runId, String actionId, ApprovalOverride override) {
         AgentRun run = require(runId); synchronized (run) {
             ApprovalManager.Decision decision = approvalManager.approveDecision(run, actionId);
-            traceRecorder.record(run, "approval.approved", Map.of("runId", runId, "actionId", actionId, "idempotent", !decision.created(), "actor", "current-user"));
+            if (decision.created() && override != null && override.hasChanges() && decision.action() != null) {
+                ProposedAction target = decision.action();
+                if (override.title() != null) target.setTitle(override.title());
+                if (override.detail() != null) target.setDetail(override.detail());
+                if (override.scheduledFor() != null) target.setScheduledFor(override.scheduledFor());
+                if (override.priority() != null) run.getMetadata().put("approvedPriority:" + target.getId(), override.priority());
+                run.getMetadata().put("approvalOverridden:" + target.getId(), Boolean.TRUE);
+            }
+            traceRecorder.record(run, "approval.approved", Map.of("runId", runId, "actionId", actionId, "idempotent", !decision.created(), "overridden", override != null && override.hasChanges(), "actor", "current-user"));
             if (!decision.shouldAttemptExecution()) {
                 recoverCommittedTask(run, decision);
                 return run;
@@ -661,7 +707,12 @@ public class AgentRuntime {
         transition(run, RunStatus.RUNNING, "run.resumed");
         Map<String, Object> attributes = new LinkedHashMap<>();
         attributes.put("evidenceIds", run.getEvidence().stream().map(DiagnosisEvidenceVO::getId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toList()));
-        TaskDraft approvedDraft = PI_DRAFT.equals(run.getMetadata().get("taskDraftSource"))
+        Object approvedPriority = run.getMetadata().get("approvedPriority:" + action.getId());
+        if (approvedPriority != null) attributes.put("approvedPriority", String.valueOf(approvedPriority));
+        boolean useDraft = PI_DRAFT.equals(run.getMetadata().get("taskDraftSource"))
+                || Boolean.TRUE.equals(run.getMetadata().get("approvalOverridden:" + action.getId()));
+        TaskDraft approvedDraft = useDraft && action.getTitle() != null && !action.getTitle().isBlank()
+                && action.getDetail() != null && !action.getDetail().isBlank()
                 ? new TaskDraft(action.getTitle(), action.getDetail(), action.getScheduledFor()) : null;
         AgentToolRequest request = AgentToolRequest.builder().runId(run.getRunId()).actionId(action.getId()).goal(run.getGoal()).context(run.getContext()).ownerUserId(run.getOwnerUserId()).actorId(run.getOwnerUserId() == null ? "current-user" : String.valueOf(run.getOwnerUserId()))
                 .diagnosisId(action.getDiagnosisId()).recommendationId(action.getRecommendationId()).approvalGranted(true)
@@ -753,7 +804,8 @@ public class AgentRuntime {
         return run;
     }
     public AgentRun execute(String runId, Long userId) { require(runId, userId); return execute(runId); }
-    public AgentRun approve(String runId, String actionId, Long userId) { require(runId, userId); return approve(runId, actionId); }
+    public AgentRun approve(String runId, String actionId, Long userId) { require(runId, userId); return approve(runId, actionId, (ApprovalOverride) null); }
+    public AgentRun approve(String runId, String actionId, Long userId, ApprovalOverride override) { require(runId, userId); return approve(runId, actionId, override); }
     public AgentRun reject(String runId, String actionId, Long userId) { require(runId, userId); return reject(runId, actionId); }
     public AgentRun cancel(String runId, Long userId) { require(runId, userId); return cancel(runId); }
     public List<AgentRun> list() { return repository.findAll(); }

@@ -66,7 +66,13 @@ public class OperationsTaskService {
         if (!request.isApprovalGranted() || blank(request.getActionId()) || request.getOwnerUserId() == null) {
             throw OperationsWriteException.validation(null, "An approved task draft requires a verified action and owner");
         }
-        return createTask(request, new PlanTaskOverride(null, draft.title(), draft.detail(), "HIGH", draft.scheduledFor()));
+        String priority = "HIGH";
+        Object rawPriority = request.getAttributes() == null ? null : request.getAttributes().get("approvedPriority");
+        if (rawPriority != null) {
+            String candidate = String.valueOf(rawPriority).trim().toUpperCase(java.util.Locale.ROOT);
+            if (java.util.Set.of("HIGH", "MEDIUM", "LOW").contains(candidate)) priority = candidate;
+        }
+        return createTask(request, new PlanTaskOverride(null, draft.title(), draft.detail(), priority, draft.scheduledFor()));
     }
 
     /**

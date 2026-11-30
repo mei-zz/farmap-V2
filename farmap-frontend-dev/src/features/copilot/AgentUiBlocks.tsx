@@ -405,11 +405,11 @@ function Workflow({ block, onOpenDetail }: ContentProps) {
     void refresh();
     return () => { active = false; window.clearTimeout(timer); };
   }, [runId]);
-  async function approveItem(item: ApprovalWorkOrderItem, _edited: EditableApprovalParams): Promise<AgentRun | undefined> {
+  async function approveItem(item: ApprovalWorkOrderItem, edited: EditableApprovalParams): Promise<AgentRun | undefined> {
     if (!runId || pending) return undefined;
     setPending(true);
     try {
-      const next = await approveAgentAction(item.runId || runId, item.actionId);
+      const next = await approveAgentAction(item.runId || runId, item.actionId, edited);
       setRun(next);
       setError("");
       return next;
@@ -532,8 +532,8 @@ function AgentUiCard({ block, ...actions }: ContentProps) {
       <InlineEditableApprovalCard
         items={approvalItemsFromAgentRuns(batchRuns)}
         heading="待审批农事工单草案"
-        onApprove={async (item, _edited) => {
-          const next = await approveAgentAction(item.runId, item.actionId);
+        onApprove={async (item, edited) => {
+          const next = await approveAgentAction(item.runId, item.actionId, edited);
           setBatchRuns((prev) => prev.map((r) => (r.runId === next.runId ? next : r)));
           return next;
         }}
