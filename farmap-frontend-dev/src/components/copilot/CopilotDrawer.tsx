@@ -1518,18 +1518,17 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       const accepted = await enqueue(route, message, mode);
       if (getCopilotConversationId() !== route.conversationId) return;
       if (accepted) {
-        setQueuedInputs((prev) => prev.map((item) => (item.id === itemId ? { ...item, mode, status: mode === "steer" ? "steered" : "queued" } : item)));
-        setQueueNotice(mode === "steer"
-          ? "已发送插话纠偏（Steer），Agent 将优先按新指令调整方向。"
-          : "已加入排队（默认），点击下方消息可随时转为立即纠偏。");
+        if (mode === "steer") {
+          setQueuedInputs((prev) => prev.filter((item) => item.id !== itemId));
+        } else {
+          setQueuedInputs((prev) => prev.map((item) => (item.id === itemId ? { ...item, mode, status: "queued" } : item)));
+        }
       } else {
         setQueuedInputs((prev) => prev.map((item) => (item.id === itemId ? { ...item, status: "failed" } : item)));
-        setQueueNotice("队列状态未确认，请查看会话记录后再决定是否重发。");
       }
     } catch {
       if (getCopilotConversationId() === route.conversationId) {
         setQueuedInputs((prev) => prev.map((item) => (item.id === itemId ? { ...item, status: "failed" } : item)));
-        setQueueNotice("队列状态未确认，请查看会话记录后再决定是否重发。");
       }
     } finally { setQueueing(false); }
   };
@@ -1931,33 +1930,24 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       <div className="farmap-copilot__composer">
         {queueNotice && <div role="status" className="farmap-copilot-workspace__queue-notice">{queueNotice}</div>}
         {sending && queuedInputs.length > 0 && (
-          <div className="at-queue-bar" aria-label="运行中排队与纠偏队列">
-            <div className="at-queue-bar__header">
-              <span>运行中待处理消息（{queuedInputs.length}）</span>
-              <span>点击排队消息即可立即插话纠偏</span>
-            </div>
-            <div className="at-queue-bar__list">
-              {queuedInputs.map((item) => (
+          <div className="at-queue-list" aria-label="已排队消息">
+            {queuedInputs.map((item) => (
+              <div
+                key={item.id}
+                className={`at-queue-row${item.status === "failed" ? " at-queue-row--failed" : ""}`}
+              >
+                <span className="at-queue-row__text">{item.message}</span>
                 <button
-                  key={item.id}
                   type="button"
-                  disabled={queueing || item.status === "steered" || !activeChatRoute.current}
-                  className={`at-queue-item${item.status === "steered" ? " at-queue-item--steered" : item.status === "failed" ? " at-queue-item--failed" : ""}`}
+                  className="at-queue-row__steer"
+                  disabled={queueing || !activeChatRoute.current}
                   onClick={() => void submitQueuedInput("steer", item.message, item.id)}
-                  title={item.status === "steered" ? "已发送为立即纠偏" : "点击将此消息转为立即纠偏（Steer）"}
+                  aria-label="插话纠偏"
                 >
-                  <span className="at-queue-item__body">
-                    <span className="at-queue-item__badge">
-                      {item.status === "steered" ? "已纠偏" : item.status === "failed" ? "待确认" : "排队中"}
-                    </span>
-                    <span className="at-queue-item__text">{item.message}</span>
-                  </span>
-                  <span className="at-queue-item__cta">
-                    {item.status === "steered" ? "✓ 已转向" : "点击立即纠偏 →"}
-                  </span>
+                  Steer
                 </button>
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
         )}
         {stoppedRoute && !sending && <Button size="small" onClick={() => void continueStoppedRun()}>继续执行</Button>}
@@ -2050,10 +2040,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
             </Flex>
           </Flex>
           {sending && draft.trim() && activeChatRoute.current && (
-            <Flex align="center" gap={6}>
-              <Button size="small" loading={queueing} onClick={() => void submitQueuedInput("followUp")}>排队发送</Button>
-              <Button size="small" type="default" style={{ borderColor: "#2e7d5b", color: "#143328" }} loading={queueing} onClick={() => void submitQueuedInput("steer")}>立即纠偏</Button>
-            </Flex>
+            <Button size="small" loading={queueing} onClick={() => void submitQueuedInput("followUp")}>排队</Button>
           )}
           <Button
             type={sending ? "default" : "primary"}
