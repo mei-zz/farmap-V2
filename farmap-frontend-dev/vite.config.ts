@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
 
 const backendProxy = {
-  target: "http://127.0.0.1:8080",
+  target: process.env.FARMAP_BACKEND_URL || "http://127.0.0.1:8080",
   changeOrigin: true,
 };
 

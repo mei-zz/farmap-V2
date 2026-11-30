@@ -250,8 +250,21 @@ export function displayLabel(node: BusinessNode): string {
     return node.label;
   }
   if (node.type === "DIAGNOSIS") {
-    const short = node.id.replace(/^diagnosis-/, "").slice(0, 8);
-    return `现场诊断 · ${short}`;
+    const meta = node.metadata ?? {};
+    const rawDate = text(meta.createdAt) ?? text(meta.diagnosedAt) ?? text(meta.updatedAt);
+    const dateMatch = rawDate?.match(/(\d{4})[-/](\d{2})[-/](\d{2})/);
+    if (dateMatch) {
+      return `现场诊断 · ${dateMatch[2]}/${dateMatch[3]}`;
+    }
+    const fieldName = text(meta.fieldName) ?? text(meta.fieldCode);
+    if (fieldName) {
+      return `现场诊断 · ${fieldName.slice(0, 6)}`;
+    }
+    const risk = text(meta.riskLevel);
+    if (risk && risk !== "待评估") {
+      return `现场诊断 · ${risk}`;
+    }
+    return "AI 现场诊断";
   }
   if (node.type === "KNOWLEDGE_SOURCE") {
     const part = node.label.split("/").pop()?.trim();
@@ -285,4 +298,47 @@ export function formatMatch(value?: number | null): string {
   if (value === undefined || value === null || !Number.isFinite(value)) return "相关依据";
   if (value < 0.15) return "相关依据";
   return `${Math.round(Math.min(0.99, Math.max(0.01, value)) * 100)}% 匹配`;
+}
+
+export function buildOntologyBusinessGraph(
+  raw: {
+    status?: string;
+    nodes?: Array<{
+      id: string;
+      label: string;
+      category: KnowledgeCategory;
+      summary: string;
+      chunkCount?: number;
+      metadata?: Record<string, unknown>;
+    }>;
+    edges?: Array<{ id: string; source: string; target: string; label: string }>;
+    summary?: { scannedChunks?: number; entityCount?: number; relationCount?: number };
+  },
+  fallbackGraph: BusinessGraph,
+): BusinessGraph {
+  const nodes: BusinessNode[] = (raw.nodes ?? []).map((n) => ({
+    id: n.id,
+    type: n.category === "disease" ? "KNOWLEDGE_DOCUMENT" : n.category === "phenology" ? "KNOWLEDGE_DOCUMENT" : "KNOWLEDGE_DOCUMENT",
+    label: n.label,
+    category: n.category,
+    summary: n.summary,
+    metadata: {
+      ...(n.metadata ?? {}),
+      chunkCount: n.chunkCount ?? (n.metadata?.chunkCount as number | undefined),
+      ontologyNode: true,
+    },
+  }));
+  const edges = (raw.edges ?? []).map((e) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    type: "ONTOLOGY",
+    label: e.label,
+  }));
+  return {
+    ...fallbackGraph,
+    sourceLabel: `脆李农艺本体（已扫描 ${raw.summary?.scannedChunks ?? 0} 条真实切片）`,
+    nodes,
+    edges,
+  };
 }

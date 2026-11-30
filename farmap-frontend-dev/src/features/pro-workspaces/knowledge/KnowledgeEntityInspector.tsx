@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Image } from "antd";
 import {
   ArrowUpRight,
   BookOpen,
   Bug,
   ChevronDown,
+  ChevronUp,
   Droplets,
   Leaf,
   Loader2,
@@ -12,8 +14,10 @@ import {
   Stethoscope,
 } from "lucide-react";
 import {
+  listKnowledgeReferenceImages,
   searchKnowledge,
   type KnowledgeSearchResponse,
+  type MultimodalReferenceImage,
 } from "@/features/knowledge-expert/service";
 import {
   CATEGORY_META,
@@ -22,10 +26,12 @@ import {
   type BusinessGraph,
   type BusinessNode,
 } from "./knowledgeModel";
+import { extractMatchedSnippet } from "./knowledgePrescription";
 
 type Props = {
   node?: BusinessNode;
   graph: BusinessGraph;
+  onSelectNode?: (nodeId: string) => void;
   onAsk: (prompt: string) => void;
 };
 
@@ -35,13 +41,6 @@ function iconFor(node: BusinessNode) {
   if (node.category === "phenology") return Leaf;
   if (node.type === "DIAGNOSIS") return Stethoscope;
   return BookOpen;
-}
-
-function firstSentence(value?: string): string {
-  if (!value) return "";
-  const normalized = value.replace(/\s+/g, " ").trim();
-  const cut = normalized.match(/^(.{24,150}?[。！？.!?])\s/);
-  return (cut?.[1] ?? normalized).slice(0, 180);
 }
 
 function searchQueryFor(node: BusinessNode, graph: BusinessGraph): string {
@@ -68,40 +67,78 @@ function matchOf(result: NonNullable<KnowledgeSearchResponse["results"]>[number]
   return result.vectorScore ?? result.rerankScore ?? result.retrievalScore ?? result.score ?? 0;
 }
 
-function cleanSentence(value: string | undefined, title?: string): string {
-  const sentence = firstSentence(value);
-  if (!sentence || !title) return sentence;
-  return sentence.startsWith(title) ? sentence.slice(title.length).trim() || sentence : sentence;
+function highlightTerm(text: string, term?: string): ReactNode {
+  if (!term || term.trim().length < 2) return text;
+  const escaped = term.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${escaped})`, "gi"));
+  return parts.map((part, idx) =>
+    part.toLowerCase() === term.trim().toLowerCase() ? (
+      <mark className="kc-highlight" key={`${part}-${idx}`}>{part}</mark>
+    ) : (
+      <span key={`${part}-${idx}`}>{part}</span>
+    ),
+  );
 }
 
-export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
+export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: Props) {
   const [excerpts, setExcerpts] = useState<KnowledgeSearchResponse>();
   const [loading, setLoading] = useState(false);
+  const [refImages, setRefImages] = useState<MultimodalReferenceImage[]>([]);
+  const [expandedExcerpts, setExpandedExcerpts] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string>();
 
-  const relationCounts = useMemo(() => {
-    if (!node) return { documents: 0, diagnoses: 0, total: 0 };
+  const { relationCounts, neighborLinks } = useMemo(() => {
+    if (!node) {
+      return {
+        relationCounts: { documents: 0, diagnoses: 0, total: 0 },
+        neighborLinks: [] as { id: string; targetId: string; rel: string; label: string }[],
+      };
+    }
+    const nodeById = new Map(graph.nodes.map((item) => [item.id, item]));
     const connected = new Set<string>();
+    const links: { id: string; targetId: string; rel: string; label: string }[] = [];
     graph.edges.forEach((edge) => {
-      if (edge.source === node.id) connected.add(edge.target);
-      if (edge.target === node.id) connected.add(edge.source);
+      const otherId = edge.source === node.id ? edge.target : edge.target === node.id ? edge.source : undefined;
+      if (!otherId) return;
+      connected.add(otherId);
+      const other = nodeById.get(otherId);
+      if (other) {
+        links.push({
+          id: `${edge.id}-${otherId}`,
+          targetId: otherId,
+          rel: edge.label || "关联",
+          label: displayLabel(other),
+        });
+      }
     });
     const nodes = graph.nodes.filter((item) => connected.has(item.id));
+    const metaDocCount = typeof node.metadata.documentCount === "number" ? node.metadata.documentCount : undefined;
     return {
-      documents: nodes.filter((item) => item.type === "KNOWLEDGE_DOCUMENT").length +
-        (node.type === "KNOWLEDGE_DOCUMENT" ? 1 : 0),
-      diagnoses: nodes.filter((item) => item.type === "DIAGNOSIS").length,
-      total: nodes.length,
+      relationCounts: {
+        documents:
+          metaDocCount ??
+          nodes.filter((item) => item.type === "KNOWLEDGE_DOCUMENT").length +
+            (node.type === "KNOWLEDGE_DOCUMENT" ? 1 : 0),
+        diagnoses: nodes.filter((item) => item.type === "DIAGNOSIS").length,
+        total: nodes.length,
+      },
+      neighborLinks: links.slice(0, 6),
     };
   }, [graph.edges, graph.nodes, node]);
 
   useEffect(() => {
     let active = true;
     setExcerpts(undefined);
+    setRefImages([]);
+    setExpandedExcerpts({});
     setError(undefined);
     if (!node) return () => { active = false; };
     setLoading(true);
-    searchKnowledge(searchQueryFor(node, graph), 3)
+    const q = searchQueryFor(node, graph);
+    void listKnowledgeReferenceImages(q, undefined, 3)
+      .then((imgs) => { if (active) setRefImages(imgs); })
+      .catch(() => { if (active) setRefImages([]); });
+    searchKnowledge(q, 3)
       .then((value) => { if (active) setExcerpts(value); })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : "知识片段暂不可用");
@@ -122,14 +159,21 @@ export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
 
   const meta = CATEGORY_META[node.category];
   const Icon = iconFor(node);
+  const label = displayLabel(node);
   const relevantExcerpts = (excerpts?.results ?? []).filter((item) => matchOf(item) >= 0.15).slice(0, 3);
-  const summary = node.type === "KNOWLEDGE_SOURCE"
-    ? `${node.summary}，当前知识域覆盖 ${relationCounts.documents} 篇文档。`
-    : node.type === "KNOWLEDGE_DOCUMENT"
-      ? cleanSentence(relevantExcerpts[0]?.content, node.label) || node.summary
-      : node.summary;
+  const isOntologyNode = Boolean(node.metadata.ontologyNode);
+  const ontologyExcerpt = valueText(node.metadata.excerpt);
+
+  const summary = isOntologyNode && ontologyExcerpt
+    ? ontologyExcerpt
+    : node.type === "KNOWLEDGE_SOURCE"
+      ? `${node.summary}，当前知识域覆盖 ${relationCounts.documents} 篇文档。`
+      : relevantExcerpts[0]?.content
+        ? extractMatchedSnippet(relevantExcerpts[0].content, label, 115)
+        : node.summary;
+
   const phenology = node.category === "phenology"
-    ? displayLabel(node)
+    ? label
     : graph.nodes
         .filter((item) => item.category === "phenology" && graph.edges.some(
           (edge) =>
@@ -155,11 +199,11 @@ export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
           <span className="kc-inspector-category" style={{ color: meta.color, background: meta.soft }}>
             {meta.label}
           </span>
-          <h2>{displayLabel(node)}</h2>
+          <h2>{label}</h2>
           <p>{node.summary}</p>
         </div>
         {node.imageUrl ? (
-          <img className="kc-inspector-thumb" src={node.imageUrl} alt={displayLabel(node)} loading="lazy" referrerPolicy="no-referrer" />
+          <img className="kc-inspector-thumb" src={node.imageUrl} alt={label} loading="lazy" referrerPolicy="no-referrer" />
         ) : (
           <div className="kc-inspector-thumb kc-inspector-thumb--icon" style={{ color: meta.color, background: meta.soft }}>
             <Icon size={24} />
@@ -169,14 +213,51 @@ export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
 
       <section className="kc-inspector-section">
         <h3>农艺摘要</h3>
-        <p>{summary}</p>
+        {summary && summary !== node.summary && (
+          <p className="kc-inspector-summary-text">{highlightTerm(summary, label)}</p>
+        )}
         <div className="kc-attribute-row">
           <span><small>适用物候</small>{phenology}</span>
           <span><small>关联文档</small>{relationCounts.documents}</span>
           <span><small>关联诊断</small>{relationCounts.diagnoses}</span>
           <span><small>关系总数</small>{relationCounts.total}</span>
         </div>
+        {neighborLinks.length > 0 && (
+          <div className="kc-relation-chips">
+            {neighborLinks.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                className="kc-relation-chip"
+                onClick={() => onSelectNode?.(item.targetId)}
+                title={`跳转到「${item.label}」`}
+              >
+                <em>{item.rel}</em>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
+
+      {refImages.length > 0 && (
+        <section className="kc-inspector-section">
+          <div className="kc-section-title">
+            <h3>标准参考图鉴</h3>
+            <span className="kc-soft-badge">{refImages.length} 张图鉴</span>
+          </div>
+          <Image.PreviewGroup>
+            <div className="kc-inspector-atlas">
+              {refImages.map((img) => (
+                <figure key={img.refId} className="kc-inspector-atlas-item">
+                  <Image src={img.imageUrl} alt={img.labelCn} loading="lazy" preview={{ mask: "放大" }} />
+                  <figcaption>{img.labelCn}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </Image.PreviewGroup>
+        </section>
+      )}
 
       <section className="kc-inspector-section">
         <div className="kc-section-title">
@@ -189,18 +270,41 @@ export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
           <p className="kc-muted">{error}</p>
         ) : relevantExcerpts.length ? (
           <div className="kc-excerpt-list">
-            {relevantExcerpts.map((result, index) => (
-              <article className="kc-excerpt-card" key={result.chunkId ?? `${result.documentId}-${index}`}>
-                <div>
-                  <strong>{result.documentTitle ?? result.sourceName ?? "知识库依据"}</strong>
-                  <span className="kc-match-badge">
-                    {formatMatch(result.vectorScore ?? result.rerankScore ?? result.score)}
-                  </span>
-                </div>
-                <p>{firstSentence(result.content) || "已命中相关条款，展开可查看完整原文。"}</p>
-                <small>{result.sourceName ?? "农业知识库"}</small>
-              </article>
-            ))}
+            {relevantExcerpts.map((result, index) => {
+              const key = result.chunkId ?? `${result.documentId}-${index}`;
+              const expanded = Boolean(expandedExcerpts[key]);
+              const snippet = extractMatchedSnippet(result.content, label, 96);
+              const hasMore = (result.content ?? "").trim().length > snippet.length + 12;
+              return (
+                <article className="kc-excerpt-card" key={key}>
+                  <div>
+                    <strong>{result.documentTitle ?? result.sourceName ?? "知识库依据"}</strong>
+                    <span className="kc-match-badge">
+                      {formatMatch(result.vectorScore ?? result.rerankScore ?? result.score)}
+                    </span>
+                  </div>
+                  <p className={expanded ? "kc-excerpt-full" : "kc-excerpt-clamped"}>
+                    {highlightTerm(expanded ? (result.content ?? snippet) : snippet, label)}
+                  </p>
+                  <div className="kc-excerpt-foot">
+                    <small>{result.sourceName ?? "农业知识库"}</small>
+                    {hasMore && (
+                      <button
+                        type="button"
+                        className="kc-excerpt-toggle"
+                        onClick={() => setExpandedExcerpts((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      >
+                        {expanded ? (
+                          <>收起 <ChevronUp size={12} /></>
+                        ) : (
+                          <>展开原文 <ChevronDown size={12} /></>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         ) : (
           <p className="kc-muted">暂未检索到直接匹配的原文片段，可向 AI 助手继续追问。</p>
@@ -211,8 +315,8 @@ export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
         <details className="kc-tech-details">
           <summary><ChevronDown size={14} /> 查看索引技术信息</summary>
           <dl>
-            {techRows.map(([label, value]) => (
-              <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+            {techRows.map(([k, v]) => (
+              <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
             ))}
           </dl>
         </details>
@@ -223,7 +327,7 @@ export function KnowledgeEntityInspector({ node, graph, onAsk }: Props) {
         className="kc-primary-button kc-inspector-ask"
         onClick={() =>
           onAsk(
-            `请结合知识库中「${displayLabel(node)}」的以下依据，给出可在巫山脆李果园执行的农事建议：\n${summary}\n${relevantExcerpts.slice(0, 2).map((item) => `- ${firstSentence(item.content)}`).join("\n")}`,
+            `请结合知识库中「${label}」的以下依据，给出可在巫山脆李果园执行的农事建议：\n${summary}\n${relevantExcerpts.slice(0, 2).map((item) => `- ${extractMatchedSnippet(item.content, label, 90)}`).join("\n")}`,
           )
         }
       >

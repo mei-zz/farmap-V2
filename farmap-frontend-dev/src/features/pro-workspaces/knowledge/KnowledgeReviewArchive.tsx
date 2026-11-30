@@ -504,7 +504,7 @@ export function KnowledgeReviewArchive({
                       <>
                         <div className="kc-finding-block">
                           <span><Stethoscope size={15} /> AI 诊断结论</span>
-                          <p>{formatDiagnosis(review.aiDiagnosis)}</p>
+                          <p className="kc-finding-clamped" title={formatDiagnosis(review.aiDiagnosis)}>{formatDiagnosis(review.aiDiagnosis)}</p>
                         </div>
                         <div className="kc-finding-block">
                           <span><BookOpen size={15} /> 视觉与环境佐证</span>
@@ -516,14 +516,14 @@ export function KnowledgeReviewArchive({
                         </div>
                         <div className="kc-finding-block">
                           <span><Edit3 size={15} /> 专家判断</span>
-                          <p>{formatDiagnosis(review.expertDiagnosis ?? review.after)}</p>
+                          <p className="kc-finding-clamped" title={formatDiagnosis(review.expertDiagnosis ?? review.after)}>{formatDiagnosis(review.expertDiagnosis ?? review.after)}</p>
                         </div>
                       </>
                     ) : (
                       <>
                         <div className="kc-finding-block">
                           <span><FileText size={15} /> 案例摘要</span>
-                          <p>{valueText(caseItem?.summary) ?? "该案例已归档，暂无摘要。"}</p>
+                          <p className="kc-finding-clamped">{valueText(caseItem?.summary) ?? "该案例已归档，暂无摘要。"}</p>
                         </div>
                         <div className="kc-finding-block">
                           <span><Stethoscope size={15} /> 关联诊断</span>

@@ -27,6 +27,10 @@ function hash(value: string): number {
 }
 
 function wrapLabel(value: string, size = 8): string[] {
+  if (value.includes(" · ")) {
+    const [head, tail] = value.split(" · ", 2);
+    if (head && tail) return [head, tail.length > size ? `${tail.slice(0, size - 1)}…` : tail];
+  }
   const chars = Array.from(value);
   if (chars.length <= size) return [value];
   const first = chars.slice(0, size).join("");
@@ -195,17 +199,21 @@ function edgePath(
 export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", onSelect }: Props) {
   const [hidden, setHidden] = useState<Set<KnowledgeCategory>>(new Set());
   const [zoom, setZoom] = useState(1);
+  const [hoveredId, setHoveredId] = useState<string>();
   const selected = graph.nodes.find((node) => node.id === selectedId);
 
-  const visibleNodes = useMemo(
-    () =>
-      graph.nodes.filter((node) => {
-        if (hidden.has(node.category)) return false;
-        if (activeCategory !== "all" && node.category !== activeCategory) return false;
-        return true;
-      }),
-    [graph.nodes, hidden, activeCategory],
-  );
+  const visibleNodes = useMemo(() => {
+    const base = graph.nodes.filter((node) => !hidden.has(node.category));
+    if (activeCategory === "all") return base;
+    const primaryIds = new Set(base.filter((n) => n.category === activeCategory).map((n) => n.id));
+    if (primaryIds.size === 0) return base;
+    const keepIds = new Set(primaryIds);
+    graph.edges.forEach((edge) => {
+      if (primaryIds.has(edge.source)) keepIds.add(edge.target);
+      if (primaryIds.has(edge.target)) keepIds.add(edge.source);
+    });
+    return base.filter((n) => keepIds.has(n.id));
+  }, [graph.nodes, graph.edges, hidden, activeCategory]);
   const visibleIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
   const visibleEdges = useMemo(
     () =>
@@ -295,7 +303,11 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                     className={active ? "kc-graph-edge is-active" : "kc-graph-edge"}
                     markerEnd={`url(#${active ? "kc-arrow-active" : "kc-arrow"})`}
                   />
-                  {(active || visibleEdges.length < 34) && (
+                  {(active ||
+                    Boolean(
+                      hoveredId &&
+                        (edge.source === hoveredId || edge.target === hoveredId),
+                    )) && (
                     <text
                       x={path.label.x}
                       y={path.label.y - 3}
@@ -325,6 +337,8 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                     role="button"
                     tabIndex={0}
                     onClick={() => onSelect(node)}
+                    onMouseEnter={() => setHoveredId(node.id)}
+                    onMouseLeave={() => setHoveredId(undefined)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") onSelect(node);
                     }}

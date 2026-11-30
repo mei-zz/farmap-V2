@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { Popover } from "antd";
 import {
@@ -10,11 +10,14 @@ import {
   Search,
   Sparkles,
 } from "lucide-react";
+import { Camera, X } from "lucide-react";
 import {
   listKnowledgeSources,
+  getAgronomyOntologyGraph,
   loadKnowledgeGraph,
-  searchKnowledge,
+  searchMultimodalKnowledge,
   type KnowledgeSearchResponse,
+  type MultimodalKnowledgeSearchResponse,
 } from "@/features/knowledge-expert/service";
 import {
   knowledgeProfileForFarm,
@@ -24,6 +27,7 @@ import { useAIContextStore } from "@/store/aiContext";
 import { useCopilotStore } from "@/store/copilot";
 import {
   buildBusinessGraph,
+  buildOntologyBusinessGraph,
   type BusinessGraph,
   type BusinessNode,
   type KnowledgeCategory,
@@ -32,6 +36,7 @@ import { KnowledgeGraphView } from "./knowledge/KnowledgeGraphView";
 import { KnowledgeEntityInspector } from "./knowledge/KnowledgeEntityInspector";
 import { KnowledgeSearchResults } from "./knowledge/KnowledgeSearchResults";
 import { KnowledgeReviewArchive } from "./knowledge/KnowledgeReviewArchive";
+import { PLUM_PHENOLOGY_STAGES, getCurrentPlumStageKey } from "./knowledge/knowledgePrescription";
 import "./knowledge-center.css";
 
 type Topic = {
@@ -69,6 +74,7 @@ export default function KnowledgeWorkspace() {
   const navigate = useNavigate();
   const farm = useAIContextStore((state) => state.context.currentFarm);
   const setContext = useAIContextStore((state) => state.setContext);
+  const currentPhenologyStage = useAIContextStore((state) => state.context.currentPhenology?.stage);
   const setDraft = useCopilotStore((state) => state.setDraft);
   const openCopilot = useCopilotStore((state) => state.open);
 
@@ -76,6 +82,8 @@ export default function KnowledgeWorkspace() {
   const activeTab: "graph" | "review" = requested === "review" || requested === "cases" ? "review" : "graph";
 
   const [graph, setGraph] = useState<BusinessGraph>();
+  const [ontologyGraph, setOntologyGraph] = useState<BusinessGraph>();
+  const [graphMode, setGraphMode] = useState<"ontology" | "provenance">("ontology");
   const [loading, setLoading] = useState(false);
   const [graphError, setGraphError] = useState<string>();
   const [selectedNodeId, setSelectedNodeId] = useState<string>();
@@ -85,6 +93,11 @@ export default function KnowledgeWorkspace() {
   const [searchResults, setSearchResults] = useState<KnowledgeSearchResponse>();
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string>();
+  const [uploadedImage, setUploadedImage] = useState<string>();
+  const [uploadedImageName, setUploadedImageName] = useState<string>();
+  const [multimodalResult, setMultimodalResult] = useState<MultimodalKnowledgeSearchResponse>();
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const selectedNode = useMemo(
     () => graph?.nodes.find((node) => node.id === selectedNodeId) ?? graph?.nodes[0],
@@ -111,6 +124,15 @@ export default function KnowledgeWorkspace() {
       });
       const next = buildBusinessGraph(raw, profile?.corpusFolder ?? source?.name);
       setGraph(next);
+      void getAgronomyOntologyGraph(source?.sourceId)
+        .then((ontoRaw) => {
+          if (ontoRaw && (ontoRaw.nodes?.length ?? 0) > 0) {
+            setOntologyGraph(buildOntologyBusinessGraph(ontoRaw, next));
+          } else {
+            setOntologyGraph(undefined);
+          }
+        })
+        .catch(() => setOntologyGraph(undefined));
       setSelectedNodeId((current) =>
         current && next.nodes.some((node) => node.id === current)
           ? current
@@ -155,7 +177,10 @@ export default function KnowledgeWorkspace() {
   );
 
   const jumpToNode = useCallback((node: BusinessNode | string) => {
-    setSelectedNodeId(typeof node === "string" ? node : node.id);
+    const id = typeof node === "string" ? node : node.id;
+    const isOnto = typeof node === "object" ? Boolean(node.metadata?.ontologyNode) : id.startsWith("onto-");
+    setGraphMode(isOnto ? "ontology" : "provenance");
+    setSelectedNodeId(id);
     setSearchMode(false);
     setSearchResults(undefined);
     setSearchError(undefined);
@@ -163,30 +188,90 @@ export default function KnowledgeWorkspace() {
     setTab("graph");
   }, [params, setParams]);
 
+  const compressImageFile = useCallback((file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("图片读取失败"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("图片格式不支持"));
+        img.onload = () => {
+          const maxSide = 768;
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(String(reader.result));
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/jpeg", 0.84));
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }, []);
+
   const runSearch = useCallback(
-    async (value?: string) => {
+    async (value?: string, imageOverride?: string) => {
       const nextQuery = (value ?? query).trim();
-      if (!nextQuery) return;
-      setQuery(nextQuery);
+      const nextImage = imageOverride !== undefined ? imageOverride : uploadedImage;
+      if (!nextQuery && !nextImage) return;
+      if (value !== undefined) setQuery(nextQuery);
       setSearchMode(true);
       setSearchLoading(true);
       setSearchError(undefined);
       try {
-        setSearchResults(await searchKnowledge(nextQuery, 6));
+        const mm = await searchMultimodalKnowledge({
+          query: nextQuery || undefined,
+          imageBase64: nextImage || undefined,
+          topKImages: 4,
+          topKChunks: 6,
+          includeChunks: true,
+          sourceId: graph?.raw?.sourceId || undefined,
+          crop: "plum",
+          maxContextTokens: 2000,
+          maxChunksPerDocument: 2,
+        });
+        setMultimodalResult(mm);
+        setSearchResults({
+          status: mm.status,
+          results: mm.knowledgeChunks ?? [],
+          rewrittenQuery: mm.recognition?.rewrittenQuery ?? nextQuery,
+        });
       } catch (error) {
+        setMultimodalResult(undefined);
         setSearchResults(undefined);
-        setSearchError(error instanceof Error ? error.message : "知识检索暂不可用。");
+        setSearchError(error instanceof Error ? error.message : "多模态知识检索暂不可用。");
       } finally {
         setSearchLoading(false);
       }
     },
-    [query],
+    [query, uploadedImage, graph?.raw?.sourceId],
+  );
+
+  const handleImagePicked = useCallback(
+    async (file: File) => {
+      if (!file.type.startsWith("image/")) return;
+      try {
+        const dataUrl = await compressImageFile(file);
+        setUploadedImage(dataUrl);
+        setUploadedImageName(file.name);
+        void runSearch(query, dataUrl);
+      } catch (error) {
+        setSearchError(error instanceof Error ? error.message : "图片处理失败");
+      }
+    },
+    [compressImageFile, query, runSearch],
   );
 
   const exitSearch = useCallback(() => {
     setSearchMode(false);
     setSearchResults(undefined);
+    setMultimodalResult(undefined);
     setSearchError(undefined);
+    setUploadedImage(undefined);
+    setUploadedImageName(undefined);
     setQuery("");
   }, []);
 
@@ -222,6 +307,12 @@ export default function KnowledgeWorkspace() {
     </div>
   );
 
+  const activeGraph = graphMode === "ontology" && ontologyGraph && ontologyGraph.nodes.length > 0 ? ontologyGraph : graph;
+  const activeSelectedNode = useMemo(() => {
+    if (!activeGraph) return undefined;
+    return activeGraph.nodes.find((n) => n.id === selectedNodeId) ?? activeGraph.nodes.find((n) => n.label === "采后期" || n.label === "细菌性穿孔病") ?? activeGraph.nodes[0];
+  }, [activeGraph, selectedNodeId]);
+
   return (
     <main className="kc-page">
       <header className="kc-header">
@@ -253,21 +344,76 @@ export default function KnowledgeWorkspace() {
 
       {activeTab === "graph" ? (
         <>
-          <div className="kc-search-shell">
+          <div
+            className={`kc-search-shell${dragOver ? " is-drag-over" : ""}`}
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handleImagePicked(f);
+            }}
+          >
             <Search size={19} aria-hidden="true" />
+            {uploadedImage && (
+              <span className="kc-upload-chip">
+                <img src={uploadedImage} alt="已上传现场图" />
+                <span>{uploadedImageName ? uploadedImageName.slice(0, 12) : "现场图片"}</span>
+                <button
+                  type="button"
+                  aria-label="移除图片"
+                  onClick={() => {
+                    setUploadedImage(undefined);
+                    setUploadedImageName(undefined);
+                    if (!query.trim()) exitSearch();
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
             <input
               value={query}
               onChange={(event) => {
                 const value = event.target.value;
                 setQuery(value);
-                if (!value.trim() && searchMode) exitSearch();
+                if (!value.trim() && !uploadedImage && searchMode) exitSearch();
+              }}
+              onPaste={(event) => {
+                const item = Array.from(event.clipboardData.items).find((it) => it.type.startsWith("image/"));
+                const file = item?.getAsFile();
+                if (file) {
+                  event.preventDefault();
+                  void handleImagePicked(file);
+                }
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") void runSearch();
               }}
-              placeholder="搜索脆李病害、物候期、水肥管理或农事问题…"
-              aria-label="搜索知识库"
+              placeholder={uploadedImage ? "可补充描述症状（如：叶背起褐斑），或直接回车以图搜知识…" : "搜索脆李病害、物候期、水肥管理，或点击右侧相机以图搜知识…"}
+              aria-label="多模态知识搜索框"
             />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="kc-hidden-file"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleImagePicked(file);
+                event.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="kc-camera-trigger"
+              title="上传/拖拽/粘贴田间照片，以图搜标准图鉴与防治规范"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Camera size={16} />
+              <span>以图搜知识</span>
+            </button>
             {searchMode ? (
               <button type="button" className="kc-search-back" onClick={exitSearch}>
                 <ArrowLeft size={15} /> 返回全景图谱
@@ -276,13 +422,40 @@ export default function KnowledgeWorkspace() {
               <button
                 type="button"
                 className="kc-search-submit"
-                disabled={!query.trim()}
+                disabled={!query.trim() && !uploadedImage}
                 onClick={() => void runSearch()}
               >
                 搜索
               </button>
             )}
           </div>
+
+          <section className="kc-phenology-strip" aria-label="巫山脆李全年物候快捷轴">
+            <div className="kc-phenology-strip__head">
+              <span className="kc-phenology-strip__title">巫山脆李全年物候快捷指引</span>
+              <span className="kc-phenology-strip__hint">点击任意物候期，直接调取当期标准图鉴与农事处方</span>
+            </div>
+            <div className="kc-phenology-rail">
+              {PLUM_PHENOLOGY_STAGES.map((stage) => {
+                const isCurrent = stage.key === getCurrentPlumStageKey(currentPhenologyStage);
+                const isSelected = searchMode && query.trim() === stage.label;
+                return (
+                  <button
+                    type="button"
+                    key={stage.key}
+                    className={`kc-phenology-node${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
+                    onClick={() => { setUploadedImage(undefined); setUploadedImageName(undefined); void runSearch(stage.query, ""); }}
+                  >
+                    <span className="kc-phenology-node__name">
+                      {stage.label}
+                      {isCurrent && <em>当前</em>}
+                    </span>
+                    <span className="kc-phenology-node__season">{stage.season}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
           {!searchMode && (
             <div className="kc-topic-chips" role="group" aria-label="快捷主题">
@@ -303,10 +476,12 @@ export default function KnowledgeWorkspace() {
             graph ? (
               <KnowledgeSearchResults
                 query={query}
+                uploadedImage={uploadedImage}
+                multimodal={multimodalResult}
                 response={searchResults}
                 loading={searchLoading}
                 error={searchError}
-                graph={graph}
+                graph={activeGraph ?? graph}
                 onSelectNode={jumpToNode}
                 onAsk={askAI}
               />
@@ -344,22 +519,48 @@ export default function KnowledgeWorkspace() {
                 <div className="kc-graph-card-heading">
                   <div>
                     <span className="kc-eyebrow">知识图谱</span>
-                    <h2>脆李知识图谱</h2>
-                    <p>当前知识域：{graph.sourceLabel}</p>
+                    <h2>{graphMode === "ontology" ? "脆李农艺本体图谱" : "知识文档溯源图谱"}</h2>
+                    <p>{activeGraph?.sourceLabel ?? graph.sourceLabel}</p>
                   </div>
                   <div className="kc-graph-meta">
-                    <span>{graph.nodes.length} 个实体</span>
-                    <span>{graph.edges.length} 条关系</span>
+                    <div className="kc-graph-mode-switch" role="tablist" aria-label="图谱视角切换">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={graphMode === "ontology"}
+                        className={graphMode === "ontology" ? "is-active" : ""}
+                        onClick={() => {
+                          setGraphMode("ontology");
+                          setSelectedNodeId(undefined);
+                        }}
+                      >
+                        农艺知识网
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={graphMode === "provenance"}
+                        className={graphMode === "provenance" ? "is-active" : ""}
+                        onClick={() => {
+                          setGraphMode("provenance");
+                          setSelectedNodeId(undefined);
+                        }}
+                      >
+                        文档溯源网
+                      </button>
+                    </div>
+                    <span>{(activeGraph ?? graph).nodes.length} 个实体</span>
+                    <span>{(activeGraph ?? graph).edges.length} 条关系</span>
                   </div>
                 </div>
                 <KnowledgeGraphView
-                  graph={graph}
-                  selectedId={selectedNode?.id}
+                  graph={activeGraph ?? graph}
+                  selectedId={activeSelectedNode?.id}
                   activeCategory={topic.category}
                   onSelect={(node) => setSelectedNodeId(node?.id)}
                 />
               </section>
-              <KnowledgeEntityInspector node={selectedNode} graph={graph} onAsk={askAI} />
+              <KnowledgeEntityInspector node={activeSelectedNode} graph={activeGraph ?? graph} onSelectNode={(id) => setSelectedNodeId(id)} onAsk={askAI} />
             </div>
           ) : (
             <section className="kc-card kc-graph-state">

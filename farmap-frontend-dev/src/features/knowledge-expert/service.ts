@@ -113,3 +113,117 @@ export async function evaluateHistoricalCaseCandidate(reviewId: string): Promise
   if (!response.data) throw new Error(response.msg || "历史案例候选评估失败");
   return response.data;
 }
+
+export interface MultimodalReferenceImage {
+  refId: string;
+  crop: string;
+  refType: "DISEASE" | "PHENOLOGY" | string;
+  stageCode?: string;
+  diseaseKey?: string;
+  labelCn: string;
+  sourceSubdir?: string;
+  fileName?: string;
+  imageUrl: string;
+  score?: number | null;
+}
+
+export interface MultimodalKnowledgeSearchResponse {
+  status: string;
+  userMessage?: string | null;
+  meta?: {
+    resolvedMode?: string;
+    pipeline?: string;
+    degraded?: boolean;
+    degradedReason?: string | null;
+    visionModel?: string;
+    latencyMs?: number;
+  };
+  recognition?: {
+    confidenceLevel?: "HIGH" | "MEDIUM" | "LOW_REJECTED" | "NONE" | string;
+    topScore?: number | null;
+    primaryLabelCn?: string | null;
+    diseaseKey?: string | null;
+    stageCode?: string | null;
+    rewrittenQuery?: string | null;
+  };
+  conflicts?: Array<{
+    code: string;
+    severity: "HIGH" | "WARN" | "INFO" | string;
+    title: string;
+    detail: string;
+    sources?: string[];
+  }>;
+  referenceImages: MultimodalReferenceImage[];
+  knowledgeChunks: KnowledgeSearchResponse["results"];
+}
+
+export async function searchMultimodalKnowledge(input: {
+  query?: string;
+  imageBase64?: string;
+  refType?: string;
+  topKImages?: number;
+  topKChunks?: number;
+  includeChunks?: boolean;
+  sourceId?: string;
+  crop?: string;
+  maxContextTokens?: number;
+  maxChunksPerDocument?: number;
+}): Promise<MultimodalKnowledgeSearchResponse> {
+  const response = await req.post<typeof input, ApiResponse<MultimodalKnowledgeSearchResponse>>(
+    "/api/knowledge/multimodal-search",
+    input,
+    authHeaders(),
+  );
+  if (!response.data) throw new Error(response.msg || "多模态知识检索暂不可用");
+  return response.data;
+}
+
+export async function listKnowledgeReferenceImages(
+  keyword?: string,
+  refType?: string,
+  limit = 6,
+): Promise<MultimodalReferenceImage[]> {
+  const params = new URLSearchParams();
+  if (keyword) params.set("keyword", keyword);
+  if (refType) params.set("refType", refType);
+  params.set("limit", String(limit));
+  const response = await req.get<ApiResponse<MultimodalReferenceImage[]>>(
+    `/api/knowledge/reference-images?${params.toString()}`,
+    authHeaders(),
+  );
+  return Array.isArray(response.data) ? response.data : [];
+}
+
+export interface OntologyGraphNode {
+  id: string;
+  label: string;
+  category: "phenology" | "disease" | "action" | "source";
+  summary: string;
+  chunkCount: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface OntologyGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+  weight?: number;
+}
+
+export interface AgronomyOntologyGraphResponse {
+  status: string;
+  nodes: OntologyGraphNode[];
+  edges: OntologyGraphEdge[];
+  summary?: { scannedChunks?: number; entityCount?: number; relationCount?: number };
+}
+
+export async function getAgronomyOntologyGraph(sourceId?: string): Promise<AgronomyOntologyGraphResponse> {
+  const qs = sourceId ? `?sourceId=${encodeURIComponent(sourceId)}` : "";
+  const response = await req.get<ApiResponse<AgronomyOntologyGraphResponse>>(
+    `/api/knowledge/ontology-graph${qs}`,
+    authHeaders(),
+  );
+  if (!response.data) throw new Error(response.msg || "农艺本体图谱暂不可用");
+  return response.data;
+}
