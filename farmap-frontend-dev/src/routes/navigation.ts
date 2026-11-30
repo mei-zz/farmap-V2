@@ -9,7 +9,7 @@ const members: UserRole[] = ["user", "admin", "expert", "viewer"];
 export const primaryNavigation: NavigationItem[] = [
   { key: "agent", path: "/workspace", label: "Agent 工作台", english: "Agent Workspace", icon: HomeOutlined, roles: ["guest", ...members] },
   { key: "fields", path: "/fields", label: "地块空间", english: "Spatial Workspace", icon: EnvironmentOutlined, roles: members },
-  { key: "monitoring", path: "/monitoring", label: "生产监测", english: "Monitoring", icon: VideoCameraOutlined, roles: members },
+  { key: "monitoring", path: "/monitoring", label: "农情与农事", english: "Alerts & Operations", icon: VideoCameraOutlined, roles: members },
   { key: "knowledge", path: "/knowledge", label: "知识中心", english: "Knowledge Center", icon: BookOutlined, roles: members },
 ];
 

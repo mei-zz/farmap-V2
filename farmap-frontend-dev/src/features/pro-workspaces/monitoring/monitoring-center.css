@@ -1,0 +1,568 @@
+/* FarMap V2 — 农情预警与农事执行中心 (Commercial Forest-Green + Off-White System) */
+.mc-page {
+  min-height: 100%;
+  padding: 20px 24px 36px;
+  background: #f6f8f6;
+  color: #143328;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mc-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.mc-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mc-eyebrow {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #2e7d5b;
+  text-transform: uppercase;
+}
+
+.mc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mc-title-row h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #143328;
+}
+
+.mc-farm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #e8f3ed;
+  color: #1c5c40;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mc-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #eaf0ec;
+}
+
+.mc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: #466054;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.mc-tab.is-active {
+  background: #143328;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(20, 51, 40, 0.16);
+}
+
+.mc-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(46, 125, 91, 0.14);
+  color: #1c5c40;
+}
+
+.mc-tab.is-active .mc-tab-badge {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+/* AI Morning Action Brief */
+.mc-brief-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #143328 0%, #1d4b3a 100%);
+  color: #f4faf6;
+}
+
+.mc-brief-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mc-brief-content strong {
+  color: #a7f3d0;
+}
+
+.mc-brief-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-brief-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.mc-brief-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* 4 KPI Summary Cards */
+.mc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mc-kpi-card {
+  background: #ffffff;
+  border: 1px solid #e3ebe6;
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 2px 8px rgba(20, 51, 40, 0.03);
+}
+
+.mc-kpi-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: #5a7065;
+}
+
+.mc-kpi-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: #143328;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-kpi-sub {
+  font-size: 12px;
+  color: #6a8075;
+}
+
+.mc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mc-pill.is-optimal { background: #e6f6ee; color: #166534; }
+.mc-pill.is-caution { background: #fef3c7; color: #92400e; }
+.mc-pill.is-avoid { background: #fee2e2; color: #991b1b; }
+.mc-pill.is-info { background: #e8f1fb; color: #1e40af; }
+
+/* Weather-Task Conflict Banner */
+.mc-conflict-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.mc-conflict-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-conflict-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: none;
+  background: #b45309;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mc-conflict-btn:hover { background: #92400e; }
+
+/* Main Bento Layout */
+.mc-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.mc-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mc-card {
+  background: #ffffff;
+  border: 1px solid #e3ebe6;
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: 0 2px 10px rgba(20, 51, 40, 0.03);
+}
+
+.mc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.mc-card-head h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #143328;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mc-card-sub {
+  font-size: 12px;
+  color: #6a8075;
+}
+
+/* 7-Day Work Window Matrix */
+.mc-window-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.mc-window-table th {
+  text-align: left;
+  padding: 7px 8px;
+  color: #5a7065;
+  font-weight: 600;
+  border-bottom: 1px solid #e6eee9;
+}
+
+.mc-window-table td {
+  padding: 8px;
+  border-bottom: 1px solid #f0f5f2;
+  vertical-align: middle;
+}
+
+.mc-window-table tr:last-child td { border-bottom: none; }
+
+/* YoY Accumulated Temperature SVG */
+.mc-yoy-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mc-yoy-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: #466054;
+}
+
+.mc-yoy-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+.mc-yoy-svg {
+  width: 100%;
+  height: 185px;
+  display: block;
+}
+
+/* Signal Rules List */
+.mc-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mc-rule-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7faf8;
+  border: 1px solid #e4ede8;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mc-rule-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #143328;
+}
+
+.mc-rule-item p {
+  margin: 0;
+  font-size: 12px;
+  color: #4d665a;
+  line-height: 1.45;
+}
+
+/* Future Hardware Reservation Card */
+.mc-iot-reserve {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mc-iot-slot {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed #c8d9cf;
+  background: #fafcfa;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mc-iot-slot strong {
+  font-size: 12.5px;
+  color: #274437;
+}
+
+.mc-iot-slot span {
+  font-size: 11.5px;
+  color: #6d8277;
+}
+
+/* Tab 2: Visual Exception Inbox */
+.mc-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.mc-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mc-filter-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #d4e2da;
+  background: #ffffff;
+  color: #3a5448;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mc-filter-pill.is-active {
+  background: #143328;
+  border-color: #143328;
+  color: #ffffff;
+}
+
+.mc-inbox-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mc-inbox-card {
+  border: 1px solid #e2ebe6;
+  border-radius: 14px;
+  padding: 13px 14px;
+  background: #fcfdfc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mc-inbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mc-inbox-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #243e32;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mc-inbox-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: #687d72;
+}
+
+.mc-inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.mc-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #cfe0d6;
+  background: #ffffff;
+  color: #1c4a35;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.mc-action-btn:hover {
+  background: #ebf5ef;
+  border-color: #2e7d5b;
+}
+
+.mc-action-btn.is-primary {
+  background: #2e7d5b;
+  border-color: #2e7d5b;
+  color: #ffffff;
+}
+
+.mc-action-btn.is-primary:hover { background: #1f5b42; }
+
+/* Growth Timeline Preview */
+.mc-growth-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mc-growth-card {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #e2ebe6;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+}
+
+.mc-growth-card img {
+  width: 100%;
+  height: 120px;
+  object-fit: cover;
+  display: block;
+}
+
+.mc-growth-body {
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mc-growth-body strong { font-size: 13px; color: #143328; }
+.mc-growth-body small { font-size: 11.5px; color: #5b7267; }
+
+/* Tab 3: Operations Sub-tabs */
+.mc-ops-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 1100px) {
+  .mc-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mc-bento { grid-template-columns: 1fr; }
+  .mc-inbox-grid { grid-template-columns: 1fr; }
+  .mc-growth-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mc-iot-reserve { grid-template-columns: 1fr; }
+}

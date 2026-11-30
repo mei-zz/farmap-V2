@@ -21,186 +21,125 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @Slf4j
 @RequestMapping("/weather")
 @Api(tags = "天气相关接口")
 public class WeatherController {
-    
+
     @Autowired
     private WeatherService weatherService;
-    
+
     @Autowired
     private AccumulatedTemperatureService accumulatedTemperatureService;
-    
+
     @Autowired
     private FarmMapper farmMapper;
-    
-    /**
-     * 获取天气介绍信息
-     * @param farmId 农场ID（可选）
-     * @param farmType 农场类型（可选，如果未提供farmId则必须提供）
-     * @return
-     */
+
     @GetMapping("/intro")
     @ApiOperation(value = "获取天气介绍信息")
     public Result<WeatherIntroResponseVO> getWeatherIntro(
             @RequestParam(required = false) Integer farmId,
             @RequestParam(required = false) String farmType) {
-        
+
         log.info("获取天气介绍信息：农场ID={}, 农场类型={}", farmId, farmType);
-        
+
         try {
-            // 如果没有提供farmId和farmType，则返回错误
             if (farmId == null && farmType == null) {
                 return Result.error("请提供farmId或farmType参数");
             }
-            
-            // 如果提供了farmId，则优先使用farmId获取农场类型
             String typeToUse = farmType;
             if (farmId != null) {
-                // 获取农场类型
                 typeToUse = farmMapper.getFarmTypeById(farmId);
             }
-            
             if (typeToUse == null || typeToUse.isEmpty()) {
                 return Result.error("无法确定农场类型");
             }
-            
-            // 获取12个月的天气介绍信息
+
             List<List<WeatherIntroResponseVO.WeatherIntroItem>> intro = new ArrayList<>();
             for (int month = 0; month < 12; month++) {
-                // 获取指定月份的天气介绍
                 List<Weather> weatherList = weatherService.getByFarmIdAndMonth(farmId, month);
-                
-                // 如果没有获取到自定义数据，则使用默认数据
                 if (weatherList.isEmpty()) {
                     weatherList = weatherService.getByFarmTypeAndMonth(typeToUse, month);
                 }
-                
-                // 转换为响应VO
                 List<WeatherIntroResponseVO.WeatherIntroItem> monthItems = new ArrayList<>();
                 for (Weather weather : weatherList) {
-                    WeatherIntroResponseVO.WeatherIntroItem item = WeatherIntroResponseVO.WeatherIntroItem.builder()
+                    monthItems.add(WeatherIntroResponseVO.WeatherIntroItem.builder()
                             .id(weather.getId())
                             .text(weather.getText())
-                            .build();
-                    monthItems.add(item);
+                            .build());
                 }
-                
                 intro.add(monthItems);
             }
-            
-            WeatherIntroResponseVO responseVO = WeatherIntroResponseVO.builder()
-                    .intro(intro)
-                    .build();
-            
-            return Result.success(responseVO);
+
+            return Result.success(WeatherIntroResponseVO.builder().intro(intro).build());
         } catch (Exception e) {
             log.error("获取天气介绍信息失败", e);
             return Result.error("获取天气介绍信息失败: " + e.getMessage());
         }
     }
-    
+
     /**
-     * 获取积温数据
-     * @param farmType 农场类型
-     * @return
+     * 获取有效积温同比数据：优先按 farmId 查询；历史脆李积温记录存放在 farm_id=1（笔误遗留），
+     * 当巫山脆李（farmId=7）或脆李类型查询无独立记录时自动回退至脆李积温序列。
      */
     @GetMapping("/accumulated-temperature")
     @ApiOperation(value = "获取积温数据")
     public Result<AccumulatedTemperatureVO> getAccumulatedTemperature(
-            @RequestParam String farmType) {
-        
-        log.info("获取积温数据：农场类型={}", farmType);
-        
+            @RequestParam(required = false) Integer farmId,
+            @RequestParam(required = false) String farmType) {
+
+        log.info("获取积温数据：farmId={}, farmType={}", farmId, farmType);
+
         try {
-            // 固定返回farm_id为1的积温数据
-            Integer farmId = 1;
-            
-            // 获取农场积温数据
-            AccumulatedTemperatureVO farmTemperatureData = getFarmAccumulatedTemperature(farmId);
-            
-            return Result.success(farmTemperatureData);
+            int targetFarmId = (farmId != null && farmId > 0) ? farmId : 7;
+            AccumulatedTemperatureVO data = getFarmAccumulatedTemperature(targetFarmId);
+            boolean empty = (data.getLast() == null || data.getLast().isEmpty())
+                    && (data.getThisYear() == null || data.getThisYear().isEmpty());
+            if (empty && targetFarmId != 1) {
+                // Historical crisp-plum accumulated temperature dataset is stored under farm_id=1
+                data = getFarmAccumulatedTemperature(1);
+            }
+            return Result.success(data);
         } catch (Exception e) {
             log.error("获取积温数据失败", e);
             return Result.error("获取积温数据失败: " + e.getMessage());
         }
     }
-    
-    /**
-     * 获取单个农场的积温数据
-     * @param farmId 农场ID
-     * @return 积温数据
-     */
+
     private AccumulatedTemperatureVO getFarmAccumulatedTemperature(Integer farmId) {
-        // 生长温度阈值，默认为10度
         BigDecimal growthTempThreshold = new BigDecimal("10");
-        
-        // 获取当前年份
         int currentYear = LocalDate.now().getYear();
         int lastYear = currentYear - 1;
-        
-        // 获取去年整年的积温数据
+
         List<AccumulatedTemperature> lastYearData = accumulatedTemperatureService.getByFarmIdAndYear(farmId, lastYear);
-        
-        // 计算去年的积温（基于生长温度阈值）
-        List<AccumulatedTemperatureVO.TemperatureItem> lastYearItems = new ArrayList<>();
-        for (AccumulatedTemperature temp : lastYearData) {
-            // 计算积温（当日平均温度 - 生长温度阈值，如果结果为负则为0）
-            BigDecimal dailyAccumulated = temp.getTemperature().subtract(growthTempThreshold);
-            if (dailyAccumulated.compareTo(BigDecimal.ZERO) < 0) {
-                dailyAccumulated = BigDecimal.ZERO;
-            }
-            
-            // 累加到总积温
-            BigDecimal accumulatedTemp = lastYearItems.isEmpty() ? 
-                    dailyAccumulated : 
-                    lastYearItems.get(lastYearItems.size() - 1).getAccTemp().add(dailyAccumulated);
-            
-            // 构建返回项
-            AccumulatedTemperatureVO.TemperatureItem item = AccumulatedTemperatureVO.TemperatureItem.builder()
-                    .id(temp.getId())
-                    .date(temp.getDate())
-                    .accTemp(accumulatedTemp)
-                    .build();
-            
-            lastYearItems.add(item);
-        }
-        
-        // 获取今年至今的积温数据（从1月1日到今天）
+        List<AccumulatedTemperatureVO.TemperatureItem> lastYearItems = accumulate(lastYearData, growthTempThreshold);
+
         List<AccumulatedTemperature> thisYearData = accumulatedTemperatureService.getByFarmIdAndYear(farmId, currentYear);
-        
-        // 计算今年的积温（基于生长温度阈值）
-        List<AccumulatedTemperatureVO.TemperatureItem> thisYearItems = new ArrayList<>();
-        for (AccumulatedTemperature temp : thisYearData) {
-            // 计算积温（当日平均温度 - 生长温度阈值，如果结果为负则为0）
-            BigDecimal dailyAccumulated = temp.getTemperature().subtract(growthTempThreshold);
-            if (dailyAccumulated.compareTo(BigDecimal.ZERO) < 0) {
-                dailyAccumulated = BigDecimal.ZERO;
-            }
-            
-            // 累加到总积温
-            BigDecimal accumulatedTemp = thisYearItems.isEmpty() ? 
-                    dailyAccumulated : 
-                    thisYearItems.get(thisYearItems.size() - 1).getAccTemp().add(dailyAccumulated);
-            
-            // 构建返回项
-            AccumulatedTemperatureVO.TemperatureItem item = AccumulatedTemperatureVO.TemperatureItem.builder()
-                    .id(temp.getId())
-                    .date(temp.getDate())
-                    .accTemp(accumulatedTemp)
-                    .build();
-            
-            thisYearItems.add(item);
-        }
-        
-        // 构建最终返回结果
+        List<AccumulatedTemperatureVO.TemperatureItem> thisYearItems = accumulate(thisYearData, growthTempThreshold);
+
         return AccumulatedTemperatureVO.builder()
                 .last(lastYearItems)
                 .thisYear(thisYearItems)
                 .build();
+    }
+
+    private List<AccumulatedTemperatureVO.TemperatureItem> accumulate(
+            List<AccumulatedTemperature> rows, BigDecimal threshold) {
+        List<AccumulatedTemperatureVO.TemperatureItem> items = new ArrayList<>();
+        for (AccumulatedTemperature temp : rows) {
+            BigDecimal daily = temp.getTemperature().subtract(threshold);
+            if (daily.compareTo(BigDecimal.ZERO) < 0) {
+                daily = BigDecimal.ZERO;
+            }
+            BigDecimal acc = items.isEmpty() ? daily : items.get(items.size() - 1).getAccTemp().add(daily);
+            items.add(AccumulatedTemperatureVO.TemperatureItem.builder()
+                    .id(temp.getId())
+                    .date(temp.getDate())
+                    .accTemp(acc)
+                    .build());
+        }
+        return items;
     }
 }

@@ -250,6 +250,16 @@ export default function KnowledgeWorkspace() {
     [query, uploadedImage, graph?.raw?.sourceId],
   );
 
+  const initialQRef = useRef<string | null>(null);
+  useEffect(() => {
+    const qParam = params.get("q")?.trim();
+    if (qParam && qParam !== initialQRef.current) {
+      initialQRef.current = qParam;
+      setTab("graph");
+      void runSearch(qParam, "");
+    }
+  }, [params, runSearch]);
+
   const handleImagePicked = useCallback(
     async (file: File) => {
       if (!file.type.startsWith("image/")) return;
