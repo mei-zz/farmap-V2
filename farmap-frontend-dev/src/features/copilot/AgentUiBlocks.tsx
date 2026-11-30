@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowUpRight, BookOpen, CalendarDays, ChartNoAxesCombine
 import { Modal } from "antd";
 import type { AgentRun } from "@/features/agent/contract";
 import { approveAgentAction, getAgentRun, rejectAgentAction } from "@/features/agent/service";
+import { InlineEditableApprovalCard, approvalItemsFromAgentRun, approvalItemsFromAgentRuns, type ApprovalWorkOrderItem, type EditableApprovalParams } from "./InlineEditableApprovalCard";
 import { getMaturityRun } from "@/features/maturity/service";
 import { OperationTaskFeedback, PlanFromAnalysis } from "./OperationsChatArtifacts";
 import { WeatherPresentationCard } from "./WeatherPresentationCard";
@@ -404,30 +405,45 @@ function Workflow({ block, onOpenDetail }: ContentProps) {
     void refresh();
     return () => { active = false; window.clearTimeout(timer); };
   }, [runId]);
-  async function decide(actionId: string, approve: boolean) {
+  async function approveItem(item: ApprovalWorkOrderItem, _edited: EditableApprovalParams): Promise<AgentRun | undefined> {
+    if (!runId || pending) return undefined;
+    setPending(true);
+    try {
+      const next = await approveAgentAction(item.runId || runId, item.actionId);
+      setRun(next);
+      setError("");
+      return next;
+    } catch (err) {
+      setError("未能提交操作，请刷新状态后再试。");
+      throw err;
+    } finally { setPending(false); }
+  }
+  async function rejectItem(item: ApprovalWorkOrderItem): Promise<void> {
     if (!runId || pending) return;
     setPending(true);
     try {
-      setRun(await (approve ? approveAgentAction(runId, actionId) : rejectAgentAction(runId, actionId)));
+      const next = await rejectAgentAction(item.runId || runId, item.actionId);
+      setRun(next);
       setError("");
-    } catch { setError("未能提交操作，请刷新状态后再试。"); }
-    finally { setPending(false); }
+    } catch (err) {
+      setError("未能提交操作，请刷新状态后再试。");
+      throw err;
+    } finally { setPending(false); }
   }
   const task = run?.output?.task;
   const taskId = task && typeof task === "object" && "taskId" in task ? uiId(task.taskId) : undefined;
+  const approvalItems = run?.status === "WAITING_FOR_APPROVAL" ? approvalItemsFromAgentRun(run) : [];
   return <div className="farmap-block__workflow">
     {refreshable && <p aria-live="polite">{run ? runStatus[run.status] : error ? "状态暂不可用" : "正在读取任务状态…"}</p>}
     {run?.steps?.length ? <ol aria-label="执行进度">{run.steps.map((step) => <li key={step.id}><span>{step.title}</span><small>{stepStatus[step.status]}</small></li>)}</ol> : null}
-    {run?.status === "WAITING_FOR_APPROVAL" && run.actions.filter((action) => action.approvalRequired && action.approvalState === "REQUIRED").map((action) => (
-      <div key={action.id} className="farmap-block__approval">
-        <strong>{action.title}</strong><p>{action.detail}</p>
-        {action.scheduledFor && <p>计划日期 {action.scheduledFor}</p>}
-        <div className="farmap-block__actions">
-          <button type="button" className="farmap-block__primary" disabled={pending} onClick={() => void decide(action.id, true)}>确认并执行</button>
-          <button type="button" disabled={pending} onClick={() => void decide(action.id, false)}>拒绝</button>
-        </div>
-      </div>
-    ))}
+    {approvalItems.length > 0 && (
+      <InlineEditableApprovalCard
+        items={approvalItems}
+        onApprove={approveItem}
+        onReject={rejectItem}
+        disabled={pending}
+      />
+    )}
     {run?.failureMessage && <p role="alert">{run.failureMessage}</p>}
     {error && <p role="status">{error}</p>}
     {taskId ? <OperationTaskFeedback taskId={taskId} /> : run?.status === "COMPLETED" && onOpenDetail && <button type="button" onClick={() => onOpenDetail("/operations/tasks")}>查看历史任务 <ArrowUpRight size={13} /></button>}
@@ -513,7 +529,19 @@ function AgentUiCard({ block, ...actions }: ContentProps) {
     {batchPending && <p role="status">正在准备待审批任务草稿…</p>}
     {batchError && <p role="alert">{batchError}</p>}
     {batchRuns.length > 0 && <section aria-label="待审批农事任务草稿">
-      {batchRuns.map((run) => <Workflow key={run.runId} block={{ ...block, data: { runId: run.runId } }} {...actions} />)}
+      <InlineEditableApprovalCard
+        items={approvalItemsFromAgentRuns(batchRuns)}
+        heading="待审批农事工单草案"
+        onApprove={async (item, _edited) => {
+          const next = await approveAgentAction(item.runId, item.actionId);
+          setBatchRuns((prev) => prev.map((r) => (r.runId === next.runId ? next : r)));
+          return next;
+        }}
+        onReject={async (item) => {
+          const next = await rejectAgentAction(item.runId, item.actionId);
+          setBatchRuns((prev) => prev.map((r) => (r.runId === next.runId ? next : r)));
+        }}
+      />
     </section>}
     {block.evidenceIds.length > 0 && <div className="farmap-block__evidence" aria-label="证据来源">
       <span>证据</span>

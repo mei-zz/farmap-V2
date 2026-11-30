@@ -5,6 +5,7 @@ import type { DraftTaskPayload } from "@/features/copilot/uiBlocks";
 import type { CopilotMessage } from "@/store/copilot";
 import { CopilotTurnActivity } from "./CopilotTurnActivity";
 import { MessagePartRenderer } from "./MessagePartRenderer";
+import { AgentExecutionTelemetryBar } from "@/features/copilot/AgentExecutionTelemetryBar";
 
 const { Text } = Typography;
 
@@ -99,6 +100,18 @@ function MessageItem({
           <span>{message.responseLabel}</span>
         </div>
       )}
+      {message.role === "assistant" && message.id !== "welcome" && (
+        <AgentExecutionTelemetryBar
+          activity={message.activity}
+          telemetry={message.telemetry}
+          pending={pending}
+          statusMessage={pending ? preparationLabel : undefined}
+          startedAt={message.startedAt}
+          finishedAt={message.finishedAt}
+          showTimeline
+          showPillBar={false}
+        />
+      )}
       {message.role === "assistant" ? (
         <MessagePartRenderer
           parts={message.parts}
@@ -176,6 +189,17 @@ function MessageItem({
             ))}
           </div>
         )}
+      {message.role === "assistant" && message.id !== "welcome" && (
+        <AgentExecutionTelemetryBar
+          activity={message.activity}
+          telemetry={message.telemetry}
+          pending={pending}
+          startedAt={message.startedAt}
+          finishedAt={message.finishedAt}
+          showTimeline={false}
+          showPillBar
+        />
+      )}
     </div>
   );
 }

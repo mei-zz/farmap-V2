@@ -174,6 +174,7 @@ export type CopilotConversationTurn = {
     referenceImageNotice?: string;
     referenceImageStatus?: string;
     referenceImageMatch?: string;
+    telemetry?: unknown;
   };
 };
 

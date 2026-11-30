@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Sprout, Map, Bug, CalendarDays, CloudSun, ArrowDown } from "lucide-react";
-import { applyChatActivity, chatToolLabel } from "@/features/copilot/chatActivity";
+import { applyChatActivity } from "@/features/copilot/chatActivity";
 import { farmMaturityPrompt } from "@/features/farm/cameras";
 import MaturityWorkspace from "@/features/maturity/MaturityWorkspace";
 import { isExecutionBlock, parsePresentation } from "@/features/copilot/presentation";
@@ -12,6 +12,8 @@ import { CopilotEvidenceDrawer, type EvidenceSelection } from "./CopilotEvidence
 import { CopilotLegacyCommandPanel, type CommandBarResult } from "./CopilotLegacyCommandPanel";
 import { CopilotMessageStream } from "./CopilotMessageStream";
 import "./CopilotWorkspace.css";
+import { AgentExecutionTelemetryBar, type AgentTurnTelemetry } from "@/features/copilot/AgentExecutionTelemetryBar";
+import { InlineEditableApprovalCard, approvalItemsFromAgentRun, type ApprovalWorkOrderItem, type EditableApprovalParams } from "@/features/copilot/InlineEditableApprovalCard";
 import { Alert, Button, Card, Divider, Drawer, Flex, Image, Input, Space, Tag, Typography, Upload } from "antd";
 import { AppstoreOutlined, AudioOutlined, CalendarOutlined, CameraOutlined, CloseOutlined, DeleteOutlined, DownOutlined, FileImageOutlined, FundOutlined, HistoryOutlined, MessageOutlined, PlusOutlined, ReadOutlined, RobotOutlined, SendOutlined, StopOutlined, UpOutlined } from "@ant-design/icons";
 import { useAIContextStore } from "@/store/aiContext";
@@ -132,18 +134,6 @@ type RuntimeActivity = {
   events?: Array<{ type: string; runId?: string; toolName?: string; isError?: boolean; status?: string; at?: string }>;
   pendingInputs?: Array<{ type: "input"; requestId: string; operation: "steer" | "followUp"; message: string; status: "requested" | "delivered" | "uncertain"; at?: string }>;
 };
-
-function activityLabel(event: { type: string; toolName?: string; isError?: boolean }): string {
-  const name = event.toolName ?? "";
-  const task = chatToolLabel(name);
-  if (event.type === "tool.started" || event.type === "tool.updated") return `正在${task}`;
-  if (event.type === "tool.completed") return event.isError ? `${task}失败` : `已完成${task}`;
-  if (event.type === "run.started") return "开始处理请求";
-  if (event.type === "run.completed") return "请求已完成";
-  if (event.type === "run.failed") return "请求未完成";
-  if (event.type === "run.cancelled") return "请求已停止";
-  return "执行状态已更新";
-}
 
 const COPILOT_ROUTE_TIMEOUT_MS = 12000;
 const COPILOT_COMMAND_TIMEOUT_MS = 15000;
@@ -303,6 +293,7 @@ function messagesFromConversation(view: CopilotConversationView): CopilotMessage
         ...(referenceImages?.length ? { referenceImages } : {}),
         ...(persisted?.referenceImageNotice ? { referenceImageNotice: persisted.referenceImageNotice } : {}),
         activity: applyChatActivity(undefined, "knowledge", { count, status: persisted?.knowledgeStatus }),
+        ...(persisted?.telemetry ? { telemetry: persisted.telemetry as AgentTurnTelemetry } : {}),
         uiBlocks: blocks.filter((block) => !isKnowledgeEvidenceBlock(block)),
       };
     });
@@ -872,6 +863,9 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         presentation: snapshot.presentation,
         ...(hasParts ? { parts: snapshot.parts } : {}),
         activity: snapshot.activity,
+        telemetry: snapshot.telemetry,
+        startedAt: snapshot.startedAt,
+        finishedAt: snapshot.finishedAt,
         uiBlocks: visibleBlocks,
         referenceImages: responseCompleted ? snapshot.referenceImages : [],
         referenceImageNotice: responseCompleted ? snapshot.referenceImageNotice : undefined,
@@ -1391,16 +1385,26 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     navigate(`/analysis/${encodeURIComponent(progress.runId)}${suffix}`);
   }
 
-  const reviewAgentAction = async (actionId: string, approved: boolean) => {
-    if (!agentProgress) return;
+  const approveWorkOrder = async (item: ApprovalWorkOrderItem, _edited: EditableApprovalParams): Promise<AgentRun | undefined> => {
     try {
-      const next = approved
-        ? await approveAgentAction(agentProgress.runId, actionId)
-        : await rejectAgentAction(agentProgress.runId, actionId);
+      const next = await approveAgentAction(item.runId, item.actionId);
+      setAgentProgress((current) => current ? { ...current, run: next, error: undefined } : current);
+      setAgentStreamNonce((value) => value + 1);
+      return next;
+    } catch (error: unknown) {
+      setAgentProgress((current) => current ? { ...current, error: error instanceof Error ? error.message : "审批操作失败，请重试。" } : current);
+      throw error;
+    }
+  };
+
+  const rejectWorkOrder = async (item: ApprovalWorkOrderItem): Promise<void> => {
+    try {
+      const next = await rejectAgentAction(item.runId, item.actionId);
       setAgentProgress((current) => current ? { ...current, run: next, error: undefined } : current);
       setAgentStreamNonce((value) => value + 1);
     } catch (error: unknown) {
       setAgentProgress((current) => current ? { ...current, error: error instanceof Error ? error.message : "审批操作失败，请重试。" } : current);
+      throw error;
     }
   };
 
@@ -1572,17 +1576,13 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       {isComplete && modalities.length > 0 && <div className="farmap-copilot__agent-modalities"><b>本次实际使用</b><Flex wrap gap={6}>{modalities.map((item) => <Tag key={item}>{item}</Tag>)}</Flex></div>}
       {isComplete && evidence.length > 0 && <div className="farmap-copilot__agent-evidence"><b>多模态 RAG 命中</b>{evidence.slice(0, 4).map((item) => <div key={item.id}><span>{evidenceModalityLabel(item.modality)}</span><div><strong>{item.title}</strong><small>{item.summary}{item.score !== undefined ? ` · 相关度 ${Math.round(item.score * 100)}%` : ""}</small></div></div>)}</div>}
       {isComplete && actions.length > 0 && <div className="farmap-copilot__agent-action"><b>建议下一步</b><span>{actions[0].title}</span><small>{actions[0].detail}</small></div>}
-      {pendingActions.length > 0 && <div className="farmap-copilot__agent-action">
-        <b>需要人工批准</b>
-        {pendingActions.map((action) => <Flex align="center" justify="space-between" gap={8} key={action.id}>
-          <div><span>{action.title}</span><small>{action.detail}</small>
-            {action.scheduledFor && <small>计划日期 {action.scheduledFor}</small>}</div>
-          <Flex gap={6}>
-            <Button size="small" type="primary" onClick={() => void reviewAgentAction(action.id, true)}>批准执行</Button>
-            <Button size="small" danger onClick={() => void reviewAgentAction(action.id, false)}>驳回</Button>
-          </Flex>
-        </Flex>)}
-      </div>}
+      {run && pendingActions.length > 0 && (
+        <InlineEditableApprovalCard
+          items={approvalItemsFromAgentRun(run)}
+          onApprove={approveWorkOrder}
+          onReject={rejectWorkOrder}
+        />
+      )}
       {agentProgress.error && <Alert className="farmap-copilot__agent-progress-error" type="warning" showIcon message="Agent 状态同步暂不可用" description={agentProgress.error} />}
       <Button type={isComplete ? "primary" : "default"} block className="farmap-copilot__agent-progress-action" onClick={() => openAgentWorkspace(agentProgress)}>
         {isComplete ? "展开完整证据与模型信息" : "打开完整调查台（可选）"}
@@ -1866,9 +1866,20 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         onSetDraft={setDraft}
       />
 
-      {((runtimeActivity?.events?.length ?? 0) > 0 || (runtimeActivity?.pendingInputs?.length ?? 0) > 0) && <details className="farmap-copilot-workspace__activity">
-        <summary>查看已保存的执行记录</summary>
-        {runtimeActivity?.events?.slice(-6).map((event, index) => <div key={`${event.type}-${event.at ?? index}`}>{activityLabel(event)}</div>)}
+      {(runtimeActivity?.events?.length ?? 0) > 0 && (
+        <AgentExecutionTelemetryBar
+          runtimeEvents={runtimeActivity?.events}
+          pending={sending}
+          statusMessage={preparationLabel}
+          startedAt={activity?.startedAt}
+          finishedAt={!sending && activity?.startedAt ? Date.now() : undefined}
+          fallbackModel={activity?.model}
+          showTimeline
+          showPillBar={false}
+        />
+      )}
+      {(runtimeActivity?.pendingInputs?.length ?? 0) > 0 && <details className="farmap-copilot-workspace__activity">
+        <summary>查看待确认的队列输入</summary>
         {runtimeActivity?.pendingInputs?.map((input) => <div key={input.requestId} className="farmap-copilot-workspace__saved-input">
           <span>{input.status === "delivered" ? "已加入队列" : input.status === "uncertain" ? "发送状态待确认" : "等待确认的输入"}：{input.message}</span>
           {input.status !== "delivered" && <Button size="small" onClick={() => setDraft(input.message)}>填入输入框</Button>}

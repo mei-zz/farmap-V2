@@ -1,0 +1,728 @@
+/* ==========================================================================
+   FarMap V2 — Agent Execution Telemetry, Step Timeline & Approval Edit Card
+   Design Tokens: Deep Forest #143328 / Emerald #2E7D5B / Surface #F6F8F6
+   ========================================================================== */
+
+:root {
+  --fm-telemetry-forest: #143328;
+  --fm-telemetry-emerald: #2e7d5b;
+  --fm-telemetry-emerald-soft: #e9f4ee;
+  --fm-telemetry-surface: #f6f8f6;
+  --fm-telemetry-surface-hover: #edf2ee;
+  --fm-telemetry-card-bg: #ffffff;
+  --fm-telemetry-border: #dbe4de;
+  --fm-telemetry-border-strong: #c2d4c9;
+  --fm-telemetry-text: #143328;
+  --fm-telemetry-text-secondary: #4a6357;
+  --fm-telemetry-text-muted: #70857a;
+  --fm-telemetry-warn-bg: #fdf6e9;
+  --fm-telemetry-warn-border: #edd5a5;
+  --fm-telemetry-warn-text: #8c5a12;
+  --fm-telemetry-danger-bg: #fdf1f0;
+  --fm-telemetry-danger-border: #efc7c3;
+  --fm-telemetry-danger-text: #a6342a;
+}
+
+/* ---------- Root Wrapper ---------- */
+
+.farmap-telemetry-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fm-telemetry-text);
+}
+
+.farmap-telemetry-bar--compact {
+  gap: 6px;
+}
+
+/* ---------- Collapsible Execution & Tool Call Timeline ---------- */
+
+.farmap-telemetry-timeline {
+  background: var(--fm-telemetry-surface);
+  border: 1px solid var(--fm-telemetry-border);
+  border-radius: 10px;
+  overflow: hidden;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.farmap-telemetry-timeline:hover {
+  border-color: var(--fm-telemetry-border-strong);
+}
+
+.farmap-telemetry-timeline--running {
+  border-color: rgba(46, 125, 91, 0.36);
+}
+
+.farmap-telemetry-timeline--failed {
+  border-color: var(--fm-telemetry-danger-border);
+}
+
+.farmap-telemetry-timeline__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--fm-telemetry-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.farmap-telemetry-timeline__toggle:hover {
+  background: var(--fm-telemetry-surface-hover);
+}
+
+.farmap-telemetry-timeline__toggle:focus-visible {
+  outline: 2px solid var(--fm-telemetry-emerald);
+  outline-offset: -2px;
+}
+
+.farmap-telemetry-timeline__toggle-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.farmap-telemetry-timeline__lead-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--fm-telemetry-emerald);
+}
+
+.farmap-telemetry-timeline__lead-icon--running svg {
+  animation: farmap-telemetry-spin 1.05s linear infinite;
+}
+
+.farmap-telemetry-timeline__lead-icon--failed {
+  color: var(--fm-telemetry-danger-text);
+}
+
+.farmap-telemetry-timeline__title {
+  color: var(--fm-telemetry-forest);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.farmap-telemetry-timeline__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--fm-telemetry-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmap-telemetry-timeline__count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--fm-telemetry-emerald-soft);
+  color: var(--fm-telemetry-forest);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.farmap-telemetry-timeline__chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fm-telemetry-text-muted);
+  transition: transform 160ms ease;
+}
+
+.farmap-telemetry-timeline__chevron--open {
+  transform: rotate(180deg);
+}
+
+.farmap-telemetry-timeline__body {
+  padding: 6px 12px 10px;
+  border-top: 1px solid rgba(219, 228, 222, 0.85);
+  background: var(--fm-telemetry-card-bg);
+}
+
+.farmap-telemetry-timeline__status-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--fm-telemetry-surface);
+  color: var(--fm-telemetry-text-secondary);
+  font-size: 11px;
+}
+
+.farmap-telemetry-timeline__list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 0 2px 14px;
+  list-style: none;
+}
+
+.farmap-telemetry-timeline__list::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 4px;
+  width: 1px;
+  background: var(--fm-telemetry-border-strong);
+}
+
+.farmap-telemetry-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  transition: background-color 140ms ease;
+}
+
+.farmap-telemetry-step:hover {
+  background: var(--fm-telemetry-surface);
+}
+
+.farmap-telemetry-step__dot {
+  position: absolute;
+  left: -13px;
+  top: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fm-telemetry-border-strong);
+  box-shadow: 0 0 0 2px var(--fm-telemetry-card-bg);
+}
+
+.farmap-telemetry-step--completed .farmap-telemetry-step__dot {
+  background: var(--fm-telemetry-emerald);
+}
+
+.farmap-telemetry-step--running .farmap-telemetry-step__dot {
+  background: var(--fm-telemetry-emerald);
+  box-shadow: 0 0 0 3px rgba(46, 125, 91, 0.22);
+}
+
+.farmap-telemetry-step--failed .farmap-telemetry-step__dot {
+  background: var(--fm-telemetry-danger-text);
+}
+
+.farmap-telemetry-step__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.farmap-telemetry-step__heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.farmap-telemetry-step__label {
+  color: var(--fm-telemetry-text);
+  font-size: 12px;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.farmap-telemetry-step__category {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--fm-telemetry-surface);
+  border: 1px solid var(--fm-telemetry-border);
+  color: var(--fm-telemetry-text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.farmap-telemetry-step__detail {
+  color: var(--fm-telemetry-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.farmap-telemetry-step__side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmap-telemetry-step__duration {
+  color: var(--fm-telemetry-text-muted);
+  min-width: 38px;
+  text-align: right;
+}
+
+.farmap-telemetry-step__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.farmap-telemetry-step__badge--running {
+  background: var(--fm-telemetry-emerald-soft);
+  color: var(--fm-telemetry-emerald);
+}
+
+.farmap-telemetry-step__badge--running svg {
+  animation: farmap-telemetry-spin 1s linear infinite;
+}
+
+.farmap-telemetry-step__badge--completed {
+  background: #edf6f1;
+  color: var(--fm-telemetry-forest);
+}
+
+.farmap-telemetry-step__badge--failed {
+  background: var(--fm-telemetry-danger-bg);
+  color: var(--fm-telemetry-danger-text);
+}
+
+.farmap-telemetry-step__badge--pending,
+.farmap-telemetry-step__badge--skipped {
+  background: #f1f4f2;
+  color: var(--fm-telemetry-text-muted);
+}
+
+/* ---------- Compact Token & Latency Telemetry Pill Bar ---------- */
+
+.farmap-telemetry-pill-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--fm-telemetry-surface);
+  border: 1px solid var(--fm-telemetry-border);
+  color: var(--fm-telemetry-text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.farmap-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--fm-telemetry-text-secondary);
+}
+
+.farmap-telemetry-pill__icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fm-telemetry-emerald);
+  flex: none;
+}
+
+.farmap-telemetry-pill__value {
+  color: var(--fm-telemetry-forest);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+
+.farmap-telemetry-pill__sep {
+  width: 1px;
+  height: 10px;
+  background: var(--fm-telemetry-border-strong);
+  flex: none;
+}
+
+.farmap-telemetry-pill--cache {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--fm-telemetry-emerald-soft);
+  color: var(--fm-telemetry-forest);
+}
+
+.farmap-telemetry-pill--cache .farmap-telemetry-pill__value {
+  color: var(--fm-telemetry-emerald);
+}
+
+.farmap-telemetry-pill--grounding {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--fm-telemetry-border);
+  color: var(--fm-telemetry-text-secondary);
+}
+
+/* ---------- Approval & Editable Proposal Card ---------- */
+
+.farmap-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--fm-telemetry-card-bg);
+  border: 1px solid var(--fm-telemetry-border);
+  box-shadow: 0 2px 10px rgba(20, 51, 40, 0.05);
+  color: var(--fm-telemetry-text);
+}
+
+.farmap-approval-card--pending {
+  border-left: 3px solid var(--fm-telemetry-emerald);
+}
+
+.farmap-approval-card--approved {
+  background: var(--fm-telemetry-surface);
+  border-color: rgba(46, 125, 91, 0.35);
+}
+
+.farmap-approval-card--rejected {
+  background: #faf9f8;
+  border-color: var(--fm-telemetry-danger-border);
+}
+
+.farmap-approval-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.farmap-approval-card__title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.farmap-approval-card__eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--fm-telemetry-emerald);
+}
+
+.farmap-approval-card__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fm-telemetry-forest);
+  line-height: 1.4;
+}
+
+.farmap-approval-card__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.farmap-approval-card__status--pending {
+  background: var(--fm-telemetry-warn-bg);
+  border: 1px solid var(--fm-telemetry-warn-border);
+  color: var(--fm-telemetry-warn-text);
+}
+
+.farmap-approval-card__status--approved {
+  background: var(--fm-telemetry-emerald-soft);
+  color: var(--fm-telemetry-forest);
+}
+
+.farmap-approval-card__status--rejected {
+  background: var(--fm-telemetry-danger-bg);
+  color: var(--fm-telemetry-danger-text);
+}
+
+.farmap-approval-card__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--fm-telemetry-surface);
+  border: 1px solid var(--fm-telemetry-border);
+  color: var(--fm-telemetry-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.farmap-approval-card__notice--warning {
+  background: var(--fm-telemetry-warn-bg);
+  border-color: var(--fm-telemetry-warn-border);
+  color: var(--fm-telemetry-warn-text);
+}
+
+.farmap-approval-card__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.farmap-approval-card__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.farmap-approval-card__field--full {
+  grid-column: 1 / -1;
+}
+
+.farmap-approval-card__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fm-telemetry-text-secondary);
+}
+
+.farmap-approval-card__modified-badge {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--fm-telemetry-emerald-soft);
+  color: var(--fm-telemetry-emerald);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.farmap-approval-card__input,
+.farmap-approval-card__select,
+.farmap-approval-card__textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--fm-telemetry-border);
+  background: var(--fm-telemetry-surface);
+  color: var(--fm-telemetry-forest);
+  font-size: 13px;
+  line-height: 1.45;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.farmap-approval-card__input:focus,
+.farmap-approval-card__select:focus,
+.farmap-approval-card__textarea:focus {
+  outline: none;
+  background: #ffffff;
+  border-color: var(--fm-telemetry-emerald);
+  box-shadow: 0 0 0 3px rgba(46, 125, 91, 0.14);
+}
+
+.farmap-approval-card__textarea {
+  min-height: 68px;
+  resize: vertical;
+}
+
+.farmap-approval-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--fm-telemetry-border);
+}
+
+.farmap-approval-card__hint {
+  font-size: 11px;
+  color: var(--fm-telemetry-text-muted);
+}
+
+.farmap-approval-card__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.farmap-approval-card__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 13px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.farmap-approval-card__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.farmap-approval-card__btn--approve {
+  background: var(--fm-telemetry-forest);
+  color: #ffffff;
+}
+
+.farmap-approval-card__btn--approve:hover:not(:disabled) {
+  background: var(--fm-telemetry-emerald);
+}
+
+.farmap-approval-card__btn--secondary {
+  background: var(--fm-telemetry-surface);
+  border-color: var(--fm-telemetry-border);
+  color: var(--fm-telemetry-forest);
+}
+
+.farmap-approval-card__btn--secondary:hover:not(:disabled) {
+  background: var(--fm-telemetry-surface-hover);
+  border-color: var(--fm-telemetry-border-strong);
+}
+
+.farmap-approval-card__btn--reject {
+  background: #ffffff;
+  border-color: var(--fm-telemetry-danger-border);
+  color: var(--fm-telemetry-danger-text);
+}
+
+.farmap-approval-card__btn--reject:hover:not(:disabled) {
+  background: var(--fm-telemetry-danger-bg);
+}
+
+/* ---------- Animations & Responsive ---------- */
+
+@keyframes farmap-telemetry-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .farmap-telemetry-pill-bar {
+    border-radius: 10px;
+    padding: 6px 10px;
+  }
+
+  .farmap-approval-card__fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .farmap-telemetry-timeline__lead-icon--running svg,
+  .farmap-telemetry-step__badge--running svg {
+    animation: none;
+  }
+}
+
+/* ---------- Compatible Hooks for InlineEditableApprovalCard (.at-*) ---------- */
+
+.at-approval-card {
+  border-color: var(--fm-telemetry-border);
+  box-shadow: 0 2px 12px rgba(20, 51, 40, 0.05);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.at-approval-card__heading {
+  color: var(--fm-telemetry-forest);
+}
+
+.at-approval-card__batch-bar {
+  background: var(--fm-telemetry-surface);
+  border-color: var(--fm-telemetry-border);
+}
+
+.at-approval-card__item {
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.at-approval-card__item:hover {
+  border-color: var(--fm-telemetry-border-strong);
+}
+
+.at-approval-card__item.is-selected {
+  border-color: rgba(46, 125, 91, 0.55);
+  box-shadow: 0 0 0 1px rgba(46, 125, 91, 0.14);
+}
+
+.at-approval-card__item.is-editing {
+  border-color: var(--fm-telemetry-emerald);
+  background: #ffffff;
+}
+
+.at-approval-card__editor input:focus,
+.at-approval-card__editor select:focus,
+.at-approval-card__editor textarea:focus {
+  outline: none;
+  border-color: var(--fm-telemetry-emerald);
+  box-shadow: 0 0 0 3px rgba(46, 125, 91, 0.14);
+}
+
+.at-approval-card__checkbox:focus-visible,
+.at-btn:focus-visible {
+  outline: 2px solid var(--fm-telemetry-emerald);
+  outline-offset: 1px;
+}
+
+.at-btn {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.at-btn--primary:hover:not(:disabled) {
+  background: var(--fm-telemetry-forest) !important;
+  border-color: var(--fm-telemetry-forest) !important;
+}
+
+.at-btn--danger:hover:not(:disabled) {
+  background: var(--fm-telemetry-danger-bg) !important;
+  border-color: #df9c95 !important;
+}
+
+.at-btn--ghost:hover:not(:disabled) {
+  background: var(--fm-telemetry-surface-hover) !important;
+  color: var(--fm-telemetry-forest) !important;
+}
+
+.at-badge {
+  font-variant-numeric: tabular-nums;
+}

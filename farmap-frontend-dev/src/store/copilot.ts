@@ -5,12 +5,16 @@ import type { CopilotResponseMetadata, CopilotResponseMode } from "@/features/co
 import type { ChatActivity } from "@/features/copilot/chatActivity";
 import type { MessagePresentation } from "@/features/copilot/presentation";
 import type { MessagePart } from "@/features/copilot/messageParts";
+import type { AgentTurnTelemetry } from "@/features/copilot/AgentExecutionTelemetryBar";
 
 export type CopilotMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
   activity?: ChatActivity;
+  telemetry?: AgentTurnTelemetry;
+  startedAt?: number;
+  finishedAt?: number;
   presentation?: MessagePresentation;
   /**
    * Presentation is intentionally a UI concern. The server stays the source

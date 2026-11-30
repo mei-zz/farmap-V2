@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ServerSentEvent } from "@/utils/sse";
 import { applyChatActivity, type ChatActivity } from "./chatActivity";
+import { applyTelemetrySseEvent, type AgentTurnTelemetry } from "./AgentExecutionTelemetryBar";
 import { hasVisibleMessageParts, mergeMessagePart, messagePartText, parseMessagePart, parseMessageParts, type MessagePart } from "./messageParts";
 import { mergePresentation, parsePresentation, updatePresentationBlocks, type MessagePresentation } from "./presentation";
 import { abortCopilotAgent, controlCopilotAgent, getCopilotConversationId, loadCopilotConversation, streamCopilotChat } from "./service";
@@ -39,6 +40,7 @@ export type CopilotStreamSnapshot = {
   blocks: AgentUiBlock[];
   presentation?: MessagePresentation;
   activity?: ChatActivity;
+  telemetry?: AgentTurnTelemetry;
   route?: CopilotRouteResult;
   responseMeta?: CopilotResponseMetadata;
   referenceImages: CopilotReferenceImage[];
@@ -209,6 +211,7 @@ function applyEvent(snapshot: CopilotStreamSnapshot, event: ServerSentEvent): Co
 
   if (event.event === "status") {
     next.statusMessage = typeof data.message === "string" ? data.message : snapshot.statusMessage;
+    next.telemetry = applyTelemetrySseEvent(snapshot.telemetry, event.event, data);
     return withText(next);
   }
 
@@ -222,8 +225,9 @@ function applyEvent(snapshot: CopilotStreamSnapshot, event: ServerSentEvent): Co
     return withText(next);
   }
 
-  if (event.event === "agent.runtime" || event.event.startsWith("tool.") || event.event.startsWith("tool_execution_") || event.event.startsWith("web.search.")) {
+  if (event.event === "agent.runtime" || event.event.startsWith("tool.") || event.event.startsWith("tool_execution_") || event.event.startsWith("web.search.") || event.event === "telemetry") {
     next.activity = applyChatActivity(snapshot.activity, event.event, data);
+    next.telemetry = applyTelemetrySseEvent(snapshot.telemetry, event.event, data);
     return withText(next);
   }
 
