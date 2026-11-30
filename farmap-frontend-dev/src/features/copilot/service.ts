@@ -255,8 +255,9 @@ export async function pinCopilotConversation(conversationId: string, pinned: boo
 }
 
 export async function deleteCopilotConversation(conversationId: string): Promise<void> {
-  await req.delete<unknown>(
-    `/api/copilot/conversations/${encodeURIComponent(conversationId)}`,
-    auth(),
+  const response = await fetch(
+    requestUrl(`/api/copilot/conversations/${encodeURIComponent(conversationId)}`),
+    { method: "DELETE", headers: auth() },
   );
+  if (!response.ok) throw new Error("删除会话失败");
 }
