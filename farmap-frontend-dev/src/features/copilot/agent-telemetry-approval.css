@@ -823,10 +823,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 8px 6px 12px;
-  border-radius: 10px;
-  background: #f6f8f6;
-  border: 1px solid #d9e5de;
+  padding: 7px 8px 7px 12px;
+  border-radius: 12px;
+  background: #f3f7f4;
+  border: 1px solid #d6e4dc;
   color: #143328;
   font-size: 13px;
 }
@@ -860,4 +860,86 @@
 .at-queue-row__steer:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.at-queue-row__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #2e7d5b;
+  flex-shrink: 0;
+}
+.at-queue-row__steer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 0;
+  background: #e2efe7;
+  color: #143328;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.at-queue-row__steer:hover:not(:disabled) {
+  background: #2e7d5b;
+  color: #ffffff;
+}
+[data-theme="dark"] .at-queue-row {
+  background: #1b2d26;
+  border-color: #2c463b;
+  color: #e2ece6;
+}
+[data-theme="dark"] .at-queue-row__steer {
+  background: #244035;
+  color: #9be0be;
+}
+[data-theme="dark"] .at-queue-row__steer:hover:not(:disabled) {
+  background: #2e7d5b;
+  color: #ffffff;
+}
+[data-theme="dark"] .at-timeline,
+[data-theme="dark"] .at-pillbar,
+[data-theme="dark"] .at-approval-card {
+  background: #14211c;
+  border-color: #273e34;
+  color: #e2ece6;
+}
+[data-theme="dark"] .at-timeline__trigger,
+[data-theme="dark"] .at-approval-card__head {
+  color: #e4ede8;
+}
+
+[data-theme="dark"] .at-pillbar {
+  background: #172721 !important;
+  border-color: #294237 !important;
+  color: #b7cec1 !important;
+}
+[data-theme="dark"] .at-pillbar__item,
+[data-theme="dark"] .at-pillbar__value {
+  color: #dcebe3 !important;
+}
+[data-theme="dark"] .at-timeline__trigger {
+  background: #172721 !important;
+  border-color: #294237 !important;
+  color: #e2ece6 !important;
+}
+[data-theme="dark"] .at-timeline__list {
+  background: #13201b !important;
+  border-color: #263d33 !important;
+}
+
+[data-theme="dark"] .at-pillbar,
+[data-theme="dark"] .at-pillbar__surface,
+[data-theme="dark"] .at-telemetry-pillbar {
+  background: #1a2d25 !important;
+  border-color: #2b463b !important;
+  color: #cfe3d8 !important;
+}
+[data-theme="dark"] .at-pillbar__cache,
+[data-theme="dark"] .at-telemetry-pillbar__cache {
+  background: #1f3b2f !important;
+  color: #7ee0b2 !important;
 }

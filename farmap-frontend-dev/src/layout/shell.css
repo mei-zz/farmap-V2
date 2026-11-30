@@ -182,3 +182,89 @@
     display: none;
   }
 }
+
+
+/* ===== Global Shell Dark Mode Harmonization ===== */
+[data-theme="dark"] .agent-shell,
+[data-theme="dark"] .agent-shell__main {
+  background: #0d1512;
+  color: #e4ede8;
+}
+[data-theme="dark"] .agent-shell__rail,
+[data-theme="dark"] .agent-shell__topbar {
+  background: #111c18;
+  border-color: #23382f;
+  color: #e4ede8;
+}
+[data-theme="dark"] .agent-shell__brand-copy strong,
+[data-theme="dark"] .agent-shell__brand-copy span {
+  color: #e4ede8;
+}
+[data-theme="dark"] .agent-shell__nav-item {
+  color: #9bb4a6;
+}
+[data-theme="dark"] .agent-shell__nav-item.is-active {
+  background: #1d332a;
+  color: #6bc49a;
+}
+[data-theme="dark"] .agent-shell__topbar .ant-select-selector {
+  background: #15221d !important;
+  border-color: #273e34 !important;
+  color: #e4ede8 !important;
+}
+
+[data-theme="dark"] .agent-shell__header.ant-layout-header {
+  background: #111c18 !important;
+  border-bottom-color: #23382f !important;
+  color: #e4ede8 !important;
+}
+[data-theme="dark"] .agent-shell__header-left strong,
+[data-theme="dark"] .agent-shell__header-left span,
+[data-theme="dark"] .agent-shell__header-right,
+[data-theme="dark"] .agent-shell__header-right span,
+[data-theme="dark"] .agent-shell__header .ant-btn {
+  color: #dcebe3 !important;
+}
+[data-theme="dark"] .agent-shell__nav-link {
+  color: #9bb4a6 !important;
+}
+[data-theme="dark"] .agent-shell__nav-link:hover {
+  background: #1a2d25 !important;
+  color: #e4ede8 !important;
+}
+[data-theme="dark"] .agent-shell__nav-link.is-active {
+  background: #1e3b2f !important;
+  color: #6bc49a !important;
+  border-color: #2e7d5b !important;
+}
+[data-theme="dark"] .agent-shell__header .ant-select-selector {
+  background: #162620 !important;
+  border-color: #2a4439 !important;
+  color: #e4ede8 !important;
+}
+[data-theme="dark"] .agent-shell__header .ant-select-arrow {
+  color: #9bb4a6 !important;
+}
+
+[data-theme="dark"] .agent-shell__header,
+[data-theme="dark"] .agent-shell__header *,
+[data-theme="dark"] .agent-shell__brand-title {
+  color: #e4ede8;
+}
+[data-theme="dark"] .agent-shell__header .ant-select .ant-select-selector,
+[data-theme="dark"] .agent-shell__header .ant-select-single .ant-select-selector {
+  background-color: #162620 !important;
+  border-color: #2a4439 !important;
+  color: #e4ede8 !important;
+}
+[data-theme="dark"] .agent-shell__header .ant-select-selection-item,
+[data-theme="dark"] .agent-shell__header .ant-select-selection-placeholder {
+  color: #e4ede8 !important;
+}
+[data-theme="dark"] .agent-shell__user,
+[data-theme="dark"] .agent-shell__account,
+[data-theme="dark"] .agent-shell__header .ant-btn-default {
+  background: #162620 !important;
+  border-color: #2a4439 !important;
+  color: #e4ede8 !important;
+}

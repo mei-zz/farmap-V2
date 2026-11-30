@@ -661,3 +661,337 @@
     border-bottom: 1px solid var(--fm-line, #e5eae6);
   }
 }
+
+
+/* ===== Claude / Gemini / Codex Inspired Toolbar, Composer & Theme Tokens ===== */
+.fm-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.fm-theme-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: #edf2ee;
+  border: 1px solid #d7e2db;
+  gap: 2px;
+}
+.fm-theme-switch__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #4b6558;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.fm-theme-switch__btn:hover {
+  color: #143328;
+}
+.fm-theme-switch__btn.is-active {
+  background: #ffffff;
+  color: #143328;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(20, 51, 40, 0.12);
+}
+
+.fm-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #d7e2db;
+  background: #ffffff;
+  color: #1e3b2e;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+.fm-pill-btn:hover {
+  border-color: #2e7d5b;
+  background: #f3f8f5;
+}
+.fm-pill-btn.is-active {
+  border-color: #2e7d5b;
+  background: #eaf4ee;
+  color: #143328;
+}
+.fm-pill-btn--primary {
+  background: #143328;
+  border-color: #143328;
+  color: #ffffff;
+}
+.fm-pill-btn--primary:hover {
+  background: #2e7d5b;
+  border-color: #2e7d5b;
+  color: #ffffff;
+}
+
+.farmap-copilot-workspace .farmap-copilot__composer {
+  border-radius: 20px;
+  padding: 12px 14px 10px;
+  border: 1px solid #d5e1d9;
+  box-shadow: 0 6px 24px rgba(20, 51, 40, 0.06);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.farmap-copilot-workspace .farmap-copilot__composer:focus-within {
+  border-color: #2e7d5b;
+  box-shadow: 0 8px 28px rgba(46, 125, 91, 0.12);
+}
+.farmap-copilot-workspace .farmap-copilot__composer textarea.ant-input {
+  font-size: 14.5px;
+  line-height: 1.6;
+  background: transparent;
+  color: inherit;
+}
+
+.fm-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding-top: 6px;
+}
+.fm-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fm-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #536b5f;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.fm-icon-btn:hover:not(:disabled) {
+  background: #edf4ef;
+  color: #143328;
+}
+.fm-icon-btn.is-active {
+  background: #e5f3ec;
+  color: #176b4d;
+  border-color: #bfe0cd;
+}
+.fm-icon-btn.is-recording {
+  background: #fdecec;
+  color: #cf3a3a;
+  border-color: #f4bebe;
+}
+.fm-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.fm-listening-dot {
+  font-size: 12px;
+  color: #cf3a3a;
+  font-weight: 500;
+  margin-left: 2px;
+}
+
+.fm-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fm-queue-submit {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #cfe0d6;
+  background: #f4f8f5;
+  color: #143328;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.fm-queue-submit:hover:not(:disabled) {
+  border-color: #2e7d5b;
+  background: #e7f3ec;
+}
+.fm-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 0;
+  background: #143328;
+  color: #ffffff;
+  cursor: pointer;
+  transition: background 0.16s ease, transform 0.12s ease, opacity 0.16s ease;
+}
+.fm-send-btn:hover:not(:disabled) {
+  background: #2e7d5b;
+  transform: translateY(-1px);
+}
+.fm-send-btn:disabled {
+  background: #dbe5df;
+  color: #8ea197;
+  cursor: not-allowed;
+  transform: none;
+}
+.fm-send-btn.is-stop {
+  background: #c93b3b;
+  color: #ffffff;
+}
+.fm-send-btn.is-stop:hover {
+  background: #b02e2e;
+}
+
+/* ===== Dark Theme ([data-theme="dark"]) Preserving FarMap Forest Identity ===== */
+[data-theme="dark"] .farmap-copilot-workspace,
+.farmap-copilot-workspace[data-theme="dark"] {
+  background: #0d1512;
+  color: #e4ede8;
+}
+[data-theme="dark"] .farmap-copilot-workspace__welcome h1 {
+  color: #e8f3ed;
+}
+[data-theme="dark"] .farmap-copilot-workspace__welcome p,
+[data-theme="dark"] .farmap-copilot-workspace__eyebrow {
+  color: #8eb39e;
+}
+[data-theme="dark"] .fm-theme-switch {
+  background: #15221d;
+  border-color: #273e34;
+}
+[data-theme="dark"] .fm-theme-switch__btn {
+  color: #9bb4a6;
+}
+[data-theme="dark"] .fm-theme-switch__btn:hover {
+  color: #e4ede8;
+}
+[data-theme="dark"] .fm-theme-switch__btn.is-active {
+  background: #243b31;
+  color: #e8f5ee;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+[data-theme="dark"] .fm-pill-btn {
+  background: #15221d;
+  border-color: #273e34;
+  color: #d7e6de;
+}
+[data-theme="dark"] .fm-pill-btn:hover,
+[data-theme="dark"] .fm-pill-btn.is-active {
+  background: #1d3028;
+  border-color: #3b936d;
+  color: #ffffff;
+}
+[data-theme="dark"] .fm-pill-btn--primary {
+  background: #2e7d5b;
+  border-color: #2e7d5b;
+  color: #ffffff;
+}
+[data-theme="dark"] .fm-pill-btn--primary:hover {
+  background: #38946c;
+  border-color: #38946c;
+}
+[data-theme="dark"] .farmap-copilot__messages > .farmap-copilot__message--user {
+  background: #1c3329;
+  color: #eaf3ee;
+}
+[data-theme="dark"] .farmap-copilot__messages > .farmap-copilot__message--assistant,
+[data-theme="dark"] .farmap-copilot__markdown-message {
+  color: #e2ece6;
+}
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__message-mode {
+  color: #6bc49a;
+}
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__composer {
+  background: #14211c;
+  border-color: #273e34;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
+}
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__composer:focus-within {
+  border-color: #3ea075;
+  box-shadow: 0 10px 32px rgba(46, 125, 91, 0.22);
+}
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__composer textarea.ant-input::placeholder {
+  color: #6f8a7c;
+}
+[data-theme="dark"] .fm-icon-btn {
+  color: #9eb6a9;
+}
+[data-theme="dark"] .fm-icon-btn:hover:not(:disabled) {
+  background: #1f332b;
+  color: #eef6f1;
+}
+[data-theme="dark"] .fm-icon-btn.is-active {
+  background: #1d3c2f;
+  color: #6bc49a;
+  border-color: #2e7d5b;
+}
+[data-theme="dark"] .fm-queue-submit {
+  background: #1a2d25;
+  border-color: #2c463b;
+  color: #dcebe3;
+}
+[data-theme="dark"] .fm-send-btn {
+  background: #2e7d5b;
+  color: #ffffff;
+}
+[data-theme="dark"] .fm-send-btn:disabled {
+  background: #1f312a;
+  color: #556e62;
+}
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot-workspace__chip,
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__follow-ups .ant-btn,
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__history {
+  background: #15221d;
+  border-color: #273e34;
+  color: #d7e6de;
+}
+[data-theme="dark"] .farmap-copilot-workspace .farmap-copilot__composer-note {
+  color: #6d8679;
+}
+
+[data-theme="dark"] .farmap-copilot__messages > .farmap-copilot__message--assistant,
+[data-theme="dark"] .farmap-copilot__messages > .farmap-copilot__message--assistant:is(.farmap-copilot__message--knowledge, .farmap-copilot__message--guided, .farmap-copilot__message--agent) {
+  background: #13201b !important;
+  border-color: #263d33 !important;
+  color: #e2ece6 !important;
+}
+[data-theme="dark"] .farmap-copilot__message--assistant p,
+[data-theme="dark"] .farmap-copilot__message--assistant li,
+[data-theme="dark"] .farmap-copilot__message--assistant h1,
+[data-theme="dark"] .farmap-copilot__message--assistant h2,
+[data-theme="dark"] .farmap-copilot__message--assistant h3,
+[data-theme="dark"] .farmap-copilot__message--assistant strong {
+  color: #e6f0ea !important;
+}
+[data-theme="dark"] .farmap-copilot__turn-activity,
+[data-theme="dark"] .farmap-copilot__turn-activity summary,
+[data-theme="dark"] .farmap-copilot__turn-activity p,
+[data-theme="dark"] .farmap-copilot__turn-activity span {
+  color: #a9c2b4 !important;
+}
+[data-theme="dark"] .farmap-copilot__turn-activity li {
+  background: #1a2c25 !important;
+  border-color: #2a4439 !important;
+  color: #cde0d5 !important;
+}
+[data-theme="dark"] .farmap-copilot__turn-activity li span {
+  color: #88bfa3 !important;
+}

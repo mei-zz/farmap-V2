@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Sprout, Map, Bug, CalendarDays, CloudSun, ArrowDown } from "lucide-react";
+import { Sprout, Map, Bug, CalendarDays, CloudSun, ArrowDown, ArrowUp, CornerDownRight, History, ImagePlus, Mic, Monitor, Moon, Plus, Square, Sun, Volume2, VolumeX } from "lucide-react";
+import { useWorkspaceTheme } from "@/features/copilot/themeMode";
 import { applyChatActivity } from "@/features/copilot/chatActivity";
 import { farmMaturityPrompt } from "@/features/farm/cameras";
 import MaturityWorkspace from "@/features/maturity/MaturityWorkspace";
@@ -370,7 +371,32 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   const [imageUploading, setImageUploading] = useState(false);
   const [imageUploadError, setImageUploadError] = useState("");
   const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(false);
+  const lastSpokenMessageIdRef = useRef<string>("");
+  const { themeMode, setThemeMode, resolvedTheme } = useWorkspaceTheme();
   const [voiceError, setVoiceError] = useState("");
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (!voiceOutputEnabled) {
+      window.speechSynthesis.cancel();
+      return;
+    }
+    if (sending) return;
+    const latest = [...messages].reverse().find((m) => m.role === "assistant" && m.id !== "welcome" && m.content?.trim());
+    if (!latest || latest.id === lastSpokenMessageIdRef.current) return;
+    lastSpokenMessageIdRef.current = latest.id;
+    try {
+      window.speechSynthesis.cancel();
+      const plain = latest.content.replace(/[#*`>\[\]]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 600);
+      if (!plain) return;
+      const utter = new SpeechSynthesisUtterance(plain);
+      utter.lang = "zh-CN";
+      utter.rate = 1.04;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore browser speech synthesis restriction
+    }
+  }, [voiceOutputEnabled, sending, messages]);
   const [workbenchMode, setWorkbenchMode] = useState<CopilotWorkbenchMode>("CONSULT");
   const [conversationHistoryOpen, setConversationHistoryOpen] = useState(false);
   const [conversationHistory, setConversationHistory] = useState<CopilotConversationListItem[]>([]);
@@ -1628,11 +1654,42 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               <small><i />在线 · 专业农艺师</small>
             </span>
           </div>
-          <Space size={2}>
-            <Button
-              type="text"
-              size="small"
-              icon={<HistoryOutlined />}
+          <div className="fm-toolbar-actions">
+            <div className="fm-theme-switch" role="group" aria-label="界面主题切换">
+              <button
+                type="button"
+                className={`fm-theme-switch__btn${themeMode === "light" ? " is-active" : ""}`}
+                onClick={() => setThemeMode("light")}
+                aria-pressed={themeMode === "light"}
+                title="浅色模式（开灯）"
+              >
+                <Sun size={13} />
+                <span>开灯</span>
+              </button>
+              <button
+                type="button"
+                className={`fm-theme-switch__btn${themeMode === "dark" ? " is-active" : ""}`}
+                onClick={() => setThemeMode("dark")}
+                aria-pressed={themeMode === "dark"}
+                title="深色模式（关灯）"
+              >
+                <Moon size={13} />
+                <span>关灯</span>
+              </button>
+              <button
+                type="button"
+                className={`fm-theme-switch__btn${themeMode === "system" ? " is-active" : ""}`}
+                onClick={() => setThemeMode("system")}
+                aria-pressed={themeMode === "system"}
+                title="跟随系统主题"
+              >
+                <Monitor size={13} />
+                <span>跟随系统</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className={`fm-pill-btn${conversationHistoryOpen ? " is-active" : ""}`}
               onClick={() => {
                 const next = !conversationHistoryOpen;
                 setConversationHistoryOpen(next);
@@ -1642,17 +1699,19 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label={conversationHistoryOpen ? "收起历史会话" : "查看历史会话"}
               title={conversationHistoryOpen ? "收起历史会话" : "查看历史会话"}
             >
-              历史
-            </Button>
-            <Button
-              size="small"
-              icon={<PlusOutlined />}
+              <History size={14} />
+              <span>历史</span>
+            </button>
+            <button
+              type="button"
+              className="fm-pill-btn fm-pill-btn--primary"
               onClick={() => void startNewConversation()}
               aria-label="新建农业 Agent 对话"
             >
-              新对话
-            </Button>
-          </Space>
+              <Plus size={14} />
+              <span>新对话</span>
+            </button>
+          </div>
         </div>
       ;
   const activeAssistantId = sending && activeRequestId.current ? `copilot-stream-${activeRequestId.current}` : undefined;
@@ -1936,6 +1995,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                 key={item.id}
                 className={`at-queue-row${item.status === "failed" ? " at-queue-row--failed" : ""}`}
               >
+                <span className="at-queue-row__dot" aria-hidden="true" />
                 <span className="at-queue-row__text">{item.message}</span>
                 <button
                   type="button"
@@ -1944,7 +2004,8 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                   onClick={() => void submitQueuedInput("steer", item.message, item.id)}
                   aria-label="插话纠偏"
                 >
-                  Steer
+                  <CornerDownRight size={12} />
+                  <span>Steer</span>
                 </button>
               </div>
             ))}
@@ -2008,51 +2069,69 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
           placeholder={variant === "workspace" ? "描述你的农事需求，或上传作物图片……" : activeWorkbenchMode.placeholder}
           autoSize={{ minRows: 3, maxRows: 5 }}
         />
-        <Flex align="center" justify="space-between" style={{ marginTop: 8 }}>
-          <Flex align="center" gap={4}>
+        <div className="fm-composer-footer">
+          <div className="fm-composer-tools">
             <Upload
               accept="image/jpeg,image/png,image/webp"
               showUploadList={false}
               beforeUpload={(file) => { void uploadCopilotImages([file]); return Upload.LIST_IGNORE; }}
               disabled={imageUploading || context.selectedImages.length >= 5}
             >
-              <Button
-                type="text"
-                shape="circle"
-                icon={<FileImageOutlined />}
-                loading={imageUploading}
+              <button
+                type="button"
+                className="fm-icon-btn"
+                disabled={imageUploading || context.selectedImages.length >= 5}
                 aria-label="上传图片"
                 title="上传图片"
-              />
+              >
+                <ImagePlus size={16} />
+              </button>
             </Upload>
-            <Flex align="center" gap={4}>
-              {voiceListening && <Text type="danger" style={{ fontSize: 12 }}>正在聆听</Text>}
-              <Button
-                type={voiceListening ? "primary" : "text"}
-                danger={voiceListening}
-                shape="circle"
-                icon={voiceListening ? <StopOutlined /> : <AudioOutlined />}
-                onClick={toggleVoiceInput}
-                disabled={sending}
-                aria-label={voiceListening ? "停止语音输入" : "开始语音输入"}
-                title={voiceListening ? "停止语音输入" : "语音输入"}
-              />
-            </Flex>
-          </Flex>
-          {sending && draft.trim() && activeChatRoute.current && (
-            <Button size="small" loading={queueing} onClick={() => void submitQueuedInput("followUp")}>排队</Button>
-          )}
-          <Button
-            type={sending ? "default" : "primary"}
-            danger={sending}
-            icon={sending ? <StopOutlined /> : <SendOutlined />}
-            onClick={sending ? () => cancelCopilotRequest() : () => void handleSend()}
-            disabled={sending ? false : !draft.trim() || imageUploading}
-            aria-label={sending ? "停止生成" : "发送消息"}
-          >
-            {sending ? "停止" : workbenchMode === "PLAN" ? "生成计划" : workbenchMode === "DIAGNOSIS" ? "开始分析" : "发送"}
-          </Button>
-        </Flex>
+            <button
+              type="button"
+              className={`fm-icon-btn${voiceListening ? " is-recording" : ""}`}
+              onClick={toggleVoiceInput}
+              disabled={sending}
+              aria-label={voiceListening ? "停止语音输入" : "开始语音输入"}
+              title={voiceListening ? "停止语音输入" : "语音输入"}
+            >
+              {voiceListening ? <Square size={14} /> : <Mic size={16} />}
+            </button>
+            <button
+              type="button"
+              className={`fm-icon-btn${voiceOutputEnabled ? " is-active" : ""}`}
+              onClick={() => setVoiceOutputEnabled((v) => !v)}
+              aria-pressed={voiceOutputEnabled}
+              aria-label={voiceOutputEnabled ? "关闭语音输出" : "开启语音输出"}
+              title={voiceOutputEnabled ? "已开启语音输出" : "语音输出"}
+            >
+              {voiceOutputEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+            {voiceListening && <span className="fm-listening-dot">正在聆听…</span>}
+          </div>
+          <div className="fm-composer-actions">
+            {sending && draft.trim() && activeChatRoute.current && (
+              <button
+                type="button"
+                className="fm-queue-submit"
+                disabled={queueing}
+                onClick={() => void submitQueuedInput("followUp")}
+              >
+                排队
+              </button>
+            )}
+            <button
+              type="button"
+              className={`fm-send-btn${sending ? " is-stop" : ""}`}
+              onClick={sending ? () => cancelCopilotRequest() : () => void handleSend()}
+              disabled={sending ? false : !draft.trim() || imageUploading}
+              aria-label={sending ? "停止生成" : "发送消息"}
+              title={sending ? "停止生成" : "发送消息"}
+            >
+              {sending ? <Square size={14} /> : <ArrowUp size={16} strokeWidth={2.3} />}
+            </button>
+          </div>
+        </div>
         <small className="farmap-copilot__composer-note">图片、地块与知识依据会按问题需要调用；涉及农事执行时始终由你确认。</small>
        </div>
       <CopilotEvidenceDrawer

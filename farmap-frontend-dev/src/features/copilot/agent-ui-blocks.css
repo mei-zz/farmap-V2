@@ -288,3 +288,53 @@
   .farmap-spray-weather__matrix { min-width: 500px; }
   .farmap-comparison table { min-width: 590px; }
 }
+
+[data-theme="dark"] .farmap-block {
+  background: #172721 !important;
+  border-color: #294237 !important;
+  color: #e2ece6 !important;
+}
+[data-theme="dark"] .farmap-block__heading h3 {
+  color: #eaf4ee !important;
+}
+[data-theme="dark"] .farmap-block__icon {
+  background: #1f392e !important;
+  color: #6bc49a !important;
+}
+[data-theme="dark"] .farmap-block__tag {
+  background: #1f392e !important;
+  color: #8ad6b1 !important;
+}
+[data-theme="dark"] .farmap-block__body,
+[data-theme="dark"] .farmap-block__summary {
+  color: #cde0d5 !important;
+}
+[data-theme="dark"] .farmap-block__metrics {
+  background: #121e1a !important;
+}
+[data-theme="dark"] .farmap-block__metrics dt {
+  color: #96b0a2 !important;
+}
+[data-theme="dark"] .farmap-block__metrics dd {
+  color: #e6f2eb !important;
+}
+[data-theme="dark"] .farmap-block__rows > div {
+  border-bottom-color: #23382f !important;
+}
+[data-theme="dark"] .farmap-block__rows dt {
+  color: #cfe0d6 !important;
+}
+[data-theme="dark"] .farmap-block__rows dd {
+  color: #9cb5a7 !important;
+}
+[data-theme="dark"] .farmap-block__evidence {
+  background: #121e1a !important;
+  border-color: #253b32 !important;
+  color: #9cb5a7 !important;
+}
+[data-theme="dark"] .farmap-block__evidence button,
+[data-theme="dark"] .farmap-block__sources summary {
+  background: #1c3028 !important;
+  border-color: #2d4a3d !important;
+  color: #d7e8df !important;
+}
