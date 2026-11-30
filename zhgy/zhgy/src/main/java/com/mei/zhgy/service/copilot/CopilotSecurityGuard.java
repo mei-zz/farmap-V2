@@ -35,28 +35,78 @@ public final class CopilotSecurityGuard {
         if (currentFarm == null && active.getFieldId() != null && fields != null) {
             currentFarm = fields.get(active.getFieldId(), actor).getFarmId();
         }
-        if (currentFarm != null && requestedFarm != null && !currentFarm.equals(requestedFarm)) throw denied();
         Integer farm = requestedFarm == null ? currentFarm : requestedFarm;
-        String field = requestedField != null ? requestedField : useSelectedField ? active.getFieldId() : null;
+        String field = requestedField != null && !requestedField.isBlank()
+                ? requestedField.trim()
+                : useSelectedField ? active.getFieldId() : null;
         if (fields == null && (farm != null || field != null)) throw denied();
         if (field != null) {
-            FarmField match = matchField(farm, field, requestedField != null, actor);
-            if (match == null || farm != null && !farm.equals(match.getFarmId())) throw denied();
+            FarmField match = matchField(farm, field, actor);
+            if (match == null) throw denied();
+            if (requestedFarm != null && !requestedFarm.equals(match.getFarmId())) throw denied();
+            fields.requireFarm(match.getFarmId(), actor);
             return new ToolScope(match.getFarmId(), match.getFieldId());
         }
         if (farm != null) fields.requireFarm(farm, actor);
         return new ToolScope(farm, null);
     }
 
-    private FarmField matchField(Integer farm, String field, boolean explicit, Long actor) {
+    private FarmField matchField(Integer farm, String rawField, Long actor) {
+        String field = rawField == null ? "" : rawField.trim();
+        if (field.isEmpty()) throw denied();
         try { return fields.get(field, actor); }
         catch (FieldAccessException missing) {
-            if (missing.getHttpStatus() != 404 || farm == null || !explicit) throw missing;
-            var matches = fields.list(farm, actor).stream().filter(item -> item.getName() != null
-                    && (field.equalsIgnoreCase(item.getName().trim()) || item.getName().trim().startsWith(field + " "))).limit(2).toList();
-            if (matches.size() != 1) throw missing;
-            return matches.get(0);
+            if (missing.getHttpStatus() != 404 && missing.getHttpStatus() != 400) throw missing;
+            String normalized = normalizeFieldQuery(field);
+            if (farm != null) {
+                FarmField inFarm = findUniqueInList(fields.list(farm, actor), normalized);
+                if (inFarm != null) return inFarm;
+            }
+            var accessible = fields.accessibleFarms(actor);
+            if (accessible != null && !accessible.isEmpty()) {
+                List<FarmField> allMatches = new java.util.ArrayList<>();
+                for (var f : accessible) {
+                    if (f == null || f.getId() == null) continue;
+                    if (farm != null && farm.equals(f.getId())) continue;
+                    for (FarmField item : fields.list(f.getId(), actor)) {
+                        if (matchesFieldItem(item, normalized)) {
+                            allMatches.add(item);
+                            if (allMatches.size() > 1) break;
+                        }
+                    }
+                    if (allMatches.size() > 1) break;
+                }
+                if (allMatches.size() == 1) return allMatches.get(0);
+            }
+            throw missing;
         }
+    }
+
+    private static String normalizeFieldQuery(String raw) {
+        String cleaned = raw.trim().replaceAll("(地块|区块|片区|园区)$", "").trim();
+        return cleaned.isEmpty() ? raw.trim() : cleaned;
+    }
+
+    private static FarmField findUniqueInList(List<FarmField> list, String query) {
+        if (list == null || list.isEmpty()) return null;
+        List<FarmField> hits = list.stream().filter(item -> matchesFieldItem(item, query)).limit(2).toList();
+        return hits.size() == 1 ? hits.get(0) : null;
+    }
+
+    private static boolean matchesFieldItem(FarmField item, String query) {
+        if (item == null || query == null || query.isBlank()) return false;
+        if (item.getFieldId() != null && query.equalsIgnoreCase(item.getFieldId().trim())) return true;
+        if (item.getName() == null) return false;
+        String name = item.getName().trim();
+        if (query.equalsIgnoreCase(name)) return true;
+        String qLower = query.toLowerCase(java.util.Locale.ROOT);
+        String nLower = name.toLowerCase(java.util.Locale.ROOT);
+        if (nLower.startsWith(qLower + " ") || nLower.startsWith(qLower + "-") || nLower.startsWith(qLower + "·")) return true;
+        // Match short plot code token ignoring hyphens/spaces (e.g. L-01 / L01 / l-01 -> "L-01 巫山脆李核心监测区")
+        String qCompact = qLower.replaceAll("[\s_-]+", "");
+        String firstToken = nLower.split("\s+", 2)[0].replaceAll("[\s_-]+", "");
+        if (!qCompact.isEmpty() && qCompact.equals(firstToken)) return true;
+        return qLower.length() >= 3 && nLower.contains(qLower);
     }
 
     public static List<String> trustedImages(List<String> references, String uploadBase, String cosBase, String bucket, String region) {
