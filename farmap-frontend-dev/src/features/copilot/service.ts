@@ -239,7 +239,6 @@ export async function prepareCopilotTaskBatch(tasks: DraftTaskPayload[]): Promis
 }
 
 export async function renameCopilotConversation(conversationId: string, title: string): Promise<void> {
-  if (!hasAuthenticatedSession()) return;
   await req.post<{ title: string }, unknown>(
     `/api/copilot/conversations/${encodeURIComponent(conversationId)}/rename`,
     { title },
@@ -248,7 +247,6 @@ export async function renameCopilotConversation(conversationId: string, title: s
 }
 
 export async function pinCopilotConversation(conversationId: string, pinned: boolean): Promise<void> {
-  if (!hasAuthenticatedSession()) return;
   await req.post<{ pinned: boolean }, unknown>(
     `/api/copilot/conversations/${encodeURIComponent(conversationId)}/pin`,
     { pinned },
@@ -257,7 +255,6 @@ export async function pinCopilotConversation(conversationId: string, pinned: boo
 }
 
 export async function deleteCopilotConversation(conversationId: string): Promise<void> {
-  if (!hasAuthenticatedSession()) return;
   await req.delete<unknown>(
     `/api/copilot/conversations/${encodeURIComponent(conversationId)}`,
     auth(),
