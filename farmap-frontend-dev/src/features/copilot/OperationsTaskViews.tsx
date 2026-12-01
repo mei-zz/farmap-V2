@@ -41,6 +41,7 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 const EMPTY_TASKS: OperationsTaskViewItem[] = [];
 const EMPTY_COUNTS: OperationsTaskViewCounts = { total: 0, pending: 0, inProgress: 0, completed: 0 };
 const STATUS_LABELS: Record<OperationsTaskStatus, string> = {
+  BLOCKED: "前置阻塞",
   OPEN: "待处理",
   ASSIGNED: "已分配",
   IN_PROGRESS: "执行中",
@@ -50,12 +51,22 @@ const STATUS_LABELS: Record<OperationsTaskStatus, string> = {
 };
 const STATUS_FILTERS = [
   { value: "ALL", label: "全部状态" },
+  { value: "BLOCKED", label: "前置阻塞" },
   { value: "OPEN", label: "待处理" },
   { value: "ASSIGNED", label: "已分配" },
   { value: "IN_PROGRESS", label: "执行中" },
   { value: "COMPLETED", label: "已完成" },
   { value: "CANCELLED", label: "已取消" },
 ] as const;
+const EMBEDDED_STATUS_ORDER: Record<OperationsTaskStatus, number> = {
+  BLOCKED: 0,
+  OPEN: 1,
+  ASSIGNED: 2,
+  IN_PROGRESS: 3,
+  COMPLETED: 4,
+  CANCELLED: 5,
+  UNKNOWN: 6,
+};
 const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const VIEW_TITLES: Record<OperationsTaskViewMode, string> = {
   tasks: "农事任务",
@@ -475,6 +486,7 @@ export function OperationsTaskView({
   const [notice, setNotice] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
+  const [showAllEmbedded, setShowAllEmbedded] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [batchDate, setBatchDate] = useState("");
   const [batchPending, setBatchPending] = useState(false);
@@ -784,21 +796,40 @@ export function OperationsTaskView({
         <h4>{view === "records" ? "执行记录" : "任务列表"} <small>{listTasks.length}</small></h4>
         {professional && <p>共 {counts.total} 项任务{filtersActive ? "，已应用筛选" : ""}。</p>}
       </div>
-      {listTasks.length ? <div className="farmap-ops-view__list">
-        {listTasks.map((task) => <TaskCard
-          key={task.taskId}
-          task={task}
-          view={view}
-          detailOpen={!onOpenTask && selectedTaskId === task.taskId}
-          detailId={detailId}
-          externalOpen={Boolean(onOpenTask)}
-          batchEnabled={showBatch && canSchedule(task)}
-          batchSelected={selectedSet.has(task.taskId)}
-          batchBusy={batchPending}
-          onOpen={openTask}
-          onBatchChange={toggleBatchTask}
-        />)}
-      </div> : <EmptyState message={filtersActive
+      {listTasks.length ? (() => {
+        const sortedList = embedded
+          ? [...listTasks].sort((a, b) => (EMBEDDED_STATUS_ORDER[a.status] ?? 9) - (EMBEDDED_STATUS_ORDER[b.status] ?? 9))
+          : listTasks;
+        const limit = embedded && !showAllEmbedded ? 3 : sortedList.length;
+        const visibleTasks = sortedList.slice(0, limit);
+        const hiddenCount = sortedList.length - visibleTasks.length;
+        return <>
+          <div className="farmap-ops-view__list">
+            {visibleTasks.map((task) => <TaskCard
+              key={task.taskId}
+              task={task}
+              view={view}
+              detailOpen={!onOpenTask && selectedTaskId === task.taskId}
+              detailId={detailId}
+              externalOpen={Boolean(onOpenTask)}
+              batchEnabled={showBatch && canSchedule(task)}
+              batchSelected={selectedSet.has(task.taskId)}
+              batchBusy={batchPending}
+              onOpen={openTask}
+              onBatchChange={toggleBatchTask}
+            />)}
+          </div>
+          {embedded && sortedList.length > 3 && (
+            <button
+              type="button"
+              className="farmap-ops-view__more-btn"
+              onClick={() => setShowAllEmbedded((prev) => !prev)}
+            >
+              {showAllEmbedded ? "收起任务列表 ▲" : `展开其余 ${hiddenCount} 条工单（共 ${sortedList.length} 条）▾`}
+            </button>
+          )}
+        </>;
+      })() : <EmptyState message={filtersActive
         ? "没有符合当前日期、状态或关键词筛选的任务。"
         : view === "records" ? "当前农场暂无执行记录。" : "当前农场暂无农事任务。"} />}
     </section>) : null}

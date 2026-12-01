@@ -10,7 +10,7 @@
   color: var(--fov-ink);
   font-size: 13px;
   line-height: 1.55;
-  color-scheme: light;
+  color-scheme: light dark;
 }
 .farmap-ops-view button,
 .farmap-ops-view input,
@@ -678,3 +678,64 @@
   }
 }
 .farmap-ops-view__header.is-embedded { justify-content: flex-end; margin-bottom: 8px; }
+
+
+/* P0: BLOCKED DAG status semantics, embedded truncation toggle & dark mode */
+.farmap-ops-view__task[data-status="BLOCKED"] {
+  border-left: 3px solid #d97706 !important;
+  border-style: dashed;
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(254, 243, 199, 0.25);
+}
+.farmap-ops-view__status[data-status="BLOCKED"] {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px dashed rgba(217, 119, 6, 0.55);
+}
+.farmap-ops-view__more-btn {
+  margin-top: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px dashed rgba(23, 107, 77, 0.28);
+  background: rgba(23, 107, 77, 0.04);
+  color: #176b4d;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.farmap-ops-view__more-btn:hover {
+  background: rgba(23, 107, 77, 0.1);
+}
+.farmap-ops-view.is-embedded .farmap-ops-view__list {
+  max-height: 400px;
+  overflow-y: auto;
+}
+[data-theme="dark"] .farmap-ops-view {
+  --fov-bg: #111815;
+  --fov-surface: #17211c;
+  --fov-surface-soft: #1b2721;
+  --fov-border: rgba(148, 179, 162, 0.18);
+  --fov-text: #e6f0ea;
+  --fov-muted: #9eb3a8;
+  color: #e6f0ea;
+}
+[data-theme="dark"] .farmap-ops-view__task {
+  background: #17211c;
+  border-color: rgba(148, 179, 162, 0.18);
+  color: #e6f0ea;
+}
+[data-theme="dark"] .farmap-ops-view__task[data-status="BLOCKED"] {
+  background: rgba(180, 83, 9, 0.14);
+  border-color: rgba(251, 191, 36, 0.4);
+}
+[data-theme="dark"] .farmap-ops-view__status[data-status="BLOCKED"] {
+  background: rgba(217, 119, 6, 0.22);
+  color: #fcd34d;
+}
+[data-theme="dark"] .farmap-ops-view__more-btn {
+  background: rgba(46, 125, 91, 0.14);
+  border-color: rgba(110, 231, 183, 0.28);
+  color: #86efac;
+}

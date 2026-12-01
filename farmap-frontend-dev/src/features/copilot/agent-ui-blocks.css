@@ -765,3 +765,324 @@
   border-color: #2c5a46;
   color: #86dfb5;
 }
+
+
+/* ==========================================================================
+   P0 Generative UI Upgrades (Perplexity / Claude Artifacts / NN/g Non-Modal)
+   ========================================================================== */
+.farmap-blocks {
+  min-width: 0;
+  margin: 6px 0 4px;
+  gap: 8px;
+}
+.farmap-block__body {
+  min-width: 0;
+}
+.farmap-block__heading {
+  cursor: pointer;
+  user-select: none;
+}
+.farmap-block.is-collapsed {
+  background: rgba(246, 248, 246, 0.72);
+}
+.farmap-block.is-collapsed .farmap-block__heading {
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.farmap-block__title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.farmap-block__title-wrap h3 {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.farmap-block__inline-summary {
+  font-size: 12px;
+  color: #5b6e64;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.farmap-block__chevron {
+  transition: transform 0.18s ease;
+}
+.farmap-block__chevron.is-expanded {
+  transform: rotate(180deg);
+}
+
+/* Perplexity-style single-line collapsible process strip */
+.farmap-process-strip {
+  margin-bottom: 6px;
+}
+.farmap-process-strip__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(23, 107, 77, 0.16);
+  background: rgba(246, 249, 247, 0.9);
+  color: #365043;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.farmap-process-strip__toggle:hover {
+  background: rgba(23, 107, 77, 0.08);
+  border-color: rgba(23, 107, 77, 0.3);
+}
+.farmap-process-strip__icon {
+  display: inline-flex;
+  color: #176b4d;
+}
+.farmap-process-strip__caret {
+  font-size: 11px;
+  opacity: 0.7;
+}
+.farmap-process-strip__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(246, 249, 247, 0.85);
+  border: 1px solid rgba(23, 107, 77, 0.12);
+}
+
+/* Perplexity-style stacked-icon source pill */
+.farmap-block__source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(23, 107, 77, 0.2);
+  background: rgba(23, 107, 77, 0.05);
+  color: #1d5a42;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.farmap-block__source-pill:hover,
+.farmap-block__source-pill.is-open {
+  background: rgba(23, 107, 77, 0.14);
+}
+.farmap-source-stack {
+  display: inline-flex;
+  align-items: center;
+}
+.farmap-source-stack i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #2e7d5b;
+  border: 1.5px solid #fff;
+  display: inline-block;
+}
+.farmap-source-stack i + i {
+  margin-left: -4px;
+  background: #74b495;
+}
+.farmap-block__sources-popover {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(246, 249, 247, 0.92);
+  border: 1px solid rgba(23, 107, 77, 0.16);
+  font-size: 12px;
+}
+.farmap-block__evidence-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.farmap-block__evidence-chips button {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(23, 107, 77, 0.28);
+  background: #fff;
+  color: #176b4d;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.farmap-block__sources-popover ul {
+  margin: 0;
+  padding-left: 16px;
+  color: #4b5e54;
+}
+
+/* Stage 3 HITL Pinned Dock */
+.farmap-hitl-dock {
+  margin-top: 10px;
+  padding-left: 8px;
+  border-left: 3px solid #d97706;
+}
+
+/* Claude Artifacts / NN/g Non-Modal Right-Hand Side Preview Drawer */
+.farmap-side-preview {
+  position: fixed;
+  top: 56px;
+  right: 0;
+  bottom: 0;
+  width: min(580px, 46vw);
+  z-index: 65;
+  background: #ffffff;
+  border-left: 1px solid rgba(20, 51, 40, 0.14);
+  box-shadow: -8px 0 28px rgba(15, 36, 28, 0.12);
+  display: flex;
+  flex-direction: column;
+}
+.farmap-side-preview__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-bottom: 1px solid rgba(20, 51, 40, 0.1);
+  background: #f6f8f6;
+}
+.farmap-side-preview__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  color: #143328;
+}
+.farmap-side-preview__close {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(20, 51, 40, 0.16);
+  background: #fff;
+  color: #365043;
+  font-size: 12px;
+  cursor: pointer;
+}
+.farmap-side-preview__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px 24px;
+}
+
+/* SprayWeatherWindowCard 3-KPI compact decision bar & scrollable table */
+.farmap-spray-weather__kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.farmap-spray-weather__kpi {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(20, 51, 40, 0.1);
+  background: #f6f9f7;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.farmap-spray-weather__kpi.is-good {
+  background: rgba(22, 163, 74, 0.08);
+  border-color: rgba(22, 163, 74, 0.25);
+}
+.farmap-spray-weather__kpi.is-warn {
+  background: rgba(217, 119, 6, 0.09);
+  border-color: rgba(217, 119, 6, 0.28);
+}
+.farmap-spray-weather__kpi.is-bad {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.26);
+}
+.farmap-spray-weather__kpi-label {
+  font-size: 11px;
+  color: #5b6e64;
+}
+.farmap-spray-weather__kpi strong {
+  font-size: 13.5px;
+  color: #143328;
+}
+.farmap-spray-weather__table {
+  max-height: 260px;
+  overflow: auto;
+}
+.farmap-spray-weather__table thead th {
+  position: sticky;
+  top: 0;
+  background: #f4f7f5;
+  z-index: 1;
+}
+
+/* High-contrast phenology calibrate CTA */
+.farmap-phenology__calibrate {
+  background: #b45309 !important;
+  color: #ffffff !important;
+  border: none !important;
+  min-height: 34px;
+  padding: 5px 13px !important;
+  font-weight: 600 !important;
+  border-radius: 8px !important;
+}
+.farmap-phenology__calibrate:hover {
+  background: #92400e !important;
+}
+
+/* Dark theme coverage for new P0 components, phenology & spray weather */
+[data-theme="dark"] .farmap-process-strip__toggle,
+[data-theme="dark"] .farmap-process-strip__list {
+  background: #17211c;
+  border-color: rgba(148, 179, 162, 0.2);
+  color: #cfe0d7;
+}
+[data-theme="dark"] .farmap-block.is-collapsed {
+  background: #141d19;
+}
+[data-theme="dark"] .farmap-block__inline-summary {
+  color: #93aba0;
+}
+[data-theme="dark"] .farmap-block__source-pill {
+  background: rgba(46, 125, 91, 0.18);
+  border-color: rgba(110, 231, 183, 0.26);
+  color: #a7f3d0;
+}
+[data-theme="dark"] .farmap-block__sources-popover {
+  background: #17211c;
+  border-color: rgba(148, 179, 162, 0.2);
+  color: #d6e4dc;
+}
+[data-theme="dark"] .farmap-side-preview {
+  background: #111815;
+  border-left-color: rgba(148, 179, 162, 0.2);
+}
+[data-theme="dark"] .farmap-side-preview__header {
+  background: #17211c;
+  border-bottom-color: rgba(148, 179, 162, 0.16);
+}
+[data-theme="dark"] .farmap-side-preview__title {
+  color: #e6f0ea;
+}
+[data-theme="dark"] .farmap-side-preview__close {
+  background: #1e2b24;
+  border-color: rgba(148, 179, 162, 0.24);
+  color: #d6e4dc;
+}
+[data-theme="dark"] .farmap-spray-weather__kpi {
+  background: #17211c;
+  border-color: rgba(148, 179, 162, 0.2);
+}
+[data-theme="dark"] .farmap-spray-weather__kpi strong {
+  color: #e6f0ea;
+}
+[data-theme="dark"] .farmap-spray-weather__kpi-label {
+  color: #9eb3a8;
+}
+[data-theme="dark"] .farmap-spray-weather__table thead th {
+  background: #1b2721;
+  color: #d6e4dc;
+}

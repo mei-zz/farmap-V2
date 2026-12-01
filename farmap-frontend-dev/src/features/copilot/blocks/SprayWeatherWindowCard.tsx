@@ -110,7 +110,36 @@ export function SprayWeatherWindowCard({ block }: { block: AgentUiBlock }) {
     slotsByDay.set(slot.date, slots);
   }
 
+  const topWindow = info.windows.length
+    ? [...info.windows].sort((a, b) => b.score - a.score)[0]
+    : undefined;
+  const maxRain = info.windows.length
+    ? Math.max(...info.windows.map((w) => w.rain ?? 0))
+    : undefined;
+  const todaySpray = workDays[0]?.spray;
+  const kpiLevel = todaySpray?.status === "SUITABLE" ? "good"
+    : todaySpray?.status === "CAUTION" ? "warn"
+    : todaySpray?.status === "UNSUITABLE" ? "bad"
+    : topWindow ? scoreLevel(topWindow.score) : "warn";
+  const kpiRatingLabel = todaySpray?.label
+    || (kpiLevel === "good" ? "适宜作业" : kpiLevel === "bad" ? "不宜施药" : "谨慎作业");
+
   return <section className="farmap-spray-weather" aria-label="未来农事作业气象窗口">
+    <div className="farmap-spray-weather__kpis" aria-label="今日气象核心结论">
+      <div className={`farmap-spray-weather__kpi is-${kpiLevel}`}>
+        <span className="farmap-spray-weather__kpi-label">今日施药评级</span>
+        <strong>{kpiRatingLabel}{topWindow ? ` · ${topWindow.score}/100` : ""}</strong>
+      </div>
+      <div className="farmap-spray-weather__kpi">
+        <span className="farmap-spray-weather__kpi-label">最佳窗口时段</span>
+        <strong>{topWindow ? localHour(topWindow.startsAt) : "待更新"}</strong>
+      </div>
+      <div className={`farmap-spray-weather__kpi ${maxRain !== undefined && maxRain >= 1 ? "is-warn" : ""}`}>
+        <span className="farmap-spray-weather__kpi-label">随后 {info.rainHorizonHours ?? 6}h 降雨峰值</span>
+        <strong>{maxRain === undefined ? "缺测" : maxRain === 0 ? "0.0 mm（无雨）" : `${maxRain.toFixed(1)} mm`}</strong>
+      </div>
+    </div>
+
     <div className="farmap-spray-weather__notice" data-verified={info.restrictionsVerified}>
       <Sun size={16} aria-hidden="true" />
       <p>{!info.restrictionsVerified
@@ -132,7 +161,7 @@ export function SprayWeatherWindowCard({ block }: { block: AgentUiBlock }) {
       </table>
     </div> : <p>关键气象字段不足，暂无逐日农事适宜度矩阵。</p>}
 
-    {slotsByDay.size > 0 && <details className="farmap-spray-weather__windows" open>
+    {slotsByDay.size > 0 && <details className="farmap-spray-weather__windows">
       <summary>查看未来 72 小时作业窗口</summary>
       {[...slotsByDay].map(([date, slots]) => <div key={date} className="farmap-spray-weather__matrix-wrap">
         <table className="farmap-spray-weather__matrix farmap-spray-weather__slot-matrix">
@@ -148,7 +177,7 @@ export function SprayWeatherWindowCard({ block }: { block: AgentUiBlock }) {
       </div>)}
     </details>}
 
-    {info.windows.length > 0 ? <details className="farmap-spray-weather__windows" open>
+    {info.windows.length > 0 ? <details className="farmap-spray-weather__windows">
       <summary>查看逐小时气象窗口</summary>
       <div className="farmap-spray-weather__table">
         <table>

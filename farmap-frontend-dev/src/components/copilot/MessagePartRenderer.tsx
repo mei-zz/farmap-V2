@@ -1,4 +1,4 @@
-import { useMemo, type ComponentProps } from "react";
+import { useState,  useMemo, type ComponentProps } from "react";
 import { Check, LoaderCircle, Wrench } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -173,24 +173,75 @@ export function MarkdownMessage({
   );
 }
 
-function groupParts(parts: MessagePart[]): RenderUnit[] {
-  const units: RenderUnit[] = [];
-  let blocks: MessageUiBlockPart[] = [];
-  const flushBlocks = () => {
-    if (!blocks.length) return;
-    units.push({ key: `blocks-${blocks[0].blockKey}`, kind: "blocks", parts: blocks });
-    blocks = [];
-  };
-  for (const part of parts) {
-    if (part.type === "ui_block") {
-      blocks.push(part);
-      continue;
-    }
-    flushBlocks();
-    units.push({ key: part.type === "text" || part.type === "thinking" ? part.id : part.type === "tool_call" ? part.callId : "follow-ups", kind: "part", part });
+const HITL_ACTION_TYPES = new Set<string>([
+  "ApprovalCard", "ConfirmationCard", "MemoryProposalCard", "ActionChecklistCard",
+  "ClarificationForm", "FarmPlanCard", "FertilizerPlanCard", "IrrigationPlanCard",
+]);
+
+function dedupeUiBlocks(blocks: readonly AgentUiBlock[]): AgentUiBlock[] {
+  const seenIds = new Set<string>();
+  const seenSemantic = new Set<string>();
+  const result: AgentUiBlock[] = [];
+  for (const block of blocks) {
+    if (seenIds.has(block.blockId)) continue;
+    const semKey = `${block.componentType}::${block.title.trim()}::${block.summary?.trim() ?? ""}`;
+    if (!HITL_ACTION_TYPES.has(block.componentType) && seenSemantic.has(semKey)) continue;
+    seenIds.add(block.blockId);
+    seenSemantic.add(semKey);
+    result.push(block);
   }
-  flushBlocks();
-  return units;
+  return result;
+}
+
+function CollapsibleProcessStrip({
+  thinkingParts,
+  toolParts,
+  pending,
+}: {
+  thinkingParts: MessageThinkingPart[];
+  toolParts: MessageToolCallPart[];
+  pending: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!thinkingParts.length && !toolParts.length) return null;
+  const runningTools = toolParts.filter((t) => t.status === "running");
+  const doneTools = toolParts.filter((t) => t.status === "done");
+  const failedTools = toolParts.filter((t) => t.status === "error");
+  const isRunning = pending && (runningTools.length > 0 || thinkingParts.some((t) => t.status === "running"));
+  const activeLabel = runningTools[0]
+    ? (runningTools[0].label || chatToolLabel(runningTools[0].toolName))
+    : thinkingParts[thinkingParts.length - 1]?.label;
+  const summaryText = isRunning
+    ? (toolParts.length > 0
+      ? `正在核验农情（已完成 ${doneTools.length}/${toolParts.length}：${activeLabel ?? "处理中"}）`
+      : (activeLabel || "正在结合你的农场情况…"))
+    : toolParts.length > 0
+      ? `已完成 ${doneTools.length} 项农情核验${failedTools.length > 0 ? `（${failedTools.length} 项跳过）` : ""}`
+      : (thinkingParts[thinkingParts.length - 1]?.label || "分析完成");
+
+  return (
+    <div className="farmap-process-strip" data-running={isRunning ? "true" : "false"}>
+      <button
+        type="button"
+        className="farmap-process-strip__toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="farmap-process-strip__icon" aria-hidden="true">
+          {isRunning ? <LoaderCircle size={13} className="farmap-spin" /> : <Check size={13} />}
+        </span>
+        <span className="farmap-process-strip__label">{summaryText}</span>
+        {toolParts.length > 0 && (
+          <span className="farmap-process-strip__caret" aria-hidden="true">{open ? "▴" : "▾"}</span>
+        )}
+      </button>
+      {open && toolParts.length > 0 && (
+        <div className="farmap-process-strip__list">
+          {toolParts.map((part) => <ToolPart key={part.callId} part={part} />)}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ThinkingPart({ part, pending }: { part: MessageThinkingPart; pending: boolean }) {
@@ -282,23 +333,35 @@ function LegacyMessage({
 
 export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProps) {
   const citations = useMemo(() => [...messagePartCitations(parts ?? []).values()], [parts]);
-  const units = useMemo(() => groupParts(parts ?? []), [parts]);
 
   if (!parts?.length) return <LegacyMessage {...props} />;
 
-  const summary = props.presentation?.summary;
-  const analysis = props.presentation?.analysis;
-  const summaryPart = summary ? parts.find((part): part is MessageTextPart => part.type === "text" && part.markdown === summary) : undefined;
-  const analysisPart = analysis ? parts.find((part): part is MessageTextPart => part.type === "text" && part.markdown === analysis) : undefined;
-  const protocolHasText = parts.some((part) => part.type === "text" && Boolean(part.markdown.trim()));
-  const blockIds = new Set(parts.flatMap((part) => part.type === "ui_block" ? [part.block.blockId] : []));
-  const missingLegacyBlocks = uniqueBlocks(props.uiBlocks).filter((block) => !blockIds.has(block.blockId));
-  const hasTraceParts = parts.some((part) => part.type === "tool_call" || part.type === "thinking");
+  const thinkingParts = parts.filter((p): p is MessageThinkingPart => p.type === "thinking");
+  const toolParts = parts.filter((p): p is MessageToolCallPart => p.type === "tool_call");
+  const textParts = parts.filter((p): p is MessageTextPart => p.type === "text" && Boolean(p.markdown.trim()));
+  const followUpParts = parts.filter((p): p is MessageFollowUpsPart => p.type === "follow_ups");
+
+  const rawAllBlocks = [
+    ...parts.filter((p): p is MessageUiBlockPart => p.type === "ui_block").map((p) => p.block),
+    ...(props.uiBlocks ?? []),
+  ];
+  const allBlocks = dedupeUiBlocks(rawAllBlocks);
+  const evidenceBlocks = allBlocks.filter((b) => !HITL_ACTION_TYPES.has(b.componentType));
+  const hitlBlocks = allBlocks.filter((b) => HITL_ACTION_TYPES.has(b.componentType));
+
+  const summary = props.presentation?.summary?.trim();
+  const analysis = props.presentation?.analysis?.trim();
+  const summaryPart = summary ? textParts.find((part) => part.markdown.trim() === summary) : undefined;
+  const analysisPart = analysis ? textParts.find((part) => part.markdown.trim() === analysis) : undefined;
+  const protocolHasText = textParts.length > 0;
+  const hasTraceParts = thinkingParts.length > 0 || toolParts.length > 0;
   const hasLegacyActivity = Boolean(props.activity?.knowledge || props.activity?.thinking || props.activity?.modelStarted);
 
   return (
-    <div className="farmap-message-parts" data-presentation="ordered">
+    <div className="farmap-message-parts" data-presentation="three-stage">
+      {hasTraceParts && <CollapsibleProcessStrip thinkingParts={thinkingParts} toolParts={toolParts} pending={props.pending} />}
       {(!hasTraceParts || hasLegacyActivity) && <CopilotTurnActivity activity={props.activity} pending={props.pending} answering={props.answering} preparing={props.preparing} showTools={!hasTraceParts} />}
+
       {summary && !summaryPart && (
         <div className="farmap-response__summary" data-part-kind="summary">
           <MarkdownMessage text={summary} citations={citations} onEvidenceClick={props.onOpenEvidence} />
@@ -309,52 +372,52 @@ export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProp
           <MarkdownMessage text={props.content} citations={citations} onEvidenceClick={props.onOpenEvidence} />
         </div>
       )}
-      {units.map((unit) => {
-        if (unit.kind === "blocks") {
-          return (
-            <AgentUiBlocks
-              key={unit.key}
-              blocks={unit.parts.map((part) => part.block)}
-              {...blockActionProps(props)}
-              busy={props.busy}
+      {textParts.map((part) => {
+        if (analysisPart?.id === part.id) return (
+          <section key={part.id} className="farmap-response__analysis" aria-label="补充分析" data-part-kind="text" data-part-id={part.id}>
+            <MarkdownMessage text={part.markdown} citations={part.citations?.length ? part.citations : citations} onEvidenceClick={props.onOpenEvidence} />
+          </section>
+        );
+        const isSummaryPart = summaryPart?.id === part.id;
+        return (
+          <div
+            key={part.id}
+            className={isSummaryPart ? "farmap-response__summary" : "farmap-message-parts__text"}
+            data-part-kind="text"
+            data-part-id={part.id}
+          >
+            <MarkdownMessage
+              text={isSummaryPart ? summary ?? part.markdown : part.markdown}
+              citations={part.citations?.length ? part.citations : citations}
+              onEvidenceClick={props.onOpenEvidence}
             />
-          );
-        }
-        const part = unit.part;
-        if (part.type === "text") {
-          if (!part.markdown.trim()) return null;
-          if (analysisPart?.id === part.id) return (
-            <section key={unit.key} className="farmap-response__analysis" aria-label="补充分析" data-part-kind="text" data-part-id={part.id}>
-              <MarkdownMessage text={part.markdown} citations={part.citations?.length ? part.citations : citations} onEvidenceClick={props.onOpenEvidence} />
-            </section>
-          );
-          const isSummaryPart = summaryPart?.id === part.id;
-          return (
-            <div
-              key={unit.key}
-              className={isSummaryPart ? "farmap-response__summary" : "farmap-message-parts__text"}
-              data-part-kind="text"
-              data-part-id={part.id}
-            >
-              <MarkdownMessage
-                text={isSummaryPart ? summary ?? part.markdown : part.markdown}
-                citations={part.citations?.length ? part.citations : citations}
-                onEvidenceClick={props.onOpenEvidence}
-              />
-            </div>
-          );
-        }
-        if (part.type === "thinking") return <ThinkingPart key={unit.key} part={part} pending={props.pending} />;
-        if (part.type === "tool_call") return <ToolPart key={unit.key} part={part} />;
-        return <FollowUpsPart key={unit.key} part={part} onPrompt={props.onPrompt} />;
+          </div>
+        );
       })}
-      {props.error && <StreamError message={props.error} />}
-      {missingLegacyBlocks.length > 0 && (
-        <AgentUiBlocks blocks={missingLegacyBlocks} {...blockActionProps(props)} busy={props.busy} />
-      )}
       {analysis && !analysisPart && <section className="farmap-response__analysis" aria-label="补充分析">
         <MarkdownMessage text={analysis} citations={citations} onEvidenceClick={props.onOpenEvidence} />
       </section>}
+
+      {evidenceBlocks.length > 0 && (
+        <AgentUiBlocks
+          blocks={evidenceBlocks}
+          {...blockActionProps(props)}
+          busy={props.busy}
+        />
+      )}
+
+      {hitlBlocks.length > 0 && (
+        <div className="farmap-hitl-dock" aria-label="待确认与审批操作">
+          <AgentUiBlocks
+            blocks={hitlBlocks}
+            {...blockActionProps(props)}
+            busy={props.busy}
+          />
+        </div>
+      )}
+
+      {props.error && <StreamError message={props.error} />}
+      {followUpParts.map((part, idx) => <FollowUpsPart key={`follow-${idx}`} part={part} onPrompt={props.onPrompt} />)}
     </div>
   );
 }

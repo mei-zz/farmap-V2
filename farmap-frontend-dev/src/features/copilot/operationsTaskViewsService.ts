@@ -3,6 +3,7 @@ import { req } from "@/utils/reqeust";
 export type OperationsTaskViewMode = "tasks" | "calendar" | "records";
 
 export type OperationsTaskStatus =
+  | "BLOCKED"
   | "OPEN"
   | "ASSIGNED"
   | "IN_PROGRESS"
@@ -116,7 +117,8 @@ function assertMutationSuccess(response: ApiResult<unknown> | undefined, fallbac
 function normalizeStatus(value: unknown): OperationsTaskStatus {
   const status = text(value)?.toUpperCase();
   if (
-    status === "OPEN"
+    status === "BLOCKED"
+    || status === "OPEN"
     || status === "ASSIGNED"
     || status === "IN_PROGRESS"
     || status === "COMPLETED"

@@ -320,11 +320,16 @@ function ParcelOverview({ block, ...actions }: ContentProps) {
   </div>;
 }
 
-const actionCards = new Set<BlockComponentType>(["FarmPlanCard", "FertilizerPlanCard", "IrrigationPlanCard", "FarmCalendarCard",
-  "FarmTaskList", "ClarificationForm", "ConfirmationCard", "ApprovalCard", "TaskProgressCard", "FeedbackCard", "FarmRecommendationCard", "OperationTaskCard", "OperationsQueryCard", "ActionChecklistCard", "WorkspaceNavigationCard"]);
+const actionCards = new Set<BlockComponentType>(["FarmPlanCard", "FertilizerPlanCard", "IrrigationPlanCard",
+  "ClarificationForm", "ConfirmationCard", "ApprovalCard", "TaskProgressCard", "FeedbackCard", "ActionChecklistCard",
+  "MemoryProposalCard", "WorkspaceNavigationCard"]);
 const analysisCards = new Set<BlockComponentType>(["CropGrowthChart", "WeatherTrendChart", "SoilTrendChart", "ParcelCompareChart", "FarmAnalyticsCard",
   "DiagnosisCard", "PestDiagnosisCard", "RiskAlertCard", "DiagnosisEvidenceCard", "EvidenceCard", "ExpertReviewCard", "FarmMapCard", "SpatialMapCard", "FarmMaturityCard", "FarmAdviceCard",
-  "SprayWeatherWindowCard", "PestComparisonCard", "EChartsAnalyticsCard", "ComparisonMatrixCard"]);
+  "PlumPhenologyTimeline", "SprayWeatherWindowCard", "PestComparisonCard", "EChartsAnalyticsCard", "ComparisonMatrixCard", "OperationsQueryCard", "FarmRecommendationCard", "OperationTaskCard", "FarmCalendarCard", "FarmTaskList"]);
+const expandableCards = new Set<BlockComponentType>([
+  "PlumPhenologyTimeline", "SprayWeatherWindowCard", "OperationsQueryCard", "ComparisonMatrixCard",
+  "SpatialMapCard", "FarmMapCard", "FarmMaturityCard", "EChartsAnalyticsCard", "FarmPlanCard", "ActionChecklistCard",
+]);
 
 function TaskQuery({ block, onOpenDetail }: ContentProps) {
   const scope = block.data;
@@ -484,9 +489,10 @@ const registry: Record<BlockComponentType, { content: (props: ContentProps) => R
   FarmOperationChecklist: { content: DataRows, icon: ListChecks },
 };
 
-function AgentUiCard({ block, ...actions }: ContentProps) {
-  const [expanded, setExpanded] = useState(true);
+function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps & { defaultExpanded?: boolean }) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [large, setLarge] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [batchPending, setBatchPending] = useState(false);
   const [batchError, setBatchError] = useState("");
   const [batchRuns, setBatchRuns] = useState<AgentRun[]>([]);
@@ -543,14 +549,21 @@ function AgentUiCard({ block, ...actions }: ContentProps) {
         }}
       />
     </section>}
-    {block.evidenceIds.length > 0 && <div className="farmap-block__evidence" aria-label="证据来源">
-      <span>证据</span>
-      {block.evidenceIds.map((evidenceId) => <button key={evidenceId} type="button" disabled={!actions.onOpenEvidence}
-        onClick={() => actions.onOpenEvidence?.(evidenceId)}>查看证据 {evidenceId}</button>)}
-    </div>}
-    {block.componentType !== "WeatherCard" && block.provenance.length > 0 && <details className="farmap-block__sources"><summary>查看来源</summary>
-      <ul>{block.provenance.map((source, index) => <li key={index}>{source.label}</li>)}</ul>
-    </details>}
+    {sourcesOpen && (block.evidenceIds.length > 0 || (block.componentType !== "WeatherCard" && block.provenance.length > 0)) && (
+      <div className="farmap-block__sources-popover" role="region" aria-label="数据依据与来源">
+        {block.evidenceIds.length > 0 && (
+          <div className="farmap-block__evidence-chips">
+            {block.evidenceIds.map((evidenceId) => (
+              <button key={evidenceId} type="button" disabled={!actions.onOpenEvidence}
+                onClick={() => actions.onOpenEvidence?.(evidenceId)}>证据 {evidenceId}</button>
+            ))}
+          </div>
+        )}
+        {block.componentType !== "WeatherCard" && block.provenance.length > 0 && (
+          <ul>{block.provenance.map((source, index) => <li key={index}>{source.label}</li>)}</ul>
+        )}
+      </div>
+    )}
     {simpleActions.length > 0 && <div className="farmap-block__actions">
       {simpleActions.map((action, index) => (
         <button key={index} type="button" onClick={() => dispatch(action)}
@@ -561,22 +574,99 @@ function AgentUiCard({ block, ...actions }: ContentProps) {
       ))}
     </div>}
   </div>;
-  return <article className={`farmap-block farmap-block--${level}`} data-status={block.status} data-block-type={block.componentType}>
-    <header className="farmap-block__heading">
-      <span className="farmap-block__icon"><Icon size={17} /></span><h3>{block.title}</h3>
-      {block.status !== "ready" && <span className="farmap-block__tag">{blockStatus[block.status]}</span>}
-      {((block.componentType === "FarmMaturityCard" && (!block.data?.runId || block.data.kind === "MATURITY")) || block.componentType === "ComparisonMatrixCard" || block.componentType === "SpatialMapCard" || !!block.data?.series?.length || !!block.data?.locations?.length || !!block.data?.boundary?.length || block.actions.some((action) => action.type === "expand")) && <button type="button" className="farmap-block__icon-button" aria-label="展开分析视图" onClick={() => setLarge(true)}><Maximize2 size={15} /></button>}
-      <button type="button" className="farmap-block__icon-button" aria-expanded={expanded} aria-label={expanded ? "收起组件" : "展开组件"} onClick={() => setExpanded(!expanded)}><ChevronDown size={16} /></button>
-    </header>
-    {expanded && !large && content}
-    {large && <Modal open title={block.title} onCancel={() => setLarge(false)} footer={null} width="100%"
-      className="farmap-block-modal" style={{ top: 0, maxWidth: "100vw", margin: 0, paddingBottom: 0 }}>
-      {content}
-    </Modal>}
-  </article>;
+  const totalSources = block.evidenceIds.length + (block.componentType !== "WeatherCard" ? block.provenance.length : 0);
+  const canExpandSide = expandableCards.has(block.componentType)
+    || !!block.data?.series?.length
+    || !!block.data?.locations?.length
+    || !!block.data?.boundary?.length
+    || block.actions.some((action) => action.type === "expand");
+
+  return <>
+    <article
+      className={`farmap-block farmap-block--${level} ${!expanded ? "is-collapsed" : ""}`}
+      data-status={block.status}
+      data-block-type={block.componentType}
+    >
+      <header
+        className="farmap-block__heading"
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpanded((prev) => !prev); } }}
+      >
+        <span className="farmap-block__icon"><Icon size={16} /></span>
+        <div className="farmap-block__title-wrap">
+          <h3>{block.title}</h3>
+          {!expanded && block.summary && <span className="farmap-block__inline-summary">{block.summary}</span>}
+        </div>
+        {block.status !== "ready" && <span className="farmap-block__tag">{blockStatus[block.status]}</span>}
+        {totalSources > 0 && (
+          <button
+            type="button"
+            className={`farmap-block__source-pill ${sourcesOpen ? "is-open" : ""}`}
+            aria-label={`查看 ${totalSources} 条依据来源`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!expanded) setExpanded(true);
+              setSourcesOpen((prev) => !prev);
+            }}
+          >
+            <span className="farmap-source-stack" aria-hidden="true">
+              <i /><i />
+            </span>
+            <span>{totalSources} 条依据</span>
+          </button>
+        )}
+        {canExpandSide && (
+          <button
+            type="button"
+            className={`farmap-block__icon-button ${large ? "is-active" : ""}`}
+            aria-label="右侧分栏预览"
+            title="右侧分栏预览"
+            onClick={(e) => { e.stopPropagation(); setLarge((prev) => !prev); }}
+          >
+            <Maximize2 size={14} />
+          </button>
+        )}
+        <button
+          type="button"
+          className={`farmap-block__icon-button farmap-block__chevron ${expanded ? "is-expanded" : ""}`}
+          aria-expanded={expanded}
+          aria-label={expanded ? "收起组件" : "展开组件"}
+          onClick={(e) => { e.stopPropagation(); setExpanded((prev) => !prev); }}
+        >
+          <ChevronDown size={15} />
+        </button>
+      </header>
+      {expanded && content}
+    </article>
+    {large && (
+      <aside className="farmap-side-preview" role="complementary" aria-label={`分栏预览：${block.title}`}>
+        <div className="farmap-side-preview__header">
+          <div className="farmap-side-preview__title">
+            <span className="farmap-block__icon"><Icon size={16} /></span>
+            <strong>{block.title}</strong>
+          </div>
+          <button type="button" className="farmap-side-preview__close" onClick={() => setLarge(false)} aria-label="关闭分栏预览">关闭 ✕</button>
+        </div>
+        <div className="farmap-side-preview__body farmap-block--large">
+          {content}
+        </div>
+      </aside>
+    )}
+  </>;
 }
 
 export function AgentUiBlocks({ blocks, ...actions }: BlockActions & { blocks: AgentUiBlock[] }) {
   if (!blocks.length) return null;
-  return <div className="farmap-blocks">{blocks.map((block) => <AgentUiCard key={block.blockId} block={block} {...actions} />)}</div>;
+  return (
+    <div className="farmap-blocks">
+      {blocks.map((block, index) => {
+        const isHitl = actionCards.has(block.componentType);
+        const defaultExpanded = isHitl || index === 0;
+        return <AgentUiCard key={block.blockId} block={block} defaultExpanded={defaultExpanded} {...actions} />;
+      })}
+    </div>
+  );
 }
