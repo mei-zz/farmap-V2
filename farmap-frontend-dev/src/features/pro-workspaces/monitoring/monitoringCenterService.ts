@@ -134,6 +134,11 @@ export function formatFieldLabel(fieldId?: string): string {
   if (f === "field-wushan-plum-core-east") return "巫山脆李东坡核心区";
   if (f === "field-wushan-plum-core-west") return "巫山脆李西坡主产区";
   if (/^field-[0-9a-f-]{16,}$/i.test(f)) return "示范监测片区";
+  if (f.startsWith("field-wushan-plum-central")) return "L-03 巫山脆李中部监测区";
+  if (f.startsWith("field-wushan-plum-east")) return "L-04 巫山脆李东部监测区";
+  if (f.startsWith("field-wushan-plum-south")) return "L-05 巫山脆李南部监测区";
+  if (f.startsWith("field-wushan-plum-north")) return "L-06 巫山脆李北部监测区";
+  if (f.startsWith("field-")) return "示范监测地块";
   return f;
 }
 

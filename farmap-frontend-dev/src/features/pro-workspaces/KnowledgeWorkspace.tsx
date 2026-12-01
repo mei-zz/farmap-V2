@@ -1,3 +1,4 @@
+import sampleLeafDemoUrl from "@/assets/demo/diagnosis-camera-chlorosis.png";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { Popover } from "antd";
@@ -423,6 +424,22 @@ export default function KnowledgeWorkspace() {
             >
               <Camera size={16} />
               <span>以图搜知识</span>
+            </button>
+            <button
+              type="button"
+              className="kc-camera-trigger"
+              style={{ background: "rgba(23, 107, 77, 0.08)", color: "#176b4d" }}
+              title="一键加载内置脆李黄化示范病叶图体验多模态图搜"
+              onClick={async () => {
+                try {
+                  const resp = await fetch(sampleLeafDemoUrl);
+                  const blob = await resp.blob();
+                  const file = new File([blob], "wushan-plum-chlorosis-demo.png", { type: blob.type || "image/png" });
+                  await handleImagePicked(file);
+                } catch {}
+              }}
+            >
+              <span>示例病叶图</span>
             </button>
             {searchMode ? (
               <button type="button" className="kc-search-back" onClick={exitSearch}>

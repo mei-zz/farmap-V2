@@ -553,9 +553,9 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
       <div className="farmap-block__sources-popover" role="region" aria-label="数据依据与来源">
         {block.evidenceIds.length > 0 && (
           <div className="farmap-block__evidence-chips">
-            {block.evidenceIds.map((evidenceId) => (
+            {block.evidenceIds.map((evidenceId, idx) => (
               <button key={evidenceId} type="button" disabled={!actions.onOpenEvidence}
-                onClick={() => actions.onOpenEvidence?.(evidenceId)}>证据 {evidenceId}</button>
+                onClick={() => actions.onOpenEvidence?.(evidenceId)}>依据 #{idx + 1}</button>
             ))}
           </div>
         )}

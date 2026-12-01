@@ -140,7 +140,7 @@ type RuntimeActivity = {
 const COPILOT_ROUTE_TIMEOUT_MS = 12000;
 const COPILOT_COMMAND_TIMEOUT_MS = 15000;
 const COPILOT_MODEL_TIMEOUT_MS = 9000;
-const COPILOT_CHAT_TIMEOUT_MS = 45000;
+const COPILOT_CHAT_TIMEOUT_MS = 90000;
 const INSPECTION_IDLE_TIMEOUT_MS = 120_000;
 const ACTIVE_DIAGNOSIS_KEY = "farmap.copilot.active-diagnosis";
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -2215,13 +2215,13 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   const splitWorkspace = Boolean(activeAnalysis);
   const chatContent = <div ref={workspaceChat} className={`farmap-copilot-workspace ${hasConversation || splitWorkspace ? "has-conversation" : "is-empty"}`}>
     <div className="farmap-copilot-workspace__toolbar">{drawerTitle}</div>
-    {!hasConversation && !conversationHistoryOpen && !splitWorkspace && <div className="farmap-copilot-workspace__welcome"><span className="farmap-copilot-workspace__mark"><Sprout size={23} strokeWidth={1.7} /></span><h1>你的农事智能助手</h1><p>了解农场、分析作物、制定农事计划，让农业管理更简单。</p></div>}
+    {!hasConversation && !conversationHistoryOpen && !splitWorkspace && <div className="farmap-copilot-workspace__welcome"><span className="farmap-copilot-workspace__mark"><Sprout size={23} strokeWidth={1.7} /></span><h1>巫山脆李 AI 农艺大脑</h1><p>接入实时气象、农艺本体图谱与施药安全红线引擎，让每一项农事决策都有据可查、可控可落地。</p></div>}
     {workspaceBody}
     {!hasConversation && !conversationHistoryOpen && !splitWorkspace && <div className="farmap-copilot-workspace__suggestions">{[
-      { title: "查看农场情况", icon: <Map size={17} /> },
-      { title: "作物问题诊断", icon: <Bug size={17} /> },
-      { title: "制定农事计划", icon: <CalendarDays size={17} /> },
-      { title: "农业气象分析", icon: <CloudSun size={17} /> },
+      { title: "【红线拦截】L-01 今日能打酸性杀菌剂吗", icon: <Bug size={17} />, prompt: "L-01地块今天能不能喷一点多菌灵或者酸性杀菌剂防病？" },
+      { title: "【DAG 门控排期】起草 L-02 防控分阶段方案", icon: <CalendarDays size={17} />, prompt: "请帮我起草一份 L-02 地块的病虫防控分阶段方案：先巡园排查越冬虫卵，再根据天气安排一次清园施药，7 天后复查效果。" },
+      { title: "【记忆自动回写】登记绿色认证与采收期", icon: <Sprout size={17} />, prompt: "我们果园已经通过绿色食品认证，明年脆李预计在 2027年7月20日 左右开摘，请帮我记一下。" },
+      { title: "【气象窗口】查看未来 72 小时施药适宜度", icon: <CloudSun size={17} />, prompt: "查看 L-01 地块未来 72 小时气象与施药适宜度窗口，近期降雨对清园排水有什么影响？" },
       { title: "成熟度分布", icon: <Sprout size={17} />, prompt: farmMaturityPrompt },
       { title: "查看本周任务", icon: <CalendarDays size={17} />, prompt: "查看本周所有农事任务" },
     ].map(({ title, icon, prompt }) => <button type="button" key={title} onClick={() => setDraft(prompt ?? title)}><span className="farmap-copilot-workspace__suggestion-icon">{icon}</span><span>{title}</span><span className="farmap-copilot-workspace__suggestion-arrow">↗</span></button>)}</div>}

@@ -409,7 +409,7 @@ function TaskCalendar({ tasks, anchor, mode, onModeChange, onNavigate, onToday, 
     <header className="farmap-ops-view__calendar-head">
       <div>
         <h4>{title}</h4>
-        <p>计划、开始和完成日期均按 Asia/Shanghai 时间显示。</p>
+        <p>计划、开始和完成日期均按北京时间显示。</p>
       </div>
       <div className="farmap-ops-view__calendar-controls">
         <div className="farmap-ops-view__segmented" role="group" aria-label="日历显示方式">

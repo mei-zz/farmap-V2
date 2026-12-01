@@ -117,12 +117,29 @@ export function SprayWeatherWindowCard({ block }: { block: AgentUiBlock }) {
     ? Math.max(...info.windows.map((w) => w.rain ?? 0))
     : undefined;
   const todaySpray = workDays[0]?.spray;
-  const kpiLevel = todaySpray?.status === "SUITABLE" ? "good"
-    : todaySpray?.status === "CAUTION" ? "warn"
-    : todaySpray?.status === "UNSUITABLE" ? "bad"
-    : topWindow ? scoreLevel(topWindow.score) : "warn";
-  const kpiRatingLabel = todaySpray?.label
-    || (kpiLevel === "good" ? "适宜作业" : kpiLevel === "bad" ? "不宜施药" : "谨慎作业");
+  const rawScoreLevel = topWindow ? scoreLevel(topWindow.score) : "caution";
+  const mappedScoreKpi = rawScoreLevel === "suitable" ? "good" : rawScoreLevel === "unsuitable" ? "bad" : "warn";
+  const todayLevel = todaySpray?.level?.toUpperCase();
+  const kpiLevel = todayLevel === "SUITABLE" || todayLevel === "RECOMMENDED" ? "good"
+    : todayLevel === "UNSUITABLE" || todayLevel === "AVOID" ? "bad"
+    : todayLevel === "CAUTION" ? "warn"
+    : mappedScoreKpi;
+  const kpiRatingLabel = kpiLevel === "good" ? "适宜作业" : kpiLevel === "bad" ? "不宜施药" : "谨慎作业";
+  const decisionLabels: Record<string, string> = {
+    INSUFFICIENT_DATA: "标签/认证待核验（仅作气象参考）",
+    DO_NOT_SPRAY: "不宜施药",
+    SPRAY_WITH_CAUTION: "谨慎施药（须核验标签）",
+    SAFE_TO_SPRAY: "气象适宜施药",
+    BLOCKED: "触发安全红线已拦截",
+    CAUTION: "谨慎作业",
+    SUITABLE: "适宜作业",
+  };
+  const decisionText = info.operationDecision
+    ? (decisionLabels[info.operationDecision.toUpperCase()] ?? info.operationDecision)
+    : undefined;
+  const sourceText = info.source
+    ? (/open-meteo/i.test(info.source) ? "Open-Meteo 气象" : info.source)
+    : undefined;
 
   return <section className="farmap-spray-weather" aria-label="未来农事作业气象窗口">
     <div className="farmap-spray-weather__kpis" aria-label="今日气象核心结论">
@@ -192,11 +209,11 @@ export function SprayWeatherWindowCard({ block }: { block: AgentUiBlock }) {
       </div>
     </details> : <p>关键气象字段不足，暂无法评分。</p>}
 
-    {(info.operationDecision || info.phiDays !== undefined || info.verifiedProductName) && <dl className="farmap-spray-weather__decision">
-      {info.operationDecision && <div><dt>作业判定</dt><dd>{info.operationDecision}</dd></div>}
+    {(decisionText || info.phiDays !== undefined || info.verifiedProductName) && <dl className="farmap-spray-weather__decision">
+      {decisionText && <div><dt>作业判定</dt><dd>{decisionText}</dd></div>}
       {info.verifiedProductName && <div><dt>已核验药剂</dt><dd>{info.verifiedProductName}</dd></div>}
       {info.phiDays !== undefined && <div><dt>安全间隔期</dt><dd>{info.phiDays} 天</dd></div>}
     </dl>}
-    {info.source && <small>气象来源 {info.source} · 北京时间</small>}
+    {sourceText && <small>气象来源 {sourceText} · 北京时间</small>}
   </section>;
 }

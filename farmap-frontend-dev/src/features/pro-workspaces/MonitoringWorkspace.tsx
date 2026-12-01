@@ -262,7 +262,7 @@ export default function MonitoringWorkspace() {
     <main className="mc-page">
       <header className="mc-header">
         <div className="mc-header-left">
-          <span className="mc-eyebrow">Agronomy Alerts & Operations Execution</span>
+          <span className="mc-eyebrow">农情预警与农事执行中枢</span>
           <div className="mc-title-row">
             <h1>农情预警与农事执行中心</h1>
             <span className="mc-farm-badge">{farmLabel}</span>
@@ -490,7 +490,17 @@ export default function MonitoringWorkspace() {
                       <div className="mc-rule-head">
                         <span>{rule.judgement}</span>
                         <span className="mc-pill is-caution">
-                          {rule.signalKey} {rule.operator ?? ""} {rule.thresholdValue ?? ""} {rule.unit ?? ""}
+                          {({
+                            rainfall_24h: "24小时降雨",
+                            rainfall_14d: "14天累计降雨",
+                            rain_probability: "降雨概率",
+                            wind_speed: "风速",
+                            temperature_min: "最低气温",
+                            temperature_max: "最高气温",
+                            humidity: "空气湿度",
+                            spray_interval_days: "施药间隔期",
+                            phi_days: "采前安全间隔",
+                          } as Record<string, string>)[rule.signalKey ?? ""] ?? rule.signalKey} {rule.operator ?? ""} {rule.thresholdValue ?? ""} {rule.unit ?? ""}
                         </span>
                       </div>
                       {rule.recommendation && <p>{rule.recommendation}</p>}
@@ -502,8 +512,8 @@ export default function MonitoringWorkspace() {
               {/* Reserved Hardware Extension Slots */}
               <section className="mc-card">
                 <div className="mc-card-head">
-                  <h2><Cpu size={16} /> 未来物联网硬件扩展预留位</h2>
-                  <span className="mc-pill is-info">待接入硬件</span>
+                  <h2><Cpu size={16} /> 物联感知扩展接口</h2>
+                  <span className="mc-pill is-info">支持即插即用</span>
                 </div>
                 <div className="mc-iot-reserve">
                   <div className="mc-iot-slot">

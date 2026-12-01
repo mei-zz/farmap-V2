@@ -167,9 +167,9 @@ export function PlumPhenologyTimeline({ block }: Props) {
       <AlertTriangle size={16} aria-hidden="true" />
       <div>
         <strong>物候记录存在冲突</strong>
-        <span>地块登记 {phase.registered ?? "缺失"}，历法/积温推算 {phase.seasonal ?? "缺失"}。请现场复核。</span>
+        <span>地块登记 {(registeredIndex >= 0 ? stages[registeredIndex]?.label : phase.registered) ?? "缺失"}，历法/积温推算 {(seasonalIndex >= 0 ? stages[seasonalIndex]?.label : phase.seasonal) ?? "缺失"}。请现场复核。</span>
       </div>
-      {fieldId && target && <button type="button" disabled={submitting}
+      {fieldId && target && <button type="button" className="farmap-phenology__calibrate" disabled={submitting}
         onClick={() => void calibrate(fieldId, phase.expectedRegisteredStage, target)}>
         {submitting ? "正在校准…" : "一键校准地块物候"}
       </button>}
@@ -212,6 +212,6 @@ export function PlumPhenologyTimeline({ block }: Props) {
     </div>
 
     {!current && phase.current && <p role="status">当前阶段“{phase.current}”不在已配置的十期物候轴中，请核对基础资料。</p>}
-    {(phase.registered || phase.seasonal) && <p className="farmap-phenology__note">地块登记 {phase.registered ?? "缺失"} · 历法参考 {phase.seasonal ?? "缺失"}</p>}
+    {(phase.registered || phase.seasonal) && <p className="farmap-phenology__note">地块登记 {(registeredIndex >= 0 ? stages[registeredIndex]?.label : phase.registered) ?? "缺失"} · 历法参考 {(seasonalIndex >= 0 ? stages[seasonalIndex]?.label : phase.seasonal) ?? "缺失"}</p>}
   </section>;
 }

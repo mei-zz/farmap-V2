@@ -202,7 +202,8 @@ function CollapsibleProcessStrip({
   toolParts: MessageToolCallPart[];
   pending: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(pending);
+  useEffect(() => { setOpen(pending); }, [pending]);
   if (!thinkingParts.length && !toolParts.length) return null;
   const runningTools = toolParts.filter((t) => t.status === "running");
   const doneTools = toolParts.filter((t) => t.status === "done");

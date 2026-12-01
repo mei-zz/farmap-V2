@@ -172,7 +172,13 @@ export default function Layout() {
             <Select aria-label="当前农场" className="agent-shell__farm-select" value={farmId} placeholder="暂无农场"
               options={farms.map(({ id, name }) => ({ value: id, label: name }))} onChange={chooseFarm} />
             <Select aria-label="当前地块" className="agent-shell__field-select" placeholder="全部地块" allowClear
-              value={context.currentField?.id} options={fields.map(({ fieldId, name }) => ({ value: fieldId, label: name }))} onChange={chooseField} />
+              value={context.currentField?.id}
+              options={fields.length > 0
+                ? fields.map(({ fieldId, name }) => ({ value: fieldId, label: name }))
+                : context.currentField?.id
+                  ? [{ value: context.currentField.id, label: context.currentField.name || "当前地块" }]
+                  : []}
+              onChange={chooseField} />
             {context.currentCrop?.name && <span className="agent-shell__scope-label">{context.currentCrop.name}</span>}
           </div>}
         </div>
