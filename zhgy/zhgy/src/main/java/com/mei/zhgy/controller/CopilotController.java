@@ -107,9 +107,30 @@ public class CopilotController {
         return application.revokeMemory(memoryId, actor());
     }
 
+    public record ConfirmMemoryProposalRequest(String editedValue) {}
+
+    @GetMapping(value = "/memory-proposals", produces = "application/json")
+    public List<CopilotMemoryProposalService.ProposalView> listMemoryProposals() {
+        return application.listPendingMemoryProposals(actor());
+    }
+
+    @PostMapping(value = "/memory-proposals/{id}/confirm", produces = "application/json")
+    public CopilotMemoryProposalService.ProposalConfirmation confirmMemoryProposalV2(
+            @PathVariable String id,
+            @RequestBody(required = false) ConfirmMemoryProposalRequest request) {
+        return application.confirmMemoryProposal(id, request == null ? null : request.editedValue(), actor());
+    }
+
+    @PostMapping(value = "/memory-proposals/{id}/ignore", produces = "application/json")
+    public CopilotMemoryProposalService.ProposalView ignoreMemoryProposalV2(@PathVariable String id) {
+        return application.ignoreMemoryProposal(id, actor());
+    }
+
     @PostMapping(value = "/memories/proposals/{proposalId}/confirm", produces = "application/json")
-    public CopilotMemoryProposalService.ProposalConfirmation confirmMemoryProposal(@PathVariable String proposalId) {
-        return application.confirmMemoryProposal(proposalId, actor());
+    public CopilotMemoryProposalService.ProposalConfirmation confirmMemoryProposal(
+            @PathVariable String proposalId,
+            @RequestBody(required = false) ConfirmMemoryProposalRequest request) {
+        return application.confirmMemoryProposal(proposalId, request == null ? null : request.editedValue(), actor());
     }
 
     @PostMapping(value = "/memories/proposals/{proposalId}/ignore", produces = "application/json")

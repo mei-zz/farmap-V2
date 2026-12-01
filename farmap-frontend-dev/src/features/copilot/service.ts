@@ -5,7 +5,7 @@ import { toCopilotContext, type AIContext } from "@/store/aiContext";
 import { useCopilotStore } from "@/store/copilot";
 import type { AgentRun } from "@/features/agent/contract";
 import type { OverviewCopilotContext } from "@/features/overview/copilot/context";
-import type { CopilotChatRequest, CopilotConversationListItem, CopilotConversationView, CopilotMemoryView, CopilotPageContext, CopilotRouteRequest, CopilotRouteResult } from "./contract";
+import type { CopilotChatRequest, CopilotConversationListItem, CopilotConversationView, CopilotMemoryProposalView, CopilotMemoryView, CopilotPageContext, CopilotRouteRequest, CopilotRouteResult } from "./contract";
 import type { DraftTaskPayload } from "./uiBlocks";
 
 const auth = () => ({ Authorization: `Bearer ${permanence.token.useToken()}` });
@@ -206,10 +206,35 @@ export async function revokeCopilotMemory(memoryId: string): Promise<CopilotMemo
   return req.post<Record<string, never>, CopilotMemoryView>(`/api/copilot/memories/${encodeURIComponent(memoryId)}/revoke`, {}, auth());
 }
 
-export async function confirmCopilotMemoryProposal(proposalId: string): Promise<void> {
-  const result = await req.post<Record<string, never>, { proposal?: { status?: string } }>(
-    `/api/copilot/memories/proposals/${encodeURIComponent(proposalId)}/confirm`, {}, auth());
-  if (result.proposal?.status !== "CONFIRMED") throw new Error("Memory proposal was not confirmed");
+export async function listPendingMemoryProposals(): Promise<CopilotMemoryProposalView[]> {
+  const result = await req.get<CopilotMemoryProposalView[]>("/api/copilot/memory-proposals", auth());
+  return Array.isArray(result) ? result : [];
+}
+
+export async function confirmMemoryProposal(proposalId: string, editedValue?: string): Promise<void> {
+  const trimmed = editedValue?.trim();
+  const payload = trimmed ? { editedValue: trimmed } : {};
+  const result = await req.post<{ editedValue?: string }, { status?: string; proposal?: { status?: string } } | undefined>(
+    `/api/copilot/memory-proposals/${encodeURIComponent(proposalId)}/confirm`,
+    payload,
+    auth(),
+  );
+  const status = result?.proposal?.status ?? result?.status;
+  if (status && status !== "CONFIRMED") throw new Error("Memory proposal was not confirmed");
+}
+
+export async function ignoreMemoryProposal(proposalId: string): Promise<void> {
+  const result = await req.post<Record<string, never>, { status?: string; proposal?: { status?: string } } | undefined>(
+    `/api/copilot/memory-proposals/${encodeURIComponent(proposalId)}/ignore`,
+    {},
+    auth(),
+  );
+  const status = result?.proposal?.status ?? result?.status;
+  if (status && status !== "IGNORED") throw new Error("Memory proposal was not ignored");
+}
+
+export async function confirmCopilotMemoryProposal(proposalId: string, editedValue?: string): Promise<void> {
+  return confirmMemoryProposal(proposalId, editedValue);
 }
 
 export async function readCopilotMemoryProposalStatus(proposalId: string): Promise<"CONFIRMED" | "IGNORED" | "PENDING"> {
@@ -219,9 +244,7 @@ export async function readCopilotMemoryProposalStatus(proposalId: string): Promi
 }
 
 export async function ignoreCopilotMemoryProposal(proposalId: string): Promise<void> {
-  const result = await req.post<Record<string, never>, { status?: string }>(
-    `/api/copilot/memories/proposals/${encodeURIComponent(proposalId)}/ignore`, {}, auth());
-  if (result.status !== "IGNORED") throw new Error("Memory proposal was not ignored");
+  return ignoreMemoryProposal(proposalId);
 }
 
 export async function calibrateCopilotPhenology(fieldId: string, expectedRegisteredStage: string | undefined,

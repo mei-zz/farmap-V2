@@ -338,3 +338,263 @@
   border-color: #2d4a3d !important;
   color: #d7e8df !important;
 }
+
+/* ===== MemoryProposalCard (Stage C1) ===== */
+.farmap-memory-proposal {
+  display: grid;
+  gap: 8px;
+}
+.farmap-memory-proposal__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.farmap-memory-proposal__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.farmap-memory-proposal__badge--scope-farm {
+  background: #dff0e6;
+  color: #18573b;
+}
+.farmap-memory-proposal__badge--scope-field {
+  background: #e4f0fb;
+  color: #1f5585;
+}
+.farmap-memory-proposal__badge--scope-user {
+  background: #efeafc;
+  color: #4d358c;
+}
+.farmap-memory-proposal__badge--add {
+  background: #ebf5ef;
+  color: #216143;
+}
+.farmap-memory-proposal__badge--update {
+  background: #fef3dc;
+  color: #935c10;
+}
+.farmap-memory-proposal__badge--expiry {
+  background: #f1f5f2;
+  color: #4f6659;
+  font-weight: 500;
+}
+.farmap-memory-proposal__diff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #fdf8ee;
+  border: 1px solid #f0ddb8;
+  font-size: 12px;
+}
+.farmap-memory-proposal__diff-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.farmap-memory-proposal__diff-label {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.farmap-memory-proposal__diff-item.is-old .farmap-memory-proposal__diff-label {
+  background: #f5e2c4;
+  color: #7d4e12;
+}
+.farmap-memory-proposal__diff-item.is-old .farmap-memory-proposal__diff-value {
+  color: #7a6347;
+  text-decoration: line-through;
+  overflow-wrap: anywhere;
+}
+.farmap-memory-proposal__diff-item.is-new .farmap-memory-proposal__diff-label {
+  background: #d8efe2;
+  color: #165b3d;
+}
+.farmap-memory-proposal__diff-item.is-new .farmap-memory-proposal__diff-value {
+  color: #143b2a;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.farmap-memory-proposal__diff-arrow {
+  flex: none;
+  color: #a16f22;
+}
+.farmap-memory-proposal__text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #172e23;
+  font-weight: 500;
+}
+.farmap-memory-proposal__editor {
+  display: grid;
+  gap: 6px;
+}
+.farmap-memory-proposal__editor textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #2e7d5b;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #172e23;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.farmap-memory-proposal__editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.farmap-memory-proposal__editor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid #d5e2d9;
+  background: #ffffff;
+  color: #3b5547;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.farmap-memory-proposal__editor-btn.is-done {
+  border-color: #2e7d5b;
+  background: #edf6f0;
+  color: #18573b;
+  font-weight: 600;
+}
+.farmap-memory-proposal__quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid #9cc7ae;
+  border-radius: 0 7px 7px 0;
+  background: #f5f9f6;
+  color: #496355;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.farmap-memory-proposal__quote svg {
+  flex: none;
+  margin-top: 2px;
+  color: #5c8a71;
+}
+.farmap-memory-proposal__meta {
+  margin: 0;
+  font-size: 11.5px;
+  color: #6b8074;
+}
+.farmap-memory-proposal__status {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.farmap-memory-proposal__status.is-saved {
+  color: #186442;
+}
+.farmap-memory-proposal__status.is-ignored {
+  color: #6b7d72;
+}
+.farmap-memory-proposal__status.is-failed {
+  color: #b43c35;
+}
+
+[data-theme="dark"] .farmap-memory-proposal__badge--scope-farm {
+  background: #1d3c2e !important;
+  color: #7ee0b2 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__badge--scope-field {
+  background: #1a3247 !important;
+  color: #8cc4f8 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__badge--scope-user {
+  background: #2b2345 !important;
+  color: #c3b0fa !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__badge--add {
+  background: #1a3529 !important;
+  color: #83d9af !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__badge--update {
+  background: #3d2e14 !important;
+  color: #f3c46b !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__badge--expiry {
+  background: #1c2e27 !important;
+  color: #a0bab0 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__diff {
+  background: #241e13 !important;
+  border-color: #4d3b1b !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__diff-item.is-old .farmap-memory-proposal__diff-label {
+  background: #473416 !important;
+  color: #f0c274 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__diff-item.is-old .farmap-memory-proposal__diff-value {
+  color: #bfa988 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__diff-item.is-new .farmap-memory-proposal__diff-label {
+  background: #1c3d2e !important;
+  color: #7ee0b2 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__diff-item.is-new .farmap-memory-proposal__diff-value {
+  color: #e6f4ec !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__diff-arrow {
+  color: #e2b15a !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__text {
+  color: #e6f0ea !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__editor textarea {
+  background: #111d18 !important;
+  border-color: #3ea075 !important;
+  color: #e6f0ea !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__editor-btn {
+  background: #1a2c24 !important;
+  border-color: #2c463b !important;
+  color: #cfe0d6 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__editor-btn.is-done {
+  background: #1d3b2e !important;
+  border-color: #3ea075 !important;
+  color: #84dfb3 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__quote {
+  background: #13211c !important;
+  border-left-color: #388864 !important;
+  color: #a9c4b5 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__meta {
+  color: #8ea89a !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__status.is-saved {
+  color: #7ee0b2 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__status.is-ignored {
+  color: #93aba0 !important;
+}
+[data-theme="dark"] .farmap-memory-proposal__status.is-failed {
+  color: #f49792 !important;
+}

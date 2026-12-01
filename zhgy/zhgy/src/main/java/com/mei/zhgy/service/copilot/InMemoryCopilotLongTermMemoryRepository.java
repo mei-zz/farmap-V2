@@ -19,21 +19,24 @@ public class InMemoryCopilotLongTermMemoryRepository implements CopilotLongTermM
 
     @Override
     public synchronized Optional<CopilotLongTermMemory> findActiveBySemantic(Long userId, CopilotMemoryCandidate candidate) {
-        return memories.values().stream().filter(memory -> memory.getStatus() == CopilotMemoryStatus.ACTIVE)
+        Instant now = Instant.now();
+        return memories.values().stream().filter(memory -> isActiveNotExpired(memory, now))
                 .filter(memory -> java.util.Objects.equals(memory.getUserId(), userId)).filter(memory -> same(memory, candidate)).findFirst().map(this::copy);
     }
 
     @Override
     public synchronized List<CopilotLongTermMemory> findActiveByKey(Long userId, CopilotMemoryCandidate candidate) {
-        return memories.values().stream().filter(memory -> memory.getStatus() == CopilotMemoryStatus.ACTIVE)
+        Instant now = Instant.now();
+        return memories.values().stream().filter(memory -> isActiveNotExpired(memory, now))
                 .filter(memory -> java.util.Objects.equals(memory.getUserId(), userId)).filter(memory -> sameKey(memory, candidate)).map(this::copy).toList();
     }
 
     @Override
     public synchronized List<CopilotLongTermMemory> findActive(Long userId, List<ScopeRef> scopes, int limit) {
+        Instant now = Instant.now();
         List<CopilotLongTermMemory> result = new ArrayList<>();
         for (ScopeRef scope : scopes) {
-            memories.values().stream().filter(memory -> memory.getStatus() == CopilotMemoryStatus.ACTIVE)
+            memories.values().stream().filter(memory -> isActiveNotExpired(memory, now))
                     .filter(memory -> java.util.Objects.equals(memory.getUserId(), userId))
                     .filter(memory -> memory.getScope() == scope.scope() && java.util.Objects.equals(memory.getScopeId(), scope.scopeId()))
                     .sorted(Comparator.comparing(CopilotLongTermMemory::getUpdatedAt).reversed()).forEach(memory -> {
@@ -63,7 +66,21 @@ public class InMemoryCopilotLongTermMemoryRepository implements CopilotLongTermM
         return Optional.of(copy(memory));
     }
 
+    private boolean isActiveNotExpired(CopilotLongTermMemory memory, Instant now) {
+        return memory.getStatus() == CopilotMemoryStatus.ACTIVE
+                && (memory.getExpiresAt() == null || memory.getExpiresAt().isAfter(now));
+    }
+
     private boolean same(CopilotLongTermMemory memory, CopilotMemoryCandidate candidate) { return sameKey(memory, candidate) && java.util.Objects.equals(memory.getValue(), candidate.getValue()); }
     private boolean sameKey(CopilotLongTermMemory memory, CopilotMemoryCandidate candidate) { return memory.getScope() == candidate.getScope() && java.util.Objects.equals(memory.getScopeId(), candidate.getScopeId()) && java.util.Objects.equals(memory.getKey(), candidate.getKey()); }
-    private CopilotLongTermMemory copy(CopilotLongTermMemory memory) { return CopilotLongTermMemory.builder().memoryId(memory.getMemoryId()).userId(memory.getUserId()).scope(memory.getScope()).scopeId(memory.getScopeId()).type(memory.getType()).key(memory.getKey()).value(memory.getValue()).displayText(memory.getDisplayText()).status(memory.getStatus()).sourceConversationId(memory.getSourceConversationId()).sourceTurnId(memory.getSourceTurnId()).createdAt(memory.getCreatedAt()).updatedAt(memory.getUpdatedAt()).version(memory.getVersion()).supersedesMemoryId(memory.getSupersedesMemoryId()).build(); }
+    private CopilotLongTermMemory copy(CopilotLongTermMemory memory) {
+        return CopilotLongTermMemory.builder().memoryId(memory.getMemoryId()).userId(memory.getUserId())
+                .scope(memory.getScope()).scopeId(memory.getScopeId()).type(memory.getType()).key(memory.getKey())
+                .value(memory.getValue()).displayText(memory.getDisplayText()).status(memory.getStatus())
+                .sourceConversationId(memory.getSourceConversationId()).sourceTurnId(memory.getSourceTurnId())
+                .createdAt(memory.getCreatedAt()).updatedAt(memory.getUpdatedAt()).version(memory.getVersion())
+                .supersedesMemoryId(memory.getSupersedesMemoryId()).structuredJson(memory.getStructuredJson())
+                .evidenceQuote(memory.getEvidenceQuote()).confidence(memory.getConfidence())
+                .expiresAt(memory.getExpiresAt()).build();
+    }
 }

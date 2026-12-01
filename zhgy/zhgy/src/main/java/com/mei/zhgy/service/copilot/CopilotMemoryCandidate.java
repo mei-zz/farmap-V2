@@ -6,6 +6,9 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
+import java.time.Instant;
+
 /** Deterministically extracted candidate; it is never written without server validation. */
 @Data
 @Builder
@@ -19,4 +22,8 @@ public class CopilotMemoryCandidate {
     private String key;
     private String value;
     private String displayText;
+    private String structuredJson;
+    private String evidenceQuote;
+    private BigDecimal confidence;
+    private Instant expiresAt;
 }

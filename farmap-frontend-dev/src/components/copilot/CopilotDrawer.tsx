@@ -38,8 +38,8 @@ import {
   searchHistoricalCases,
 } from "@/features/copilot/commandService";
 import { getOverviewCopilotContextLabel } from "@/features/overview/copilot/context";
-import { createCopilotConversation, createCopilotRequest, deleteCopilotConversation, getCopilotConversationId, listCopilotConversations, listCopilotMemories, loadCopilotConversation, pinCopilotConversation, renameCopilotConversation, resumeCopilotConversation, revokeCopilotMemory, routeCopilot } from "@/features/copilot/service";
-import type { CopilotConversationListItem, CopilotConversationView, CopilotMemoryView, CopilotResponseMetadata, CopilotResponseMode } from "@/features/copilot/contract";
+import { confirmMemoryProposal, createCopilotConversation, createCopilotRequest, deleteCopilotConversation, getCopilotConversationId, ignoreMemoryProposal, listCopilotConversations, listCopilotMemories, listPendingMemoryProposals, loadCopilotConversation, pinCopilotConversation, renameCopilotConversation, resumeCopilotConversation, revokeCopilotMemory, routeCopilot } from "@/features/copilot/service";
+import type { CopilotConversationListItem, CopilotConversationView, CopilotMemoryProposalView, CopilotMemoryView, CopilotResponseMetadata, CopilotResponseMode } from "@/features/copilot/contract";
 import type { CopilotRouteResult } from "@/features/copilot/contract";
 import { toCopilotContext, type AIContext } from "@/store/aiContext";
 import { cropDisplayName, growthStageDisplayName } from "@/features/farm/labels";
@@ -366,6 +366,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   const [queueing, setQueueing] = useState(false);
   const [queueNotice, setQueueNotice] = useState("");
   const [memories, setMemories] = useState<CopilotMemoryView[]>([]);
+  const [pendingProposals, setPendingProposals] = useState<CopilotMemoryProposalView[]>([]);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryRevision, setMemoryRevision] = useState(0);
   const handledMemoryMutations = useRef(new Set<string>());
@@ -590,12 +591,27 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     if (!isOpen) return;
     let active = true;
     setMemoryLoading(true);
-    void listCopilotMemories(memoryFarmId, memoryFieldId)
-      .then((items) => { if (active) setMemories(items.filter((item) => item.status === "ACTIVE")); })
-      .catch(() => { if (active) setMemories([]); })
+    void Promise.all([
+      listCopilotMemories(memoryFarmId, memoryFieldId).catch(() => [] as CopilotMemoryView[]),
+      listPendingMemoryProposals().catch(() => [] as CopilotMemoryProposalView[]),
+    ])
+      .then(([memoryItems, proposalItems]) => {
+        if (!active) return;
+        setMemories(memoryItems.filter((item) => item.status === "ACTIVE"));
+        setPendingProposals(proposalItems.filter((item) => !item.status || item.status === "PENDING"));
+      })
       .finally(() => { if (active) setMemoryLoading(false); });
     return () => { active = false; };
   }, [memoryFarmId, memoryFieldId, memoryRevision, isOpen]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onMemoryUpdated = () => {
+      setMemoryRevision((value) => value + 1);
+    };
+    window.addEventListener("farmap:memory-updated", onMemoryUpdated);
+    return () => window.removeEventListener("farmap:memory-updated", onMemoryUpdated);
+  }, []);
 
   useEffect(() => {
     if (!isOpen || diagnosisProposal || typeof window === "undefined") return;
@@ -1729,6 +1745,13 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
             >
               <BookMarked size={14} />
               <span>记忆</span>
+              {pendingProposals.length > 0 ? (
+                <span className="fm-pill-badge fm-pill-badge--pending" title={`${pendingProposals.length} 条待确认提议`}>
+                  {pendingProposals.length}
+                </span>
+              ) : memories.length > 0 ? (
+                <span className="fm-pill-badge">{memories.length}</span>
+              ) : null}
             </button>
             <button
               type="button"
@@ -1829,6 +1852,25 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         }}
         memories={memories}
         memoriesLoading={memoryLoading}
+        pendingProposals={pendingProposals}
+        onConfirmProposal={async (proposalId, editedValue) => {
+          await confirmMemoryProposal(proposalId, editedValue);
+          setPendingProposals((current) => current.filter((item) => item.proposalId !== proposalId));
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("farmap:memory-updated"));
+          } else {
+            setMemoryRevision((value) => value + 1);
+          }
+        }}
+        onIgnoreProposal={async (proposalId) => {
+          await ignoreMemoryProposal(proposalId);
+          setPendingProposals((current) => current.filter((item) => item.proposalId !== proposalId));
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("farmap:memory-updated"));
+          } else {
+            setMemoryRevision((value) => value + 1);
+          }
+        }}
         onRevokeMemory={async (memoryId) => {
           await revokeCopilotMemory(memoryId);
           setMemories((current) => current.filter((item) => item.memoryId !== memoryId));

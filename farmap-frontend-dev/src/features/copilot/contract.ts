@@ -144,13 +144,31 @@ export type CopilotMemoryView = {
   memoryId: string;
   scope: "USER" | "FARM" | "FIELD";
   scopeId?: string;
-  type: "USER_PREFERENCE" | "FARM_PREFERENCE" | "FIELD_PREFERENCE" | "OPERATING_CONSTRAINT" | "COMMUNICATION_PREFERENCE";
+  type: "USER_PREFERENCE" | "FARM_PREFERENCE" | "FIELD_PREFERENCE" | "OPERATING_CONSTRAINT" | "COMMUNICATION_PREFERENCE" | "ORCHARD_PROFILE";
   key: string;
   value: string;
   displayText?: string;
   status: "ACTIVE" | "SUPERSEDED" | "REVOKED";
   sourceConversationId?: string;
   sourceTurnId?: string;
+  expiresAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type CopilotMemoryProposalView = {
+  proposalId: string;
+  scope: "USER" | "FARM" | "FIELD";
+  scopeId?: string;
+  type?: string;
+  key?: string;
+  value?: string;
+  displayText: string;
+  status: "PENDING" | "CONFIRMED" | "IGNORED" | "EXPIRED" | string;
+  proposalAction?: "ADD" | "UPDATE";
+  existingValue?: string;
+  evidenceQuote?: string;
+  expiresAt?: string;
   createdAt?: string;
   updatedAt?: string;
 };

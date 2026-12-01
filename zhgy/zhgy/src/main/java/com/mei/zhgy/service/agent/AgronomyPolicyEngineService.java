@@ -14,7 +14,11 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import com.mei.zhgy.service.copilot.CopilotMemoryProposalService;
 import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,6 +68,11 @@ public class AgronomyPolicyEngineService {
      * Evaluates all active agronomy signal rules for the target farm with an explicit actor ID.
      */
     public Map<String, Object> evaluateFarmPolicy(int farmId, String cropHint, Long actorId) {
+        return evaluateFarmPolicy(farmId, cropHint, actorId, null);
+    }
+
+    public Map<String, Object> evaluateFarmPolicy(int farmId, String cropHint, Long actorId,
+                                                  Map<String, String> confirmedMemories) {
         String resolvedCrop = resolveCropCode(cropHint);
         List<SignalRule> activeRules = loadActiveRules();
         List<DiagnosisRecord> recentDiagnoses = loadRecentDiagnoses(farmId);
@@ -101,9 +110,10 @@ public class AgronomyPolicyEngineService {
         }
 
         SprayWindowAssessment sprayWindow = assessSprayWindow(metrics);
+        List<String> memoryAlerts = evaluateMemoryAlerts(confirmedMemories);
         String promptSummary = buildPromptSummary(
                 farmId, cropHint, resolvedCrop, activeRules.size(),
-                triggeredRules, sprayWindow, metrics, recentDiagnoses);
+                triggeredRules, sprayWindow, metrics, recentDiagnoses, memoryAlerts);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("farmId", farmId);
@@ -116,6 +126,9 @@ public class AgronomyPolicyEngineService {
         result.put("sprayWindowReason", sprayWindow.reason());
         result.put("weatherSnapshot", metrics.toMap());
         result.put("recentDiagnosisCount", recentDiagnoses.size());
+        if (!memoryAlerts.isEmpty()) {
+            result.put("memoryAlerts", memoryAlerts);
+        }
         result.put("promptSummary", promptSummary);
         return result;
     }
@@ -440,6 +453,54 @@ public class AgronomyPolicyEngineService {
         return new SprayWindowAssessment("OPTIMAL", "适宜施药：天气平稳、风力较小且未来24h无明显降雨风险");
     }
 
+    private List<String> evaluateMemoryAlerts(Map<String, String> confirmedMemories) {
+        if (confirmedMemories == null || confirmedMemories.isEmpty()) {
+            return List.of();
+        }
+        List<String> alerts = new ArrayList<>();
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+
+        String cert = confirmedMemories.get("quality_certification");
+        if (cert != null && !cert.isBlank()) {
+            alerts.add("[果园认证约束] 已确认认证：" + cert + "，施药与肥药方案须优先符合对应认证标准，禁止推荐超标准高毒高残药剂。");
+        }
+
+        String lastSpray = confirmedMemories.get("last_spray_event");
+        if (lastSpray != null && !lastSpray.isBlank()) {
+            LocalDate sprayDate = CopilotMemoryProposalService.parseApproximateDate(lastSpray, today);
+            long daysSince = sprayDate == null ? -1 : ChronoUnit.DAYS.between(sprayDate, today);
+            boolean limeSulfur = containsAny(lastSpray.toLowerCase(Locale.ROOT), "石硫合剂", "lime sulfur", "硫磺");
+            if (limeSulfur && (sprayDate == null || (daysSince >= 0 && daysSince <= 20))) {
+                alerts.add("[石硫合剂/混配高危预警] 近期施药记录（" + lastSpray
+                        + (daysSince >= 0 ? "，距今 " + daysSince + " 天" : "")
+                        + "）处于 20 天安全间隔期内，严禁混用或短期连用酸性/常规杀菌剂、铜制剂、机油乳剂及叶面肥。");
+            } else if (daysSince >= 0 && daysSince <= 20) {
+                alerts.add("[近期施药提醒] 20天内施药记录：" + lastSpray + "（距今 " + daysSince
+                        + " 天），请核验药剂轮换与混配兼容性，避免重复用药或药害。");
+            } else {
+                alerts.add("[历史施药参考] 上次施药记录：" + lastSpray + "。");
+            }
+        }
+
+        String harvestWindow = confirmedMemories.get("expected_harvest_window");
+        if (harvestWindow != null && !harvestWindow.isBlank()) {
+            LocalDate harvestDate = CopilotMemoryProposalService.parseHarvestDate(harvestWindow, today);
+            if (harvestDate != null) {
+                long daysToHarvest = ChronoUnit.DAYS.between(today, harvestDate);
+                if (daysToHarvest >= -7 && daysToHarvest <= 20) {
+                    alerts.add("[采前安全间隔期(PHI)高危预警] 预计采收期（" + harvestWindow + "，约 " + harvestDate
+                            + "，距采收 " + Math.max(0, daysToHarvest)
+                            + " 天）已进入 20 天采前红线窗口，未经登记标签 PHI 核验禁止推荐化学喷药，优先物理/生物与采前管理措施。");
+                } else {
+                    alerts.add("[预计采收窗口] " + harvestWindow + "（预计 " + harvestDate + "，请提前规划采前安全间隔期 PHI）。");
+                }
+            } else {
+                alerts.add("[预计采收窗口] " + harvestWindow + "（用药前请核验采前安全间隔期 PHI）。");
+            }
+        }
+        return alerts;
+    }
+
     private String buildPromptSummary(
             int farmId,
             String cropHint,
@@ -448,7 +509,8 @@ public class AgronomyPolicyEngineService {
             List<Map<String, Object>> triggeredRules,
             SprayWindowAssessment sprayWindow,
             WeatherMetrics metrics,
-            List<DiagnosisRecord> diagnoses) {
+            List<DiagnosisRecord> diagnoses,
+            List<String> memoryAlerts) {
         StringBuilder sb = new StringBuilder();
         sb.append("[农艺策略引擎评估] 农场#").append(farmId);
         if (cropHint != null && !cropHint.isBlank()) {
@@ -493,6 +555,12 @@ public class AgronomyPolicyEngineService {
                 if (rec != null && !String.valueOf(rec).isBlank()) {
                     sb.append(" 建议：").append(rec);
                 }
+            }
+        }
+        if (memoryAlerts != null && !memoryAlerts.isEmpty()) {
+            sb.append("\n已确认果园记忆联动预警:");
+            for (String alert : memoryAlerts) {
+                sb.append("\n- ").append(alert);
             }
         }
         return sb.toString();

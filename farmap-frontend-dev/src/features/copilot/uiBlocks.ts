@@ -595,9 +595,21 @@ function parseMemoryProposal(value: unknown): MemoryProposalData | undefined {
   const proposalId = uiId(proposal?.proposalId);
   const displayText = string(proposal?.displayText, 300);
   const scope = proposal?.scope;
-  return proposalId && /^proposal-[A-Za-z0-9-]{8,84}$/.test(proposalId) && displayText
-      && (scope === "FIELD" || scope === "FARM")
-    ? { proposalId, displayText, scope, confirmed: proposal?.status === "CONFIRMED" } : undefined;
+  if (!proposalId || !/^proposal-[A-Za-z0-9-]{8,84}$/.test(proposalId) || !displayText) return undefined;
+  if (scope !== "USER" && scope !== "FARM" && scope !== "FIELD") return undefined;
+  const proposalAction = proposal?.proposalAction === "ADD" || proposal?.proposalAction === "UPDATE"
+    ? proposal.proposalAction
+    : undefined;
+  return {
+    proposalId,
+    displayText,
+    scope,
+    confirmed: proposal?.status === "CONFIRMED",
+    proposalAction,
+    existingValue: string(proposal?.existingValue, 300),
+    evidenceQuote: string(proposal?.evidenceQuote, 300),
+    expiresAt: date(proposal?.expiresAt),
+  };
 }
 
 function parsePhenologyTimeline(value: unknown): PhenologyTimelineData | undefined {

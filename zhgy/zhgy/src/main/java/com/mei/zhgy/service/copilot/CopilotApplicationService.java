@@ -91,6 +91,8 @@ public class CopilotApplicationService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CopilotMemoryProposalService memoryProposals;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CopilotAsyncMemoryExtractor asyncMemoryExtractor;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgronomyPolicyEngineService agronomyPolicyEngine;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgronomyCriticService agronomyCritic;
@@ -365,6 +367,20 @@ public class CopilotApplicationService {
             ui.traceId = routed.getTraceId(); ui.intent = routed.getIntent();
             recordActivity(ui, Map.of("type", "run.started", "runId", ui.runId, "at", Instant.now().toString()));
             send(emitter, "route", routed);
+            if (asyncMemoryExtractor != null && userId != null
+                    && routed.getIntent() != CopilotIntent.MEMORY_WRITE_REQUEST
+                    && routed.getIntent() != CopilotIntent.MEMORY_FORGET_REQUEST
+                    && routed.getIntent() != CopilotIntent.MEMORY_QUERY) {
+                CopilotStableContext extractScope = routed.getResolvedContext() != null
+                        ? routed.getResolvedContext().copy()
+                        : CopilotStableContext.builder()
+                        .farmId(request.getFarmId() != null ? request.getFarmId() : (request.getPageContext() == null ? null : request.getPageContext().getFarmId()))
+                        .fieldId(request.getFieldId() != null ? request.getFieldId() : (request.getPageContext() == null ? null : request.getPageContext().getFieldId()))
+                        .build();
+                ui.memoryExtractFuture = asyncMemoryExtractor.extractAsync(
+                        userId, request.getMessage(), LocalDate.now(COPILOT_ZONE),
+                        extractScope, request.getConversationId(), routed.getTurnId());
+            }
             if (streamResolvedCommand(request, routed, userId, emitter)) return;
             if ((!usesPi() || agriculturalTools == null) && streamFarmDirectory(request, routed, userId, emitter)) return;
             if (usesPi() && agriculturalTools != null && routed.getIntent() == CopilotIntent.GENERAL_QA
@@ -794,8 +810,16 @@ public class CopilotApplicationService {
                         : "当前请求没有产生已确认的记忆变更。";
                 publishSummary(emitter, summary);
                 if (route.getMemoryId() != null && expected.equals(route.getMemoryStatus())) {
-                    emitBlock(emitter, "MemoryPreferenceCard", save ? "已保存长期偏好" : "已撤销长期偏好",
-                            null, Map.of("items", List.of()), "completed", List.of());
+                    List<Map<String, Object>> savedItems = List.of();
+                    if (memories != null) {
+                        var savedView = memories.viewById(route.getMemoryId(), actor).orElse(null);
+                        if (savedView != null) {
+                            savedItems = List.of(CopilotPreferenceTool.row(savedView));
+                        }
+                    }
+                    emitBlock(emitter, "MemoryPreferenceCard", save ? "已保存长期记忆" : "已撤销长期记忆",
+                            null, Map.of("items", savedItems), "completed", List.of());
+                    send(emitter, "memory.changed", Map.of("memoryId", route.getMemoryId(), "status", expected));
                 }
             }
             case MEMORY_QUERY -> {
@@ -1758,9 +1782,10 @@ public class CopilotApplicationService {
             message = bound(message, 4000) + "\n页面回传的命令结果：\n" + commandReport;
         }
         Map<String, Object> livePolicySummary = buildLivePolicySummary(scope, facts, userId);
+        List<Map<String, Object>> activeMemoriesEnv = activeMemoriesForEnvironment(scope, request.getPageContext(), userId);
         String environment = harness.environment(LocalDate.now(COPILOT_ZONE).toString(), scope, facts.cropLabel(),
                 facts.growthStage(), orchardProfile(scope, userId), trustedImageUrls(request.getImageUrls()), request.getMessage(),
-                allowUngrounded, drafting, commandReport != null, livePolicySummary);
+                allowUngrounded, drafting, commandReport != null, livePolicySummary, activeMemoriesEnv);
         boolean liveChat = view != null && emitter != null;
         String session = liveChat ? piSession(userId, view.getConversationId()) : userId + ":request:" + java.util.UUID.randomUUID();
         String scopeKey = java.util.stream.Stream.of(scope.getFarmId(), scope.getFieldId(), facts.crop(), facts.growthStage())
@@ -2485,7 +2510,35 @@ public class CopilotApplicationService {
         if (ui != null) ui.parts.afterLegacyEvent(emitter, event, data);
     }
 
+    private void awaitAndEmitAsyncMemoryProposals(SseEmitter emitter, UiStream ui) {
+        if (ui == null || ui.memoryExtractFuture == null || !ui.connected) return;
+        try {
+            List<CopilotMemoryProposalService.ProposalView> extracted =
+                    ui.memoryExtractFuture.get(1800, TimeUnit.MILLISECONDS);
+            if (extracted == null || extracted.isEmpty() || !ui.connected) return;
+            for (CopilotMemoryProposalService.ProposalView proposal : extracted) {
+                if (proposal == null || proposal.proposalId() == null) continue;
+                boolean alreadyEmitted = ui.blocks.stream().anyMatch(block ->
+                        "MemoryProposalCard".equals(block.get("componentType"))
+                                && proposal.proposalId().equals(block.get("blockKey")));
+                if (alreadyEmitted) continue;
+                String title = CopilotMemoryProposalService.ACTION_UPDATE.equalsIgnoreCase(proposal.proposalAction())
+                        ? "确认更新果园记忆" : "确认保存果园记忆";
+                emitBlock(emitter, "MemoryProposalCard", title, null,
+                        Map.of("memoryProposal", proposal), "needs-input", List.of(), proposal.proposalId());
+            }
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            log.debug("Async memory extraction exceeded 1800ms tail window; ending stream without blocking.");
+        } catch (Exception ignored) {
+            // Never block or fail the main SSE stream due to background memory extraction
+        }
+    }
+
     private void sendDone(SseEmitter emitter, String status) throws IOException {
+        UiStream activeUi = uiStreams.get(emitter);
+        if (activeUi != null && ("COMPLETED".equals(status) || "RUN_CREATED".equals(status))) {
+            awaitAndEmitAsyncMemoryProposals(emitter, activeUi);
+        }
         UiStream ui = uiStreams.remove(emitter);
         if (ui != null) synchronized (requestUiStreams) { requestUiStreams.values().remove(ui); }
         String event = "FAILED".equals(status) || "REJECTED".equals(status) ? "run.failed"
@@ -2630,6 +2683,7 @@ public class CopilotApplicationService {
         Integer knowledgeCount;
         String knowledgeStatus;
         com.mei.zhgy.vo.CurrentWeatherResponse weather;
+        CompletableFuture<List<CopilotMemoryProposalService.ProposalView>> memoryExtractFuture;
     }
 
     private void recordActivity(UiStream ui, Map<String, Object> event) {
@@ -3056,9 +3110,18 @@ public class CopilotApplicationService {
         return memories.revokeById(memoryId, userId);
     }
 
-    public CopilotMemoryProposalService.ProposalConfirmation confirmMemoryProposal(String proposalId, Long actor) {
+    public java.util.List<CopilotMemoryProposalService.ProposalView> listPendingMemoryProposals(Long actor) {
         if (memoryProposals == null) throw new CopilotConversationException("MEMORY_UNAVAILABLE", "果园资料提案服务不可用", 503);
-        return memoryProposals.confirm(proposalId, actor);
+        return memoryProposals.listPending(actor);
+    }
+
+    public CopilotMemoryProposalService.ProposalConfirmation confirmMemoryProposal(String proposalId, Long actor) {
+        return confirmMemoryProposal(proposalId, null, actor);
+    }
+
+    public CopilotMemoryProposalService.ProposalConfirmation confirmMemoryProposal(String proposalId, String editedValue, Long actor) {
+        if (memoryProposals == null) throw new CopilotConversationException("MEMORY_UNAVAILABLE", "果园资料提案服务不可用", 503);
+        return memoryProposals.confirm(proposalId, actor, editedValue);
     }
 
     public CopilotMemoryProposalService.ProposalView readMemoryProposal(String proposalId, Long actor) {
@@ -3074,18 +3137,69 @@ public class CopilotApplicationService {
     private void requireConversationService() { if (conversations == null) throw new CopilotConversationException("CONVERSATION_UNAVAILABLE", "conversation service unavailable", 503); }
 
 
+    private List<Map<String, Object>> activeMemoriesForEnvironment(CopilotStableContext scope, CopilotPageContext page, Long userId) {
+        if (memories == null || userId == null) return List.of();
+        try {
+            List<CopilotLongTermMemory> active = memories.retrieve(userId, scope, page);
+            if (active == null || active.isEmpty()) return List.of();
+            List<Map<String, Object>> result = new ArrayList<>();
+            for (CopilotLongTermMemory m : active) {
+                if (result.size() >= 12) break;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("key", m.getKey());
+                item.put("value", m.getValue());
+                item.put("scope", m.getScope() == null ? null : m.getScope().name());
+                item.put("memoryType", m.getType() == null ? null : m.getType().name());
+                if (m.getDisplayText() != null && !m.getDisplayText().isBlank()) item.put("displayText", m.getDisplayText());
+                if (m.getExpiresAt() != null) item.put("expiresAt", m.getExpiresAt().toString());
+                result.add(item);
+            }
+            return result;
+        } catch (RuntimeException ex) {
+            log.debug("Failed to retrieve active memories for harness environment: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    private Map<String, String> confirmedPolicyMemories(CopilotStableContext scope, Long userId) {
+        if (memories == null || userId == null) return Map.of();
+        try {
+            List<CopilotLongTermMemory> active = memories.retrieve(userId, scope, null);
+            if (active == null || active.isEmpty()) return Map.of();
+            Map<String, String> map = new LinkedHashMap<>();
+            for (CopilotLongTermMemory m : active) {
+                if (m.getKey() == null || m.getValue() == null || m.getValue().isBlank()) continue;
+                String k = m.getKey().toLowerCase(Locale.ROOT);
+                if (k.contains("quality_certification") || k.equals("orchard_profile_certification")) {
+                    map.putIfAbsent("quality_certification", m.getValue());
+                } else if (k.contains("last_spray_event")) {
+                    map.putIfAbsent("last_spray_event", m.getValue());
+                } else if (k.contains("expected_harvest_window")) {
+                    map.putIfAbsent("expected_harvest_window", m.getValue());
+                }
+            }
+            return map;
+        } catch (RuntimeException ex) {
+            return Map.of();
+        }
+    }
+
     private Map<String, Object> buildLivePolicySummary(CopilotStableContext scope, CopilotFacts facts, Long userId) {
         if (agronomyPolicyEngine == null) return null;
         try {
             int policyFarmId = 7; if (scope != null && scope.getFarmId() != null && scope.getFarmId().trim().matches("\\d+")) policyFarmId = Integer.parseInt(scope.getFarmId().trim());
             String cropHint = facts != null ? facts.cropLabel() : null;
-            Map<String, Object> eval = agronomyPolicyEngine.evaluateFarmPolicy(policyFarmId, cropHint, userId);
+            Map<String, String> confirmedMemories = confirmedPolicyMemories(scope, userId);
+            Map<String, Object> eval = agronomyPolicyEngine.evaluateFarmPolicy(policyFarmId, cropHint, userId, confirmedMemories);
             if (eval == null || eval.isEmpty()) return null;
             Map<String, Object> summary = new java.util.LinkedHashMap<>();
             summary.put("todaySprayWindow", eval.get("todaySprayWindow"));
             summary.put("sprayWindowReason", eval.get("sprayWindowReason"));
             summary.put("promptSummary", eval.get("promptSummary"));
             summary.put("triggeredCount", eval.get("triggeredRules") instanceof List<?> l ? l.size() : 0);
+            if (eval.get("memoryAlerts") != null) {
+                summary.put("memoryAlerts", eval.get("memoryAlerts"));
+            }
             return summary;
         } catch (Exception ex) {
             return null;

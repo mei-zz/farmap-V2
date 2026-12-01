@@ -10,9 +10,11 @@ import com.mei.zhgy.vo.UserLoginResponseVO;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -28,6 +30,7 @@ public class CopilotLongTermMemoryService {
     public static final int MAX_ACTIVE_MEMORIES = 20;
     public static final String KEY_LABOR_CAPACITY = "labor_capacity";
     public static final String KEY_PREFERRED_SPRAY_EQUIPMENT = "preferred_spray_equipment";
+    private static final ZoneId COPILOT_ZONE = ZoneId.of("Asia/Shanghai");
     private static final Pattern MEMORY_ID = Pattern.compile("\\bmemory-[A-Za-z0-9-]+\\b");
     private static final Pattern LABOR_ARABIC = Pattern.compile("(\\d{1,5})\\s*(?:个|名|人|位|workers?|people|persons?|laborers?|employees?)");
     private static final Pattern LABOR_CHINESE = Pattern.compile("([一二两三四五六七八九十]{1,3})\\s*(?:个|名|人|位)");
@@ -36,6 +39,9 @@ public class CopilotLongTermMemoryService {
             "^(\\d{1,5})\\s*(?:个|名|人|位|workers?|people|persons?|laborers?|employees?)?"
                     + "\\s*(?:工人|人手|劳动力|staff|farm workers?)?$");
     private static final Pattern LABOR_VALUE_CHINESE = Pattern.compile("^([一二两三四五六七八九十]{1,3})\\s*(?:个|名|人|位)?\\s*(?:工人|人手|劳动力|人)?$");
+    private static final Pattern SPRAY_AGENT_PATTERN = Pattern.compile("(?:药剂(?:为|是|用了|用)|打了|喷了|施了|施用(?:了)?)([^，。；,;！!]{2,32})");
+    private static final Pattern HARVEST_CLAUSE_PATTERN = Pattern.compile("(?:预计采收(?:期|时间)?|采收(?:期|时间)|预计采摘(?:期|时间)?|采摘(?:期|时间))(?:为|是|在|大概在|大约在)?([^，。；,;！!]{2,32})");
+    private static final Pattern PLOT_TAG_PATTERN = Pattern.compile("\\b(L-\\d{1,2}|[A-Z]-\\d{1,2})\\b");
     private static final Map<String, Integer> ENGLISH_NUMBERS = Map.ofEntries(
             Map.entry("one", 1), Map.entry("two", 2), Map.entry("three", 3), Map.entry("four", 4),
             Map.entry("five", 5), Map.entry("six", 6), Map.entry("seven", 7), Map.entry("eight", 8),
@@ -64,7 +70,7 @@ public class CopilotLongTermMemoryService {
         if (isDosageKey(normalized) || normalized.matches("(?s).*\\d+(?:[.．]\\d+)?\\s*(?:倍液|毫升/亩|克/亩|ml/l|g/l|ppm).*")) {
             return CopilotMemoryDecision.reject("PESTICIDE_DOSAGE_NOT_MEMORY");
         }
-        CopilotMemoryCandidate candidate = extract(normalized, message, active, page);
+        CopilotMemoryCandidate candidate = extract(normalized, message, active, page, userId);
         if (candidate == null) return CopilotMemoryDecision.question("你希望我长期记住哪一项明确的偏好或约束？");
         try { validateScope(candidate, userId); return CopilotMemoryDecision.candidate(candidate); }
         catch (FieldAccessException error) { return CopilotMemoryDecision.reject(error.getCode()); }
@@ -90,10 +96,16 @@ public class CopilotLongTermMemoryService {
         List<CopilotLongTermMemory> conflicts = repository.findActiveByKey(userId, candidate);
         CopilotLongTermMemory old = conflicts.isEmpty() ? null : conflicts.get(0);
         Instant now = Instant.now();
+        Instant expiresAt = candidate.getExpiresAt();
+        if (expiresAt == null) {
+            expiresAt = CopilotMemoryProposalService.computeDefaultExpiresAt(candidate.getKey(), candidate.getValue(), LocalDate.now(COPILOT_ZONE));
+        }
         CopilotLongTermMemory next = CopilotLongTermMemory.builder().memoryId("memory-" + UUID.randomUUID()).userId(userId)
                 .scope(candidate.getScope()).scopeId(candidate.getScopeId()).type(candidate.getType()).key(candidate.getKey()).value(candidate.getValue())
                 .displayText(candidate.getDisplayText()).status(CopilotMemoryStatus.ACTIVE).sourceConversationId(conversationId).sourceTurnId(turnId)
-                .createdAt(now).updatedAt(now).version(0).supersedesMemoryId(old == null ? null : old.getMemoryId()).build();
+                .createdAt(now).updatedAt(now).version(0).supersedesMemoryId(old == null ? null : old.getMemoryId())
+                .structuredJson(candidate.getStructuredJson()).evidenceQuote(bound(candidate.getEvidenceQuote(), 256))
+                .confidence(candidate.getConfidence()).expiresAt(expiresAt).build();
         return repository.saveActive(next, old);
     }
 
@@ -141,22 +153,35 @@ public class CopilotLongTermMemoryService {
 
     public boolean isSafetyRejected(String code) { return "SENSITIVE_MEMORY_REJECTED".equals(code) || "SAFETY_OVERRIDE_MEMORY_REJECTED".equals(code); }
 
-    private CopilotMemoryCandidate extract(String normalized, String original, CopilotStableContext active, CopilotPageContext page) {
+    private CopilotMemoryCandidate extract(String normalized, String original, CopilotStableContext active, CopilotPageContext page, Long userId) {
+        String evidenceQuote = bound(original == null ? null : original.trim(), 256);
+        BigDecimal explicitConfidence = new BigDecimal("0.980");
+        LocalDate serverDate = LocalDate.now(COPILOT_ZONE);
+
+        // 1. 巫山脆李核心槽位：quality_certification / last_spray_event / expected_harvest_window / soil_type
+        CopilotMemoryCandidate orchardSlot = extractOrchardCoreSlot(normalized, original, active, page, userId, serverDate, evidenceQuote, explicitConfidence);
+        if (orchardSlot != null) {
+            return orchardSlot;
+        }
+
+        // 2. 原有 USER / FARM / FIELD 偏好
         CopilotMemoryScope scope = scope(normalized);
         String scopeId = scope == CopilotMemoryScope.FIELD ? first(page == null ? null : page.getFieldId(), active == null ? null : active.getFieldId()) : scope == CopilotMemoryScope.FARM ? first(page == null ? null : page.getFarmId(), active == null ? null : active.getFarmId()) : null;
         String key; String value; CopilotMemoryType type;
         String laborCapacity = laborCapacity(normalized);
         if (laborCapacity != null) {
             return CopilotMemoryCandidate.builder().scope(CopilotMemoryScope.USER).type(CopilotMemoryType.OPERATING_CONSTRAINT)
-                    .key(KEY_LABOR_CAPACITY).value(laborCapacity).displayText(display(original, laborCapacity)).build();
+                    .key(KEY_LABOR_CAPACITY).value(laborCapacity).displayText(display(original, laborCapacity))
+                    .evidenceQuote(evidenceQuote).confidence(explicitConfidence).build();
         }
         String sprayEquipment = sprayEquipment(normalized);
         if (sprayEquipment != null) {
             return CopilotMemoryCandidate.builder().scope(CopilotMemoryScope.USER).type(CopilotMemoryType.USER_PREFERENCE)
-                    .key(KEY_PREFERRED_SPRAY_EQUIPMENT).value(sprayEquipment).displayText(display(original, sprayEquipment)).build();
+                    .key(KEY_PREFERRED_SPRAY_EQUIPMENT).value(sprayEquipment).displayText(display(original, sprayEquipment))
+                    .evidenceQuote(evidenceQuote).confidence(explicitConfidence).build();
         }
         if (contains(normalized, "生物防治", "biological control")) { key = "preferred_treatment_style"; value = "BIOLOGICAL"; }
-        else if (contains(normalized, "低残留", "low residue")) { key = "preferred_treatment_style"; value = "LOW_RESIDUE"; }
+        else if (contains(normalized, "低残留", "低残", "low residue")) { key = "preferred_treatment_style"; value = "LOW_RESIDUE"; }
         else if (contains(normalized, "成本", "低成本", "low cost")) { key = "preferred_treatment_style"; value = "LOW_COST"; }
         else if (contains(normalized, "尽量简短", "简短", "brief", "short")) { key = "preferred_response_detail"; value = "SHORT"; }
         else if (contains(normalized, "尽量详细", "详细", "detailed")) { key = "preferred_response_detail"; value = "DETAILED"; }
@@ -176,7 +201,186 @@ public class CopilotLongTermMemoryService {
         else type = CopilotMemoryType.USER_PREFERENCE;
         if (scope != CopilotMemoryScope.USER && blank(scopeId)) return null;
         return CopilotMemoryCandidate.builder().scope(scope).scopeId(scopeId).type(type).key(key).value(value)
-                .displayText(display(original, value)).build();
+                .displayText(display(original, value)).evidenceQuote(evidenceQuote).confidence(explicitConfidence).build();
+    }
+
+    private CopilotMemoryCandidate extractOrchardCoreSlot(String normalized, String original,
+                                                          CopilotStableContext active, CopilotPageContext page,
+                                                          Long userId, LocalDate serverDate,
+                                                          String evidenceQuote, BigDecimal confidence) {
+        String text = original == null ? "" : original.trim();
+        // A. quality_certification (果园认证，365天过期)
+        if (contains(normalized, "绿色食品", "有机认证", "有机果园", "绿色认证", "绿色标准", "无公害", "地理标志", "认证果园", "quality_certification")) {
+            String certValue;
+            if (contains(normalized, "有机认证", "有机果园", "有机标准", "有机")) certValue = "有机认证";
+            else if (contains(normalized, "绿色食品", "绿色认证", "绿色标准")) certValue = "绿色食品认证";
+            else if (contains(normalized, "无公害")) certValue = "无公害认证";
+            else if (contains(normalized, "地理标志")) certValue = "地理标志认证";
+            else certValue = cleanRememberBody(text);
+            String json = "{\"certification\":\"" + escapeJson(certValue) + "\"}";
+            Instant expiresAt = CopilotMemoryProposalService.computeDefaultExpiresAt("quality_certification", certValue, serverDate);
+            return buildOrchardSlotCandidate(CopilotMemoryProposalService.OrchardProfileKey.QUALITY_CERTIFICATION,
+                    certValue, json, evidenceQuote, confidence, expiresAt, active, page, userId, text, false);
+        }
+
+        // B. last_spray_event (上次施药日期与药剂，60天过期)
+        if (contains(normalized, "上次施药", "最近一次施药", "最近施药", "施药日期", "打过药", "喷过药", "喷过", "打过", "施过药", "last_spray")) {
+            LocalDate sprayDate = CopilotMemoryProposalService.parseApproximateDate(text, serverDate);
+            String agent = extractSprayAgent(text);
+            String plot = extractPlotTag(text);
+            StringBuilder valueBuilder = new StringBuilder();
+            if (plot != null) valueBuilder.append(plot).append(" ");
+            if (sprayDate != null) valueBuilder.append(sprayDate);
+            if (agent != null) {
+                if (valueBuilder.length() > 0) valueBuilder.append(" ");
+                valueBuilder.append(agent);
+            }
+            String value = valueBuilder.length() > 0 ? valueBuilder.toString().trim() : cleanRememberBody(text);
+            String json = "{\"date\":\"" + (sprayDate == null ? "" : sprayDate) + "\",\"agent\":\"" + escapeJson(agent == null ? "" : agent) + "\""
+                    + (plot == null ? "" : ",\"plot\":\"" + escapeJson(plot) + "\"") + "}";
+            Instant expiresAt = CopilotMemoryProposalService.computeDefaultExpiresAt("last_spray_event", value, serverDate);
+            return buildOrchardSlotCandidate(CopilotMemoryProposalService.OrchardProfileKey.LAST_SPRAY_EVENT,
+                    value, json, evidenceQuote, confidence, expiresAt, active, page, userId, text, true);
+        }
+
+        // C. expected_harvest_window (预计采收期，采收期+7天过期)
+        if (contains(normalized, "预计采收", "采收期", "采收时间", "预计采摘", "采摘期", "采摘时间", "expected_harvest")) {
+            LocalDate estimatedDate = CopilotMemoryProposalService.parseHarvestDate(text, serverDate);
+            String windowText = extractHarvestClause(text);
+            String plot = extractPlotTag(text);
+            String value = (plot != null && !windowText.contains(plot) ? plot + " " : "") + windowText;
+            String json = "{\"windowText\":\"" + escapeJson(windowText) + "\",\"estimatedDate\":\"" + (estimatedDate == null ? "" : estimatedDate) + "\""
+                    + (plot == null ? "" : ",\"plot\":\"" + escapeJson(plot) + "\"") + "}";
+            Instant expiresAt = CopilotMemoryProposalService.computeDefaultExpiresAt("expected_harvest_window", windowText, serverDate);
+            return buildOrchardSlotCandidate(CopilotMemoryProposalService.OrchardProfileKey.EXPECTED_HARVEST_WINDOW,
+                    value, json, evidenceQuote, confidence, expiresAt, active, page, userId, text, true);
+        }
+
+        // D. soil_type (地块土壤如紫色土/黄泥土，永久)
+        if (contains(normalized, "紫色土", "黄泥土", "黄壤", "红壤", "砂壤土", "沙壤土", "壤土", "黏土", "粘土", "土壤类型", "土质", "soil_type")) {
+            String soil;
+            if (normalized.contains("紫色土")) soil = "紫色土";
+            else if (normalized.contains("黄泥土")) soil = "黄泥土";
+            else if (normalized.contains("黄壤")) soil = "黄壤";
+            else if (normalized.contains("红壤")) soil = "红壤";
+            else if (normalized.contains("砂壤土") || normalized.contains("沙壤土")) soil = "砂壤土";
+            else if (normalized.contains("壤土")) soil = "壤土";
+            else if (normalized.contains("黏土") || normalized.contains("粘土")) soil = "黏土";
+            else soil = cleanRememberBody(text);
+            String json = "{\"soilType\":\"" + escapeJson(soil) + "\"}";
+            return buildOrchardSlotCandidate(CopilotMemoryProposalService.OrchardProfileKey.SOIL_TYPE,
+                    soil, json, evidenceQuote, confidence, null, active, page, userId, text, true);
+        }
+
+        return null;
+    }
+
+    private CopilotMemoryCandidate buildOrchardSlotCandidate(CopilotMemoryProposalService.OrchardProfileKey profileKey,
+                                                             String value,
+                                                             String structuredJson,
+                                                             String evidenceQuote,
+                                                             BigDecimal confidence,
+                                                             Instant expiresAt,
+                                                             CopilotStableContext active,
+                                                             CopilotPageContext page,
+                                                             Long userId,
+                                                             String originalText,
+                                                             boolean preferFieldScope) {
+        String fieldId = first(page == null ? null : page.getFieldId(), active == null ? null : active.getFieldId());
+        String farmId = first(page == null ? null : page.getFarmId(), active == null ? null : active.getFarmId());
+        if (blank(farmId) && userId != null && fields != null) {
+            farmId = resolveDefaultAccessibleFarmId(userId, originalText);
+        }
+        CopilotMemoryScope scope;
+        String scopeId;
+        CopilotMemoryType type;
+        if (preferFieldScope && !blank(fieldId)) {
+            scope = CopilotMemoryScope.FIELD;
+            scopeId = fieldId;
+            type = CopilotMemoryType.ORCHARD_PROFILE;
+        } else if (!blank(farmId)) {
+            scope = CopilotMemoryScope.FARM;
+            scopeId = farmId;
+            type = CopilotMemoryType.ORCHARD_PROFILE;
+        } else {
+            // Fallback to USER scope when no farm/field is selected so explicit "记住：…" quick templates always succeed
+            scope = CopilotMemoryScope.USER;
+            scopeId = null;
+            type = CopilotMemoryType.USER_PREFERENCE;
+        }
+        String displayText = type == CopilotMemoryType.ORCHARD_PROFILE
+                ? CopilotMemoryProposalService.selfReportedDisplayText(profileKey, value)
+                : profileKey.label() + "：" + value;
+        return CopilotMemoryCandidate.builder()
+                .scope(scope)
+                .scopeId(scopeId)
+                .type(type)
+                .key(profileKey.memoryKey())
+                .value(value)
+                .displayText(displayText)
+                .structuredJson(structuredJson)
+                .evidenceQuote(evidenceQuote)
+                .confidence(confidence)
+                .expiresAt(expiresAt)
+                .build();
+    }
+
+    private String resolveDefaultAccessibleFarmId(Long userId, String message) {
+        try {
+            var accessible = fields.accessibleFarms(userId);
+            if (accessible == null || accessible.isEmpty()) return null;
+            if (message != null && !message.isBlank()) {
+                for (var farm : accessible) {
+                    if (farm.getName() != null && !farm.getName().isBlank() && message.contains(farm.getName())) {
+                        return String.valueOf(farm.getId());
+                    }
+                }
+            }
+            return accessible.get(0).getId() == null ? null : String.valueOf(accessible.get(0).getId());
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private String extractSprayAgent(String text) {
+        if (text == null || text.isBlank()) return null;
+        if (text.contains("石硫合剂")) return "石硫合剂";
+        Matcher m = SPRAY_AGENT_PATTERN.matcher(text);
+        if (m.find()) {
+            String candidate = m.group(1).trim();
+            if (!candidate.isBlank()) return candidate;
+        }
+        if (text.contains("常规杀菌剂")) return "常规杀菌剂";
+        if (text.contains("杀菌剂")) return "杀菌剂";
+        if (text.contains("杀虫剂")) return "杀虫剂";
+        return null;
+    }
+
+    private String extractHarvestClause(String text) {
+        if (text == null || text.isBlank()) return "";
+        Matcher m = HARVEST_CLAUSE_PATTERN.matcher(text);
+        if (m.find()) {
+            String candidate = m.group(1).trim();
+            if (!candidate.isBlank()) return candidate;
+        }
+        return cleanRememberBody(text);
+    }
+
+    private String extractPlotTag(String text) {
+        if (text == null || text.isBlank()) return null;
+        Matcher m = PLOT_TAG_PATTERN.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private String cleanRememberBody(String text) {
+        if (text == null) return "";
+        String cleaned = text.replaceFirst("^(?:请|帮我)?(?:记住|记一下|记下来|记下|记录一下|记录下来)[：:，,\\s]*", "").trim();
+        return bound(cleaned, 120);
+    }
+
+    private String escapeJson(String value) {
+        if (value == null) return "";
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     private String laborCapacity(String message) {
@@ -375,6 +579,10 @@ public class CopilotLongTermMemoryService {
         if (contains(message, "简短", "short", "brief")) return "SHORT".equals(memory.getValue());
         if (contains(message, "详细", "detailed")) return "DETAILED".equals(memory.getValue());
         if (contains(message, "夜间", "night")) return "NIGHT".equals(memory.getValue());
+        if (contains(message, "认证", "绿色食品", "有机")) return memory.getKey() != null && memory.getKey().contains("certification");
+        if (contains(message, "施药", "打药")) return memory.getKey() != null && memory.getKey().contains("last_spray");
+        if (contains(message, "采收", "采摘")) return memory.getKey() != null && memory.getKey().contains("harvest");
+        if (contains(message, "土壤", "紫色土", "黄泥土")) return memory.getKey() != null && memory.getKey().contains("soil");
         return contains(message, "这条", "这个偏好", "this preference");
     }
 
@@ -384,5 +592,6 @@ public class CopilotLongTermMemoryService {
     private String lower(String value) { return value == null ? "" : value.trim().toLowerCase(Locale.ROOT); }
     private String first(String... values) { for (String value : values) if (!blank(value)) return value; return null; }
     private boolean blank(String value) { return value == null || value.isBlank(); }
+    private String bound(String value, int maxLen) { if (value == null) return null; String t = value.trim(); return t.length() <= maxLen ? t : t.substring(0, maxLen); }
     private String find(Pattern pattern, String value) { if (value == null) return null; Matcher matcher = pattern.matcher(value); return matcher.find() ? matcher.group() : null; }
 }

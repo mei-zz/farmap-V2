@@ -6,6 +6,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 
 @Data
@@ -29,4 +30,8 @@ public class CopilotLongTermMemory {
     private Instant updatedAt;
     private long version;
     private String supersedesMemoryId;
+    private String structuredJson;
+    private String evidenceQuote;
+    private BigDecimal confidence;
+    private Instant expiresAt;
 }

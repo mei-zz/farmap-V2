@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookMarked, Check, History, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
-import type { CopilotConversationListItem, CopilotIntent, CopilotMemoryView } from "@/features/copilot/contract";
+import { ArrowRight, BookMarked, Check, Clock, History, Pencil, Pin, PinOff, Plus, Quote, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
+import type { CopilotConversationListItem, CopilotIntent, CopilotMemoryProposalView, CopilotMemoryView } from "@/features/copilot/contract";
 import "./history-memory-drawer.css";
 
 export type FarmOption = { id: number; name: string };
@@ -22,6 +22,9 @@ export type HistoryAndMemoryDrawerProps = {
   onDeleteConversation: (conversationId: string) => Promise<void> | void;
   memories: CopilotMemoryView[];
   memoriesLoading: boolean;
+  pendingProposals?: CopilotMemoryProposalView[];
+  onConfirmProposal?: (proposalId: string, editedValue?: string) => Promise<void> | void;
+  onIgnoreProposal?: (proposalId: string) => Promise<void> | void;
   onRevokeMemory: (memoryId: string) => Promise<void> | void;
   onQuickAddMemoryPrompt: (prompt: string) => void;
   farms: FarmOption[];
@@ -33,12 +36,12 @@ const INTENT_LABELS: Partial<Record<CopilotIntent, string>> = {
   KNOWLEDGE_QUERY: "知识问答",
   FARM_STATUS_QUERY: "果园状态",
   FIELD_STATUS_QUERY: "地块农情",
-  TODAY_PRIORITY_QUERY: "今日优先",
+  PRIORITIES_QUERY: "今日优先",
   DIAGNOSIS_REQUEST: "病虫诊断",
   DIAGNOSIS_QUERY: "诊断复查",
   HISTORICAL_CASE_QUERY: "历史病例",
-  TASK_DRAFT_REQUEST: "农事排程",
-  PLAN_GENERATION_REQUEST: "农事计划",
+  ACTION_REQUEST: "农事排程",
+  OPERATIONS_STATUS_QUERY: "农事状态",
   MEMORY_WRITE_REQUEST: "果园记忆",
   MEMORY_QUERY: "果园记忆",
 };
@@ -80,6 +83,16 @@ function getTimeBucket(iso?: string): Exclude<GroupBucket, "置顶"> {
   return "更早";
 }
 
+function formatExpiryDate(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
+  const year = parsed.getFullYear();
+  const month = String(parsed.getMonth() + 1).padStart(2, "0");
+  const day = String(parsed.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function resolveFarmName(farmIdRaw: string | undefined, farms: FarmOption[]): string | undefined {
   if (!farmIdRaw) return undefined;
   const num = Number(farmIdRaw);
@@ -116,6 +129,9 @@ export function HistoryAndMemoryDrawer({
   onDeleteConversation,
   memories,
   memoriesLoading,
+  pendingProposals = [],
+  onConfirmProposal,
+  onIgnoreProposal,
   onRevokeMemory,
   onQuickAddMemoryPrompt,
   farms,
@@ -126,6 +142,7 @@ export function HistoryAndMemoryDrawer({
   const [selectedFarmId, setSelectedFarmId] = useState<string>("ALL");
   const [memoryScopeFilter, setMemoryScopeFilter] = useState<"ALL" | CopilotMemoryView["scope"]>("ALL");
   const [revokingId, setRevokingId] = useState<string>("");
+  const [proposalBusyId, setProposalBusyId] = useState<string>("");
   const [editingId, setEditingId] = useState<string>("");
   const [editingTitle, setEditingTitle] = useState<string>("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>("");
@@ -191,6 +208,11 @@ export function HistoryAndMemoryDrawer({
       .filter((group) => group.items.length > 0);
   }, [conversations, searchQuery, selectedFarmId, farms]);
 
+  const visiblePendingProposals = useMemo(
+    () => pendingProposals.filter((item) => !item.status || item.status === "PENDING"),
+    [pendingProposals],
+  );
+
   const filteredMemories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return memories.filter((item) => {
@@ -234,6 +256,17 @@ export function HistoryAndMemoryDrawer({
     }
   }
 
+  async function handleProposalAction(proposalId: string, action: "confirm" | "ignore") {
+    if (proposalBusyId) return;
+    setProposalBusyId(proposalId);
+    try {
+      if (action === "confirm") await onConfirmProposal?.(proposalId);
+      else await onIgnoreProposal?.(proposalId);
+    } finally {
+      setProposalBusyId("");
+    }
+  }
+
   if (!open) return null;
 
   return (
@@ -268,6 +301,11 @@ export function HistoryAndMemoryDrawer({
               <BookMarked size={14} />
               <span>果园记忆</span>
               <span className="fm-drawer-tab__count">{memories.length}</span>
+              {visiblePendingProposals.length > 0 && (
+                <span className="fm-drawer-tab__pending" title={`${visiblePendingProposals.length} 条待确认提议`}>
+                  +{visiblePendingProposals.length}
+                </span>
+              )}
             </button>
           </div>
           <div className="fm-drawer-head__actions">
@@ -525,6 +563,77 @@ export function HistoryAndMemoryDrawer({
             </>
           ) : (
             <>
+              {visiblePendingProposals.length > 0 && (
+                <section className="fm-memory-pending" aria-label="待确认提议">
+                  <div className="fm-memory-pending__header">
+                    <span className="fm-memory-pending__title">
+                      待确认提议 ({visiblePendingProposals.length})
+                    </span>
+                    <span className="fm-memory-pending__hint">确认后立即写入长期记忆</span>
+                  </div>
+                  <div className="fm-memory-pending__list">
+                    {visiblePendingProposals.map((proposal) => {
+                      const isUpdate = proposal.proposalAction === "UPDATE";
+                      const hasDiff = isUpdate && Boolean(proposal.existingValue);
+                      const expiryLabel = formatExpiryDate(proposal.expiresAt);
+                      const isBusy = proposalBusyId === proposal.proposalId;
+                      return (
+                        <div className="fm-memory-pending__card" key={proposal.proposalId}>
+                          <div className="fm-memory-pending__tags">
+                            <span className="fm-history-tag fm-history-tag--farm">
+                              {SCOPE_LABELS[proposal.scope] ?? proposal.scope}
+                            </span>
+                            <span className={`fm-memory-action-tag ${isUpdate ? "is-update" : "is-add"}`}>
+                              {isUpdate ? "更新冲突" : "新增记忆"}
+                            </span>
+                            {expiryLabel && (
+                              <span className="fm-memory-card__expiry">
+                                <Clock size={11} />
+                                <span>有效期至 {expiryLabel}</span>
+                              </span>
+                            )}
+                          </div>
+                          {hasDiff && (
+                            <div className="fm-memory-pending__diff">
+                              <span className="fm-memory-pending__diff-old">{proposal.existingValue}</span>
+                              <ArrowRight size={12} className="fm-memory-pending__diff-arrow" aria-hidden="true" />
+                              <span className="fm-memory-pending__diff-new">{proposal.displayText}</span>
+                            </div>
+                          )}
+                          <p className="fm-memory-pending__text">{proposal.displayText}</p>
+                          {proposal.evidenceQuote && (
+                            <div className="fm-memory-pending__quote">
+                              <Quote size={11} aria-hidden="true" />
+                              <span>依据原话：“{proposal.evidenceQuote}”</span>
+                            </div>
+                          )}
+                          <div className="fm-memory-pending__actions">
+                            <button
+                              type="button"
+                              className="fm-memory-pending__btn fm-memory-pending__btn--primary"
+                              disabled={Boolean(proposalBusyId)}
+                              onClick={() => void handleProposalAction(proposal.proposalId, "confirm")}
+                            >
+                              <Check size={12} />
+                              <span>{isBusy ? "处理中…" : "确认保存"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="fm-memory-pending__btn"
+                              disabled={Boolean(proposalBusyId)}
+                              onClick={() => void handleProposalAction(proposal.proposalId, "ignore")}
+                            >
+                              <X size={12} />
+                              <span>忽略</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               <div className="fm-memory-quick">
                 <div className="fm-memory-quick__title">
                   <Sparkles size={13} />
@@ -557,45 +666,54 @@ export function HistoryAndMemoryDrawer({
                 </div>
               ) : (
                 <div className="fm-memory-list">
-                  {filteredMemories.map((memory) => (
-                    <div className="fm-memory-card" key={memory.memoryId}>
-                      <div className="fm-memory-card__head">
-                        <div className="fm-memory-card__tags">
-                          <span className="fm-history-tag fm-history-tag--farm">
-                            {SCOPE_LABELS[memory.scope] ?? memory.scope}
-                          </span>
-                          <span className="fm-history-tag">
-                            {MEMORY_TYPE_LABELS[memory.type] ?? "农事记忆"}
-                          </span>
+                  {filteredMemories.map((memory) => {
+                    const expiryLabel = formatExpiryDate(memory.expiresAt);
+                    return (
+                      <div className="fm-memory-card" key={memory.memoryId}>
+                        <div className="fm-memory-card__head">
+                          <div className="fm-memory-card__tags">
+                            <span className="fm-history-tag fm-history-tag--farm">
+                              {SCOPE_LABELS[memory.scope] ?? memory.scope}
+                            </span>
+                            <span className="fm-history-tag">
+                              {MEMORY_TYPE_LABELS[memory.type] ?? "农事记忆"}
+                            </span>
+                            {expiryLabel && (
+                              <span className="fm-memory-card__expiry" title={`有效期至 ${expiryLabel}`}>
+                                <Clock size={11} />
+                                <span>有效期至 {expiryLabel}</span>
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="fm-memory-card__revoke"
+                            disabled={revokingId === memory.memoryId}
+                            onClick={async () => {
+                              setRevokingId(memory.memoryId);
+                              try {
+                                await onRevokeMemory(memory.memoryId);
+                              } finally {
+                                setRevokingId("");
+                              }
+                            }}
+                            title="撤销这条记忆"
+                          >
+                            <Trash2 size={12} />
+                            <span>{revokingId === memory.memoryId ? "撤销中" : "撤销"}</span>
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          className="fm-memory-card__revoke"
-                          disabled={revokingId === memory.memoryId}
-                          onClick={async () => {
-                            setRevokingId(memory.memoryId);
-                            try {
-                              await onRevokeMemory(memory.memoryId);
-                            } finally {
-                              setRevokingId("");
-                            }
-                          }}
-                          title="撤销这条记忆"
-                        >
-                          <Trash2 size={12} />
-                          <span>{revokingId === memory.memoryId ? "撤销中" : "撤销"}</span>
-                        </button>
+                        <p className="fm-memory-card__text">
+                          {memory.displayText || `${memory.key}：${memory.value}`}
+                        </p>
+                        {memory.updatedAt && (
+                          <div className="fm-memory-card__time">
+                            更新于 {formatUpdatedAt(memory.updatedAt)}
+                          </div>
+                        )}
                       </div>
-                      <p className="fm-memory-card__text">
-                        {memory.displayText || `${memory.key}：${memory.value}`}
-                      </p>
-                      {memory.updatedAt && (
-                        <div className="fm-memory-card__time">
-                          更新于 {formatUpdatedAt(memory.updatedAt)}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>

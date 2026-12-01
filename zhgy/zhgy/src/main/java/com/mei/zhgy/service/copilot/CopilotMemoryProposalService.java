@@ -11,6 +11,9 @@ import org.springframework.transaction.annotation.Transactional;
 import javax.annotation.PostConstruct;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,7 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Confirmation-backed, owner-scoped orchard profile proposals.
+ * Confirmation-backed, owner-scoped orchard profile and user memory proposals.
  *
  * <p>A proposal is durable metadata only. It never becomes active long-term
  * memory until the authenticated owner confirms the server-issued proposal ID.
@@ -35,14 +38,23 @@ import java.util.regex.Pattern;
 public class CopilotMemoryProposalService {
     public static final String SOURCE_SELF_REPORTED = "SELF_REPORTED";
     public static final int MAX_PROFILE_VALUE_LENGTH = 200;
+    public static final String ACTION_ADD = "ADD";
+    public static final String ACTION_UPDATE = "UPDATE";
+    public static final ZoneId COPILOT_ZONE = ZoneId.of("Asia/Shanghai");
     public static final List<String> PROFILE_SCHEMA_SLOTS = List.of(
             "plum_variety", "tree_age_years", "elevation_band", "irrigation_facility",
-            "quality_certification", "historical_high_risk_pests");
+            "quality_certification", "historical_high_risk_pests",
+            "last_spray_event", "expected_harvest_window", "soil_type");
     private static final Pattern PROPOSAL_ID = Pattern.compile("^proposal-[A-Za-z0-9-]{8,84}$");
     private static final Pattern PROFILE_NUMBER = Pattern.compile("\\d+(?:\\.\\d+)?");
     private static final Pattern ELEVATION_RANGE = Pattern.compile("[-–—~～]|至|到|between|\\bto\\b");
     private static final Pattern ELEVATION_BOUND = Pattern.compile("以上|以下|大于|小于|超过|不足|above|below|over|under|at least|at most");
+    private static final Pattern ISO_DATE = Pattern.compile("(20\\d{2})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?");
+    private static final Pattern MONTH_DAY = Pattern.compile("(明年|今年|后年)?\\s*(\\d{1,2})\\s*月\\s*(?:(\\d{1,2})\\s*[日号]|(上旬|中旬|下旬|初|中|底))?");
+    private static final Pattern DAYS_AGO = Pattern.compile("(\\d{1,2})\\s*天前");
+    private static final Pattern DOSAGE_VALUE = Pattern.compile("(?s).*\\d+(?:[.．]\\d+)?\\s*(?:倍液|毫升/亩|克/亩|ml/l|g/l|ppm).*");
     private static final int MAX_PROVENANCE_LENGTH = 96;
+    private static final int MAX_EVIDENCE_LENGTH = 256;
 
     private final ProposalStore store;
     private final CopilotLongTermMemoryService memories;
@@ -94,15 +106,97 @@ public class CopilotMemoryProposalService {
         String normalizedValue = normalizeValue(profileKey, value);
         ScopeBinding binding = resolveBinding(authenticatedUserId, farmId, fieldId);
         Instant now = Instant.now();
+        Instant expiresAt = computeDefaultExpiresAt(profileKey.wireKey(), normalizedValue, LocalDate.now(COPILOT_ZONE));
         ProposalRecord proposal = new ProposalRecord("proposal-" + UUID.randomUUID(), authenticatedUserId,
-                binding.farmId(), binding.fieldId(), binding.scope(), profileKey, normalizedValue, ProposalStatus.PENDING,
+                binding.farmId(), binding.fieldId(), binding.scope(), CopilotMemoryType.ORCHARD_PROFILE,
+                profileKey.name(), normalizedValue, ACTION_ADD, null, null, expiresAt, ProposalStatus.PENDING,
                 provenance(conversationId), provenance(turnId), now, null, null);
         store.insert(proposal);
         return view(proposal);
     }
 
+    /**
+     * Persists a structured memory proposal produced by the async extractor or explicit command,
+     * supporting both orchard profile slots (FARM/FIELD/USER) and user preferences (USER, farm_id=NULL).
+     */
+    public ProposalView proposeExtracted(Long authenticatedUserId,
+                                         CopilotMemoryScope scope,
+                                         String farmId,
+                                         String fieldId,
+                                         CopilotMemoryType memoryType,
+                                         String keyName,
+                                         String value,
+                                         String proposalAction,
+                                         String existingValue,
+                                         String evidenceQuote,
+                                         Instant expiresAt,
+                                         String conversationId,
+                                         String turnId) {
+        requireAuthenticated(authenticatedUserId);
+        store.ensureSchema();
+        CopilotMemoryType resolvedType = memoryType == null ? CopilotMemoryType.ORCHARD_PROFILE : memoryType;
+        OrchardProfileKey profileKey = OrchardProfileKey.fromMemoryKeyOrAlias(keyName);
+        String storedKey;
+        String normalizedValue;
+        if (profileKey != null && resolvedType.isProfileFact()) {
+            storedKey = profileKey.canonical().name();
+            normalizedValue = normalizeValue(profileKey, value);
+        } else {
+            storedKey = trimToNull(keyName);
+            if (storedKey == null || storedKey.length() > 64) {
+                throw invalid("PROFILE_KEY_NOT_ALLOWED", "不支持的记忆字段。");
+            }
+            normalizedValue = normalizeGenericValue(value);
+        }
+        ScopeBinding binding;
+        if (scope == CopilotMemoryScope.USER) {
+            binding = new ScopeBinding(CopilotMemoryScope.USER, null, null);
+        } else {
+            String trimmedFarm = trimToNull(farmId);
+            String trimmedField = trimToNull(fieldId);
+            if (trimmedFarm == null && trimmedField == null) {
+                binding = new ScopeBinding(CopilotMemoryScope.USER, null, null);
+                if (resolvedType.isProfileFact()) {
+                    resolvedType = CopilotMemoryType.USER_PREFERENCE;
+                }
+            } else {
+                binding = resolveBinding(authenticatedUserId, trimmedFarm, trimmedField);
+            }
+        }
+        String action = ACTION_UPDATE.equalsIgnoreCase(proposalAction) ? ACTION_UPDATE : ACTION_ADD;
+        String cleanedExisting = boundText(existingValue, 256);
+        String cleanedEvidence = boundText(evidenceQuote, MAX_EVIDENCE_LENGTH);
+        Instant effectiveExpires = expiresAt != null ? expiresAt
+                : computeDefaultExpiresAt(profileKey != null ? profileKey.canonical().wireKey() : storedKey,
+                normalizedValue, LocalDate.now(COPILOT_ZONE));
+
+        Optional<ProposalRecord> duplicate = store.findPendingByOwnerKeyAndValue(authenticatedUserId, storedKey, normalizedValue);
+        if (duplicate.isPresent()) {
+            return view(duplicate.get());
+        }
+
+        Instant now = Instant.now();
+        ProposalRecord proposal = new ProposalRecord("proposal-" + UUID.randomUUID(), authenticatedUserId,
+                binding.farmId(), binding.fieldId(), binding.scope(), resolvedType, storedKey, normalizedValue,
+                action, cleanedExisting, cleanedEvidence, effectiveExpires, ProposalStatus.PENDING,
+                provenance(conversationId), provenance(turnId), now, null, null);
+        store.insert(proposal);
+        return view(proposal);
+    }
+
+    public List<ProposalView> listPending(Long authenticatedUserId) {
+        requireAuthenticated(authenticatedUserId);
+        store.ensureSchema();
+        return store.listPending(authenticatedUserId).stream().map(this::view).toList();
+    }
+
     @Transactional
     public ProposalConfirmation confirm(String proposalId, Long authenticatedUserId) {
+        return confirm(proposalId, authenticatedUserId, null);
+    }
+
+    @Transactional
+    public ProposalConfirmation confirm(String proposalId, Long authenticatedUserId, String editedValue) {
         requireAuthenticated(authenticatedUserId);
         store.ensureSchema();
         if (proposalId == null || !PROPOSAL_ID.matcher(proposalId).matches()) throw proposalNotFound();
@@ -115,13 +209,27 @@ public class CopilotMemoryProposalService {
             return new ProposalConfirmation(view(proposal), memory);
         }
 
-        CopilotLongTermMemory written = memories.write(candidate(proposal), authenticatedUserId,
-                firstNonBlank(proposal.sourceConversationId(), "proposal-" + proposal.proposalId()),
-                firstNonBlank(proposal.sourceTurnId(), proposal.proposalId()));
+        ProposalRecord effective = proposal;
+        String override = trimToNull(editedValue);
+        if (override != null) {
+            OrchardProfileKey pk = proposal.orchardProfileKey();
+            String normalizedOverride = pk != null && proposal.memoryType().isProfileFact()
+                    ? normalizeValue(pk, override)
+                    : normalizeGenericValue(override);
+            Instant recomputedExpiry = computeDefaultExpiresAt(
+                    pk != null ? pk.canonical().wireKey() : proposal.profileKeyName(),
+                    normalizedOverride, LocalDate.now(COPILOT_ZONE));
+            effective = proposal.withEditedValue(normalizedOverride, recomputedExpiry != null ? recomputedExpiry : proposal.expiresAt());
+        }
+
+        CopilotLongTermMemory written = memories.write(candidate(effective), authenticatedUserId,
+                firstNonBlank(effective.sourceConversationId(), "proposal-" + effective.proposalId()),
+                firstNonBlank(effective.sourceTurnId(), effective.proposalId()));
         Instant confirmedAt = Instant.now();
-        boolean updated = store.markConfirmed(proposal.proposalId(), authenticatedUserId, written.getMemoryId(), confirmedAt);
+        boolean updated = store.markConfirmed(effective.proposalId(), authenticatedUserId, written.getMemoryId(),
+                confirmedAt, override != null ? effective.value() : null);
         if (!updated) {
-            ProposalRecord current = store.findForOwner(proposal.proposalId(), authenticatedUserId).orElseThrow(this::proposalNotFound);
+            ProposalRecord current = store.findForOwner(effective.proposalId(), authenticatedUserId).orElseThrow(this::proposalNotFound);
             if (current.status() == ProposalStatus.CONFIRMED && current.memoryId() != null) {
                 CopilotMemoryView memory = memories.viewById(current.memoryId(), authenticatedUserId)
                         .orElse(CopilotMemoryView.from(written));
@@ -129,13 +237,14 @@ public class CopilotMemoryProposalService {
             }
             throw conflict("MEMORY_PROPOSAL_CONFLICT", "该果园资料提案已被其他请求处理，请重新读取。");
         }
-        ProposalRecord confirmed = store.findForOwner(proposal.proposalId(), authenticatedUserId)
-                .orElseGet(() -> proposal.confirmed(written.getMemoryId(), confirmedAt));
+        final ProposalRecord finalEffective = effective;
+        ProposalRecord confirmed = store.findForOwner(finalEffective.proposalId(), authenticatedUserId)
+                .orElseGet(() -> finalEffective.confirmed(written.getMemoryId(), confirmedAt));
         return new ProposalConfirmation(view(confirmed), CopilotMemoryView.from(written));
     }
 
     public ProposalConfirmation confirm(Long authenticatedUserId, String proposalId) {
-        return confirm(proposalId, authenticatedUserId);
+        return confirm(proposalId, authenticatedUserId, null);
     }
 
     @Transactional
@@ -159,10 +268,104 @@ public class CopilotMemoryProposalService {
         return view(proposal);
     }
 
+    public static Instant computeDefaultExpiresAt(String key, String value, LocalDate serverDate) {
+        if (key == null || key.isBlank()) return null;
+        String normalizedKey = key.trim().toLowerCase(Locale.ROOT);
+        LocalDate baseDate = serverDate == null ? LocalDate.now(COPILOT_ZONE) : serverDate;
+        if (normalizedKey.contains("quality_certification") || normalizedKey.equals("certification")) {
+            return baseDate.plusDays(365).atStartOfDay(COPILOT_ZONE).toInstant();
+        }
+        if (normalizedKey.contains("last_spray_event") || normalizedKey.equals("last_spray")) {
+            LocalDate sprayDate = parseApproximateDate(value, baseDate);
+            LocalDate expiryDate = (sprayDate != null ? sprayDate : baseDate).plusDays(60);
+            return expiryDate.atStartOfDay(COPILOT_ZONE).toInstant();
+        }
+        if (normalizedKey.contains("expected_harvest_window") || normalizedKey.equals("harvest_window")) {
+            LocalDate harvestDate = parseHarvestDate(value, baseDate);
+            LocalDate expiryDate = harvestDate != null ? harvestDate.plusDays(7) : baseDate.plusDays(180);
+            return expiryDate.atStartOfDay(COPILOT_ZONE).toInstant();
+        }
+        if (normalizedKey.contains("soil_type") || normalizedKey.equals("soil")) {
+            return null;
+        }
+        return null;
+    }
+
+    public static LocalDate parseApproximateDate(String text, LocalDate serverDate) {
+        if (text == null || text.isBlank()) return null;
+        LocalDate base = serverDate == null ? LocalDate.now(COPILOT_ZONE) : serverDate;
+        Matcher iso = ISO_DATE.matcher(text);
+        if (iso.find()) {
+            try {
+                return LocalDate.of(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)));
+            } catch (RuntimeException ignored) { }
+        }
+        if (text.contains("前天")) return base.minusDays(2);
+        if (text.contains("昨天") || text.contains("昨日")) return base.minusDays(1);
+        if (text.contains("今天") || text.contains("今日")) return base;
+        Matcher ago = DAYS_AGO.matcher(text);
+        if (ago.find()) {
+            try {
+                return base.minusDays(Integer.parseInt(ago.group(1)));
+            } catch (RuntimeException ignored) { }
+        }
+        Matcher md = MONTH_DAY.matcher(text);
+        if (md.find()) {
+            try {
+                int month = Integer.parseInt(md.group(2));
+                int day = md.group(3) != null ? Integer.parseInt(md.group(3)) : 15;
+                int year = base.getYear();
+                if ("明年".equals(md.group(1))) year += 1;
+                else if ("后年".equals(md.group(1))) year += 2;
+                LocalDate parsed = LocalDate.of(year, Math.max(1, Math.min(12, month)), Math.max(1, Math.min(28, day)));
+                if (md.group(1) == null && parsed.isAfter(base.plusDays(7))) {
+                    parsed = parsed.minusYears(1);
+                }
+                return parsed;
+            } catch (RuntimeException ignored) { }
+        }
+        return null;
+    }
+
+    public static LocalDate parseHarvestDate(String text, LocalDate serverDate) {
+        if (text == null || text.isBlank()) return null;
+        LocalDate base = serverDate == null ? LocalDate.now(COPILOT_ZONE) : serverDate;
+        Matcher iso = ISO_DATE.matcher(text);
+        if (iso.find()) {
+            try {
+                return LocalDate.of(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)));
+            } catch (RuntimeException ignored) { }
+        }
+        Matcher md = MONTH_DAY.matcher(text);
+        if (md.find()) {
+            try {
+                int year = base.getYear();
+                String relYear = md.group(1);
+                if ("明年".equals(relYear)) year += 1;
+                else if ("后年".equals(relYear)) year += 2;
+                int month = Integer.parseInt(md.group(2));
+                int day = 15;
+                if (md.group(3) != null) {
+                    day = Integer.parseInt(md.group(3));
+                } else if (md.group(4) != null) {
+                    day = switch (md.group(4)) {
+                        case "上旬", "初" -> 5;
+                        case "下旬", "底" -> 25;
+                        default -> 15;
+                    };
+                }
+                LocalDate parsed = LocalDate.of(year, Math.max(1, Math.min(12, month)), Math.max(1, Math.min(28, day)));
+                if (relYear == null && parsed.isBefore(base.minusDays(15))) {
+                    parsed = parsed.plusYears(1);
+                }
+                return parsed;
+            } catch (RuntimeException ignored) { }
+        }
+        return null;
+    }
+
     /**
      * Typed, owner-scoped projection for callers that need to distinguish an exact elevation from a band.
-     * Exact elevation is selected only from the most specific scope with elevation information: field first,
-     * then farm. A field band therefore suppresses a farm-level exact elevation instead of silently overriding it.
      */
     public OrchardProfileProjection projectProfile(Long authenticatedUserId, String farmId, String fieldId) {
         requireAuthenticated(authenticatedUserId);
@@ -287,7 +490,7 @@ public class CopilotMemoryProposalService {
 
     private boolean inProfileScope(CopilotLongTermMemory memory, ScopeBinding binding) {
         if (memory.getScope() == CopilotMemoryScope.FIELD) return binding.fieldId() != null && binding.fieldId().equals(memory.getScopeId());
-        if (memory.getScope() == CopilotMemoryScope.FARM) return binding.farmId().equals(memory.getScopeId());
+        if (memory.getScope() == CopilotMemoryScope.FARM) return binding.farmId() != null && binding.farmId().equals(memory.getScopeId());
         return false;
     }
 
@@ -310,18 +513,37 @@ public class CopilotMemoryProposalService {
     }
 
     private ProposalView view(ProposalRecord proposal) {
+        OrchardProfileKey pk = proposal.orchardProfileKey();
+        String wireKey = pk != null ? pk.wireKey() : proposal.profileKeyName();
+        String displayText = pk != null && proposal.memoryType().isProfileFact()
+                ? selfReportedDisplayText(pk, proposal.value())
+                : (proposal.value() == null ? "" : proposal.value());
         return new ProposalView(proposal.proposalId(), proposal.status(), proposal.scope(), proposal.farmId(),
-                proposal.fieldId(), proposal.profileKey(), proposal.profileKey().wireKey(), proposal.value(),
-                selfReportedDisplayText(proposal.profileKey(), proposal.value()), SOURCE_SELF_REPORTED,
+                proposal.fieldId(), pk, wireKey, proposal.value(), displayText, SOURCE_SELF_REPORTED,
                 false, false, proposal.sourceConversationId(), proposal.sourceTurnId(), proposal.createdAt(),
-                proposal.confirmedAt(), proposal.memoryId());
+                proposal.confirmedAt(), proposal.memoryId(), proposal.memoryType(), proposal.proposalAction(),
+                proposal.existingValue(), proposal.evidenceQuote(), proposal.expiresAt());
     }
 
     private CopilotMemoryCandidate candidate(ProposalRecord proposal) {
-        return CopilotMemoryCandidate.builder().scope(proposal.scope())
-                .scopeId(proposal.scope() == CopilotMemoryScope.FIELD ? proposal.fieldId() : proposal.farmId())
-                .type(CopilotMemoryType.ORCHARD_PROFILE).key(proposal.profileKey().memoryKey()).value(proposal.value())
-                .displayText(selfReportedDisplayText(proposal.profileKey(), proposal.value())).build();
+        OrchardProfileKey pk = proposal.orchardProfileKey();
+        String memoryKey = pk != null && proposal.memoryType().isProfileFact()
+                ? pk.memoryKey() : proposal.profileKeyName();
+        String displayText = pk != null && proposal.memoryType().isProfileFact()
+                ? selfReportedDisplayText(pk, proposal.value())
+                : proposal.value();
+        String scopeId = proposal.scope() == CopilotMemoryScope.FIELD ? proposal.fieldId()
+                : proposal.scope() == CopilotMemoryScope.FARM ? proposal.farmId() : null;
+        return CopilotMemoryCandidate.builder()
+                .scope(proposal.scope())
+                .scopeId(scopeId)
+                .type(proposal.memoryType())
+                .key(memoryKey)
+                .value(proposal.value())
+                .displayText(displayText)
+                .evidenceQuote(proposal.evidenceQuote())
+                .expiresAt(proposal.expiresAt())
+                .build();
     }
 
     private ScopeBinding resolveBinding(Long authenticatedUserId, String farmId, String fieldId) {
@@ -341,9 +563,12 @@ public class CopilotMemoryProposalService {
     }
 
     private void revalidateAccess(ProposalRecord proposal, Long authenticatedUserId) {
+        if (proposal.scope() == CopilotMemoryScope.USER) {
+            return;
+        }
         if (proposal.scope() == CopilotMemoryScope.FIELD) {
             FarmField field = fields.get(proposal.fieldId(), authenticatedUserId);
-            if (field.getFarmId() == null || !proposal.farmId().equals(String.valueOf(field.getFarmId()))) throw mismatch();
+            if (field.getFarmId() == null || proposal.farmId() == null || !proposal.farmId().equals(String.valueOf(field.getFarmId()))) throw mismatch();
             memories.requireAccess(CopilotMemoryScope.FARM, proposal.farmId(), authenticatedUserId);
             return;
         }
@@ -352,6 +577,14 @@ public class CopilotMemoryProposalService {
     }
 
     private String normalizeValue(OrchardProfileKey key, String value) {
+        String normalized = normalizeGenericValue(value);
+        if (key.canonical() == OrchardProfileKey.TREE_AGE_YEARS && !isValidTreeAgeValue(normalized)) {
+            throw invalid("PROFILE_VALUE_INVALID", "树龄请填写 1 至 500 年，或选择幼树、初果期、盛果期、老龄园。");
+        }
+        return normalized;
+    }
+
+    private String normalizeGenericValue(String value) {
         if (value == null || value.isBlank()) throw invalid("PROFILE_VALUE_REQUIRED", "果园资料值不能为空。");
         String normalized = value.replaceAll("\\p{Cntrl}", " ").replaceAll("\\s+", " ").trim();
         if (normalized.length() > MAX_PROFILE_VALUE_LENGTH) throw invalid("PROFILE_VALUE_TOO_LONG", "果园资料值过长。");
@@ -359,8 +592,8 @@ public class CopilotMemoryProposalService {
         if (containsSensitive(lower) || containsSafetyOverride(lower)) {
             throw invalid("PROFILE_VALUE_REJECTED", "该果园资料值包含不安全内容。");
         }
-        if (key.canonical() == OrchardProfileKey.TREE_AGE_YEARS && !isValidTreeAgeValue(normalized)) {
-            throw invalid("PROFILE_VALUE_INVALID", "树龄请填写 1 至 500 年，或选择幼树、初果期、盛果期、老龄园。");
+        if (DOSAGE_VALUE.matcher(lower).matches()) {
+            throw invalid("PESTICIDE_DOSAGE_NOT_MEMORY", "农药配药剂量或浓度不得写入长期记忆。");
         }
         return normalized;
     }
@@ -408,9 +641,13 @@ public class CopilotMemoryProposalService {
     }
 
     private String provenance(String value) {
+        return boundText(value, MAX_PROVENANCE_LENGTH);
+    }
+
+    private String boundText(String value, int maxLen) {
         String cleaned = trimToNull(value);
         if (cleaned == null) return null;
-        return cleaned.length() <= MAX_PROVENANCE_LENGTH ? cleaned : cleaned.substring(0, MAX_PROVENANCE_LENGTH);
+        return cleaned.length() <= maxLen ? cleaned : cleaned.substring(0, maxLen);
     }
 
     private String firstNonBlank(String first, String fallback) {
@@ -450,13 +687,19 @@ public class CopilotMemoryProposalService {
                 "elevation band", "elevation-band", "altitude_band", "altitude band", "海拔带", "海拔范围"),
         CERTIFICATION("certification", "认证", "orchard_profile_certification", "certification_status", "cert", "认证"),
         QUALITY_CERTIFICATION("quality_certification", "质量认证", "orchard_profile_quality_certification",
-                "quality certification", "quality-certification", "quality_cert", "product_certification", "质量认证", "品质认证"),
+                "quality certification", "quality-certification", "quality_cert", "product_certification", "质量认证", "品质认证", "果园认证"),
         IRRIGATION("irrigation", "灌溉", "orchard_profile_irrigation", "irrigation_type", "irrigation_method", "灌溉"),
         IRRIGATION_FACILITY("irrigation_facility", "灌溉设施", "orchard_profile_irrigation_facility",
                 "irrigation facility", "irrigation infrastructure", "watering_facility", "irrigation_system", "灌溉设施"),
         HISTORICAL_HIGH_RISK_PESTS("historical_high_risk_pests", "历史高风险病虫害",
                 "orchard_profile_historical_high_risk_pests", "high_risk_pests", "pest_history", "historical_pests",
-                "history_pests", "历史高风险病虫害", "高风险病虫害", "病虫害历史");
+                "history_pests", "历史高风险病虫害", "高风险病虫害", "病虫害历史"),
+        LAST_SPRAY_EVENT("last_spray_event", "上次施药记录", "orchard_profile_last_spray_event",
+                "last_spray", "last spray", "last spray event", "last-spray-event", "上次施药", "最近一次施药", "最近施药", "施药记录"),
+        EXPECTED_HARVEST_WINDOW("expected_harvest_window", "预计采收期", "orchard_profile_expected_harvest_window",
+                "harvest_window", "expected harvest", "expected harvest window", "expected-harvest-window", "预计采收期", "预计采收时间", "采收期", "采摘期"),
+        SOIL_TYPE("soil_type", "地块土壤类型", "orchard_profile_soil_type",
+                "soil", "soil type", "soil-type", "土壤", "土壤类型", "土质");
 
         private final String wireKey;
         private final String label;
@@ -498,7 +741,8 @@ public class CopilotMemoryProposalService {
 
         public static List<OrchardProfileKey> canonicalValues() {
             return List.of(PLUM_VARIETY, TREE_AGE_YEARS, ELEVATION_BAND, IRRIGATION_FACILITY,
-                    QUALITY_CERTIFICATION, HISTORICAL_HIGH_RISK_PESTS);
+                    QUALITY_CERTIFICATION, HISTORICAL_HIGH_RISK_PESTS,
+                    LAST_SPRAY_EVENT, EXPECTED_HARVEST_WINDOW, SOIL_TYPE);
         }
 
         public static OrchardProfileKey parse(String value) {
@@ -540,18 +784,15 @@ public class CopilotMemoryProposalService {
     public record ProposalView(String proposalId, ProposalStatus status, CopilotMemoryScope scope, String farmId,
                                String fieldId, OrchardProfileKey profileKey, String key, String value, String displayText,
                                String source, boolean verified, boolean authoritative, String sourceConversationId,
-                               String sourceTurnId, Instant createdAt, Instant confirmedAt, String memoryId) {}
+                               String sourceTurnId, Instant createdAt, Instant confirmedAt, String memoryId,
+                               CopilotMemoryType memoryType, String proposalAction, String existingValue,
+                               String evidenceQuote, Instant expiresAt) {}
 
     public record ProposalConfirmation(ProposalView proposal, CopilotMemoryView memory) {
         public String proposalId() { return proposal == null ? null : proposal.proposalId(); }
         public String memoryId() { return memory == null ? (proposal == null ? null : proposal.memoryId()) : memory.getMemoryId(); }
     }
 
-    /**
-     * Canonical orchard profile projection. {@code values} contains only the exact schema slots;
-     * {@code compatibleValues} additionally carries legacy aliases for existing callers.
-     * Exact elevation is never inferred from a band or converted into a dosage instruction.
-     */
     public record OrchardProfileProjection(Map<String, ProfileValue> values,
                                            Map<String, ProfileValue> compatibleValues,
                                            Map<String, Object> promptProfile,
@@ -580,15 +821,30 @@ public class CopilotMemoryProposalService {
                                String memoryId, Instant updatedAt) {}
 
     record ProposalRecord(String proposalId, Long ownerUserId, String farmId, String fieldId, CopilotMemoryScope scope,
-                          OrchardProfileKey profileKey, String value, ProposalStatus status, String sourceConversationId,
-                          String sourceTurnId, Instant createdAt, Instant confirmedAt, String memoryId) {
-        ProposalRecord confirmed(String confirmedMemoryId, Instant confirmedAt) {
-            return new ProposalRecord(proposalId, ownerUserId, farmId, fieldId, scope, profileKey, value,
-                    ProposalStatus.CONFIRMED, sourceConversationId, sourceTurnId, createdAt, confirmedAt, confirmedMemoryId);
+                          CopilotMemoryType memoryType, String profileKeyName, String value, String proposalAction,
+                          String existingValue, String evidenceQuote, Instant expiresAt, ProposalStatus status,
+                          String sourceConversationId, String sourceTurnId, Instant createdAt, Instant confirmedAt,
+                          String memoryId) {
+        OrchardProfileKey orchardProfileKey() {
+            return OrchardProfileKey.parse(profileKeyName);
         }
+
+        ProposalRecord withEditedValue(String edited, Instant updatedExpiresAt) {
+            return new ProposalRecord(proposalId, ownerUserId, farmId, fieldId, scope, memoryType, profileKeyName,
+                    edited, proposalAction, existingValue, evidenceQuote, updatedExpiresAt, status,
+                    sourceConversationId, sourceTurnId, createdAt, confirmedAt, memoryId);
+        }
+
+        ProposalRecord confirmed(String confirmedMemoryId, Instant confirmedAt) {
+            return new ProposalRecord(proposalId, ownerUserId, farmId, fieldId, scope, memoryType, profileKeyName,
+                    value, proposalAction, existingValue, evidenceQuote, expiresAt, ProposalStatus.CONFIRMED,
+                    sourceConversationId, sourceTurnId, createdAt, confirmedAt, confirmedMemoryId);
+        }
+
         ProposalRecord ignored() {
-            return new ProposalRecord(proposalId, ownerUserId, farmId, fieldId, scope, profileKey, value,
-                    ProposalStatus.IGNORED, sourceConversationId, sourceTurnId, createdAt, null, null);
+            return new ProposalRecord(proposalId, ownerUserId, farmId, fieldId, scope, memoryType, profileKeyName,
+                    value, proposalAction, existingValue, evidenceQuote, expiresAt, ProposalStatus.IGNORED,
+                    sourceConversationId, sourceTurnId, createdAt, null, null);
         }
     }
 
@@ -597,12 +853,17 @@ public class CopilotMemoryProposalService {
         void insert(ProposalRecord proposal);
         Optional<ProposalRecord> findForOwner(String proposalId, Long ownerUserId);
         Optional<ProposalRecord> findForOwnerForUpdate(String proposalId, Long ownerUserId);
+        default List<ProposalRecord> listPending(Long ownerUserId) { return List.of(); }
+        default Optional<ProposalRecord> findPendingByOwnerKeyAndValue(Long ownerUserId, String profileKeyName, String value) { return Optional.empty(); }
         boolean markConfirmed(String proposalId, Long ownerUserId, String memoryId, Instant confirmedAt);
+        default boolean markConfirmed(String proposalId, Long ownerUserId, String memoryId, Instant confirmedAt, String editedValue) {
+            return markConfirmed(proposalId, ownerUserId, memoryId, confirmedAt);
+        }
         boolean markIgnored(String proposalId, Long ownerUserId);
     }
 
     static final class JdbcProposalStore implements ProposalStore {
-        private static final String COLUMNS = "proposal_id,owner_user_id,farm_id,field_id,memory_scope,profile_key,profile_value,status,memory_id,source_conversation_id,source_turn_id,created_at,confirmed_at";
+        private static final String COLUMNS = "proposal_id,owner_user_id,farm_id,field_id,memory_scope,memory_type,profile_key,profile_value,proposal_action,existing_value,evidence_quote,expires_at,status,memory_id,source_conversation_id,source_turn_id,created_at,confirmed_at";
         private final JdbcTemplate jdbc;
         private volatile boolean schemaChecked;
 
@@ -615,18 +876,44 @@ public class CopilotMemoryProposalService {
             if (schemaChecked) return;
             synchronized (this) {
                 if (schemaChecked) return;
-                jdbc.execute("CREATE TABLE IF NOT EXISTS copilot_memory_proposals (proposal_id VARCHAR(96) PRIMARY KEY,owner_user_id BIGINT NOT NULL,farm_id VARCHAR(128) NOT NULL,field_id VARCHAR(128) NULL,memory_scope VARCHAR(16) NOT NULL,profile_key VARCHAR(32) NOT NULL,profile_value VARCHAR(256) NOT NULL,status VARCHAR(16) NOT NULL,memory_id VARCHAR(96) NULL,source_conversation_id VARCHAR(96) NULL,source_turn_id VARCHAR(96) NULL,created_at TIMESTAMP(3) NOT NULL,confirmed_at TIMESTAMP(3) NULL,version BIGINT NOT NULL DEFAULT 0,INDEX idx_copilot_proposal_owner_status (owner_user_id,status),INDEX idx_copilot_proposal_scope (owner_user_id,farm_id,field_id),INDEX idx_copilot_proposal_memory (memory_id))");
+                jdbc.execute("CREATE TABLE IF NOT EXISTS copilot_memory_proposals (proposal_id VARCHAR(96) PRIMARY KEY,owner_user_id BIGINT NOT NULL,farm_id VARCHAR(128) NULL,field_id VARCHAR(128) NULL,memory_scope VARCHAR(16) NOT NULL,profile_key VARCHAR(64) NOT NULL,profile_value VARCHAR(256) NOT NULL,status VARCHAR(16) NOT NULL,memory_id VARCHAR(96) NULL,source_conversation_id VARCHAR(96) NULL,source_turn_id VARCHAR(96) NULL,created_at TIMESTAMP(3) NOT NULL,confirmed_at TIMESTAMP(3) NULL,version BIGINT NOT NULL DEFAULT 0,memory_type VARCHAR(64) NOT NULL DEFAULT 'ORCHARD_PROFILE',proposal_action VARCHAR(16) NOT NULL DEFAULT 'ADD',existing_value VARCHAR(256) NULL,evidence_quote VARCHAR(256) NULL,expires_at TIMESTAMP(3) NULL,INDEX idx_copilot_proposal_owner_status (owner_user_id,status),INDEX idx_copilot_proposal_scope (owner_user_id,farm_id,field_id),INDEX idx_copilot_proposal_memory (memory_id))");
+                ensureColumn("memory_type", "ALTER TABLE copilot_memory_proposals ADD COLUMN memory_type VARCHAR(64) NOT NULL DEFAULT 'ORCHARD_PROFILE'");
+                ensureColumn("proposal_action", "ALTER TABLE copilot_memory_proposals ADD COLUMN proposal_action VARCHAR(16) NOT NULL DEFAULT 'ADD'");
+                ensureColumn("existing_value", "ALTER TABLE copilot_memory_proposals ADD COLUMN existing_value VARCHAR(256) NULL");
+                ensureColumn("evidence_quote", "ALTER TABLE copilot_memory_proposals ADD COLUMN evidence_quote VARCHAR(256) NULL");
+                ensureColumn("expires_at", "ALTER TABLE copilot_memory_proposals ADD COLUMN expires_at TIMESTAMP(3) NULL");
+                ensureColumnModification("ALTER TABLE copilot_memory_proposals MODIFY COLUMN farm_id VARCHAR(128) NULL, MODIFY COLUMN profile_key VARCHAR(64) NOT NULL");
                 schemaChecked = true;
             }
+        }
+
+        private void ensureColumn(String columnName, String alterSql) {
+            try {
+                Integer count = jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'copilot_memory_proposals' AND COLUMN_NAME = ?",
+                        Integer.class, columnName);
+                if (count == null || count == 0) {
+                    jdbc.execute(alterSql);
+                }
+            } catch (RuntimeException ignored) { }
+        }
+
+        private void ensureColumnModification(String alterSql) {
+            try {
+                jdbc.execute(alterSql);
+            } catch (RuntimeException ignored) { }
         }
 
         @Override
         public void insert(ProposalRecord proposal) {
             ensureSchema();
-            jdbc.update("INSERT INTO copilot_memory_proposals(proposal_id,owner_user_id,farm_id,field_id,memory_scope,profile_key,profile_value,status,memory_id,source_conversation_id,source_turn_id,created_at,confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    proposal.proposalId(), proposal.ownerUserId(), proposal.farmId(), proposal.fieldId(), proposal.scope().name(),
-                    proposal.profileKey().name(), proposal.value(), proposal.status().name(), proposal.memoryId(),
-                    proposal.sourceConversationId(), proposal.sourceTurnId(), timestamp(proposal.createdAt()), timestamp(proposal.confirmedAt()));
+            jdbc.update("INSERT INTO copilot_memory_proposals(" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    proposal.proposalId(), proposal.ownerUserId(), proposal.farmId(), proposal.fieldId(),
+                    proposal.scope().name(), proposal.memoryType().name(), proposal.profileKeyName(),
+                    proposal.value(), proposal.proposalAction(), proposal.existingValue(), proposal.evidenceQuote(),
+                    timestamp(proposal.expiresAt()), proposal.status().name(), proposal.memoryId(),
+                    proposal.sourceConversationId(), proposal.sourceTurnId(),
+                    timestamp(proposal.createdAt()), timestamp(proposal.confirmedAt()));
         }
 
         @Override
@@ -644,8 +931,31 @@ public class CopilotMemoryProposalService {
         }
 
         @Override
-        public boolean markConfirmed(String proposalId, Long ownerUserId, String memoryId, Instant confirmedAt) {
+        public List<ProposalRecord> listPending(Long ownerUserId) {
             ensureSchema();
+            return jdbc.query("SELECT " + COLUMNS + " FROM copilot_memory_proposals WHERE owner_user_id=? AND status='PENDING' ORDER BY created_at DESC LIMIT 30",
+                    (rs, row) -> map(rs), ownerUserId);
+        }
+
+        @Override
+        public Optional<ProposalRecord> findPendingByOwnerKeyAndValue(Long ownerUserId, String profileKeyName, String value) {
+            ensureSchema();
+            return jdbc.query("SELECT " + COLUMNS + " FROM copilot_memory_proposals WHERE owner_user_id=? AND status='PENDING' AND profile_key=? AND profile_value=? ORDER BY created_at DESC LIMIT 1",
+                    (rs, row) -> map(rs), ownerUserId, profileKeyName, value).stream().findFirst();
+        }
+
+        @Override
+        public boolean markConfirmed(String proposalId, Long ownerUserId, String memoryId, Instant confirmedAt) {
+            return markConfirmed(proposalId, ownerUserId, memoryId, confirmedAt, null);
+        }
+
+        @Override
+        public boolean markConfirmed(String proposalId, Long ownerUserId, String memoryId, Instant confirmedAt, String editedValue) {
+            ensureSchema();
+            if (editedValue != null && !editedValue.isBlank()) {
+                return jdbc.update("UPDATE copilot_memory_proposals SET status='CONFIRMED',memory_id=?,confirmed_at=?,profile_value=?,version=version+1 WHERE proposal_id=? AND owner_user_id=? AND status='PENDING' AND memory_id IS NULL",
+                        memoryId, timestamp(confirmedAt), editedValue, proposalId, ownerUserId) == 1;
+            }
             return jdbc.update("UPDATE copilot_memory_proposals SET status='CONFIRMED',memory_id=?,confirmed_at=?,version=version+1 WHERE proposal_id=? AND owner_user_id=? AND status='PENDING' AND memory_id IS NULL",
                     memoryId, timestamp(confirmedAt), proposalId, ownerUserId) == 1;
         }
@@ -657,12 +967,21 @@ public class CopilotMemoryProposalService {
         }
 
         private ProposalRecord map(java.sql.ResultSet rs) throws java.sql.SQLException {
+            String rawType = rs.getString("memory_type");
+            CopilotMemoryType type = CopilotMemoryType.ORCHARD_PROFILE;
+            if (rawType != null && !rawType.isBlank()) {
+                try { type = CopilotMemoryType.valueOf(rawType); } catch (IllegalArgumentException ignored) { }
+            }
+            String action = rs.getString("proposal_action");
+            if (action == null || action.isBlank()) action = ACTION_ADD;
             return new ProposalRecord(rs.getString("proposal_id"), rs.getLong("owner_user_id"), rs.getString("farm_id"),
                     rs.getString("field_id"), CopilotMemoryScope.valueOf(rs.getString("memory_scope")),
-                    OrchardProfileKey.valueOf(rs.getString("profile_key")), rs.getString("profile_value"),
-                    ProposalStatus.valueOf(rs.getString("status")), rs.getString("source_conversation_id"),
-                    rs.getString("source_turn_id"), instant(rs.getTimestamp("created_at")),
-                    instant(rs.getTimestamp("confirmed_at")), rs.getString("memory_id"));
+                    type, rs.getString("profile_key"), rs.getString("profile_value"),
+                    action, rs.getString("existing_value"), rs.getString("evidence_quote"),
+                    instant(rs.getTimestamp("expires_at")), ProposalStatus.valueOf(rs.getString("status")),
+                    rs.getString("source_conversation_id"), rs.getString("source_turn_id"),
+                    instant(rs.getTimestamp("created_at")), instant(rs.getTimestamp("confirmed_at")),
+                    rs.getString("memory_id"));
         }
 
         private Timestamp timestamp(Instant value) { return value == null ? null : Timestamp.from(value); }

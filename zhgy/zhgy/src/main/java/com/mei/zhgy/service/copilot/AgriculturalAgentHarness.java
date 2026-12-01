@@ -95,6 +95,14 @@ public final class AgriculturalAgentHarness {
                               Map<String, Object> orchardProfile, List<String> uploadedImageUrls, String question,
                               boolean allowUngrounded, boolean drafting, boolean pageReport,
                               Map<String, Object> policySummary) {
+        return environment(serverDate, scope, crop, phenology, orchardProfile, uploadedImageUrls, question,
+                allowUngrounded, drafting, pageReport, policySummary, null);
+    }
+
+    public String environment(String serverDate, CopilotStableContext scope, String crop, String phenology,
+                              Map<String, Object> orchardProfile, List<String> uploadedImageUrls, String question,
+                              boolean allowUngrounded, boolean drafting, boolean pageReport,
+                              Map<String, Object> policySummary, List<Map<String, Object>> activeMemories) {
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("serverDate", serverDate);
         context.put("activeFarm", scope.getFarmId());
@@ -108,6 +116,9 @@ public final class AgriculturalAgentHarness {
         if (allowUngrounded) context.put("generalAdvicePolicy", "没有地块或知识依据时，明确标注为未结合地块数据的通用建议。");
         if (policySummary != null && !policySummary.isEmpty()) {
             context.put("policySummary", policySummary);
+        }
+        if (activeMemories != null && !activeMemories.isEmpty()) {
+            context.put("activeMemories", activeMemories);
         }
         context.put("activeSkills", skills(question, crop, !uploadedImageUrls.isEmpty(), drafting));
         try {
