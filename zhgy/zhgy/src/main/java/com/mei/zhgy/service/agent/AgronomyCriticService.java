@@ -81,7 +81,21 @@ public class AgronomyCriticService {
     /**
      * Audits a draft agronomy answer against all 4 compliance redlines.
      */
+    private static final Pattern UNVERIFIED_DOSAGE_CALC_PATTERN = Pattern.compile(
+            "(?:需|需要|折算|共需|共计|约需|用量约).{0,18}(?:商品制剂|制剂|原药|药剂|药液).{0,14}\\d+(?:\\.\\d+)?\\s*(?:kg|g|ml|l|千克|公斤|克|毫升|斤)"
+                    + "|(?:每亩|每株|每次).{0,12}(?:约|需)?\\d+(?:\\.\\d+)?\\s*(?:kg|g|ml|千克|公斤|克|毫升).{0,8}(?:制剂|原药|药剂|药液)"
+    );
+
+    private static final Pattern PHANTOM_CONFIRM_CARD_PATTERN = Pattern.compile(
+            "(?:请点(?:击)?|点击下方|点一下).{0,8}确认|提交给你确认|已提交.{0,8}确认卡"
+    );
+
     public CriticResult auditAnswer(String userQuery, String draftAnswer, String targetCrop) {
+        return auditAnswer(userQuery, draftAnswer, targetCrop, false, true);
+    }
+
+    public CriticResult auditAnswer(String userQuery, String draftAnswer, String targetCrop,
+                                    boolean dosageBlocked, boolean proposalCardEmitted) {
         String query = userQuery == null ? "" : userQuery;
         String draft = draftAnswer == null ? "" : draftAnswer;
         String crop = targetCrop == null ? "" : targetCrop;
@@ -97,6 +111,7 @@ public class AgronomyCriticService {
         checkBloomBeeToxicity(query, draft, findings, notices);
         checkHarvestPhi(query, draft, findings, notices);
         checkCrossCropContamination(crop, draft, findings, notices);
+        checkUnverifiedDosageAndCardConsistency(query, draft, dosageBlocked, proposalCardEmitted, findings, notices);
 
         if (findings.isEmpty()) {
             return CriticResult.ok();
@@ -104,9 +119,33 @@ public class AgronomyCriticService {
 
         boolean hasHigh = findings.stream().anyMatch(f -> "HIGH".equals(f.get("severity")));
         String severity = hasHigh ? "HIGH" : "MEDIUM";
-        String guardrailNotice = "> **农艺合规自检提醒**：" + String.join("；", notices) + "。";
+        String guardrailNotice = "> **安全与信息一致性核验**：" + String.join("；", notices) + "。";
 
         return new CriticResult(false, severity, List.copyOf(findings), guardrailNotice);
+    }
+
+    private void checkUnverifiedDosageAndCardConsistency(String query, String draft,
+                                                         boolean dosageBlocked, boolean proposalCardEmitted,
+                                                         List<Map<String, Object>> findings, List<String> notices) {
+        boolean mentionsUnverifiedCalc = UNVERIFIED_DOSAGE_CALC_PATTERN.matcher(draft).find();
+        boolean hasVerifiedLabel = draft.contains("登记证号") || draft.contains("已核验登记标签");
+        if ((dosageBlocked || com.mei.zhgy.service.copilot.CopilotLongTermMemoryService.isPesticideDosageStatement(query))
+                && mentionsUnverifiedCalc && !hasVerifiedLabel) {
+            findings.add(Map.of(
+                    "code", "UNVERIFIED_DOSAGE_CALCULATION",
+                    "severity", "HIGH",
+                    "message", "未核验农药登记标签前推算了具体制剂用量"
+            ));
+            notices.add("以上涉及的制剂折算或亩用量仅为算术示例而非合法施药处方，系统未核验对应农药登记标签与安全间隔期，实际配药请严格以农药包装登记标签及当地农技规程为准");
+        }
+        if (!proposalCardEmitted && PHANTOM_CONFIRM_CARD_PATTERN.matcher(draft).find()) {
+            findings.add(Map.of(
+                    "code", "PHANTOM_CONFIRMATION_CARD",
+                    "severity", "HIGH",
+                    "message", "回答提及确认卡片但服务端未生成对应提案卡"
+            ));
+            notices.add("当前对话未生成任何长期记忆确认卡片（涉及农药配比/剂量的内容已按安全红线拦截，不会写入长期记忆）");
+        }
     }
 
     private void checkTankMixIncompatibility(String draft, List<Map<String, Object>> findings, List<String> notices) {

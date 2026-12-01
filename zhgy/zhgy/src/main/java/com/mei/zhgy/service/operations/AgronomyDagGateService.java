@@ -1299,7 +1299,7 @@ public class AgronomyDagGateService {
                         + "INDEX idx_op_plans_owner (owner_user_id),"
                         + "INDEX idx_op_plans_status (status),"
                         + "INDEX idx_op_plans_farm (farm_id)"
-                        + ")");
+                        + ") DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
                 s.execute("CREATE TABLE IF NOT EXISTS agent_operation_plan_edges ("
                         + "edge_id VARCHAR(80) PRIMARY KEY,"
                         + "plan_id VARCHAR(80) NOT NULL,"
@@ -1313,7 +1313,7 @@ public class AgronomyDagGateService {
                         + "INDEX idx_op_edges_plan (plan_id),"
                         + "INDEX idx_op_edges_from (from_task_id),"
                         + "INDEX idx_op_edges_to (to_task_id)"
-                        + ")");
+                        + ") DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
                 s.execute("CREATE TABLE IF NOT EXISTS agent_operation_gate_checks ("
                         + "gate_id VARCHAR(80) PRIMARY KEY,"
                         + "task_id VARCHAR(80) NOT NULL,"
@@ -1324,7 +1324,7 @@ public class AgronomyDagGateService {
                         + "checked_at TIMESTAMP(3) NULL,"
                         + "INDEX idx_op_gates_task (task_id),"
                         + "INDEX idx_op_gates_status (gate_status)"
-                        + ")");
+                        + ") DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
                 alterTaskColumn(s, "plan_id VARCHAR(80) NULL");
                 alterTaskColumn(s, "plan_node_key VARCHAR(64) NULL");
                 alterTaskColumn(s, "gate_status VARCHAR(24) NULL DEFAULT 'READY'");

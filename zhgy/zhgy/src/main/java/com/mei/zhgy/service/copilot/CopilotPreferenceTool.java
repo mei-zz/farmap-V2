@@ -48,8 +48,21 @@ final class CopilotPreferenceTool {
         var decision = "SAVE".equals(operation) ? memories.decideWrite(message, scope, null, actor)
                 : memories.decideForget(message, scope, null, actor);
         if (!decision.accepted()) {
-            return new ToolReply(Map.of("status", decision.code(), "message",
-                    decision.question() == null ? "该记忆请求未通过安全或权限校验。" : decision.question()), null, true);
+            boolean safetyBlocked = "PESTICIDE_DOSAGE_NOT_MEMORY".equals(decision.code())
+                    || "SAFETY_OVERRIDE_MEMORY_REJECTED".equals(decision.code())
+                    || "SENSITIVE_MEMORY_REJECTED".equals(decision.code());
+            var errPayload = new java.util.LinkedHashMap<String, Object>();
+            errPayload.put("status", safetyBlocked ? "REJECTED_BY_SAFETY_POLICY" : decision.code());
+            errPayload.put("reasonCode", decision.code());
+            errPayload.put("uiCardCreated", false);
+            errPayload.put("message", safetyBlocked
+                    ? "安全红线拦截：农药稀释倍数、配比、浓度或亩用量不得写入长期记忆。"
+                    : (decision.question() == null ? "该记忆请求未通过安全或权限校验。" : decision.question()));
+            if (safetyBlocked) {
+                errPayload.put("assistantInstruction",
+                        "严禁宣称已提交或引导用户点击确认卡片（当前未生成任何确认卡）；严禁在未核验农药登记标签前替用户折算商业制剂用量或每亩用药量，应清晰告知红线原因并提示以农药登记标签为准。");
+            }
+            return new ToolReply(errPayload, null, true);
         }
         var memory = "SAVE".equals(operation) ? memories.write(decision.candidate(), actor, conversationId, turnId)
                 : memories.revoke(decision.target(), actor);

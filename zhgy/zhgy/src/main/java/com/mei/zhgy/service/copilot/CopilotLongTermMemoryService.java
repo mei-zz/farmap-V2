@@ -71,7 +71,7 @@ public class CopilotLongTermMemoryService {
         String normalized = lower(message);
         if (containsSensitive(normalized)) return CopilotMemoryDecision.reject("SENSITIVE_MEMORY_REJECTED");
         if (containsSafetyOverride(normalized)) return CopilotMemoryDecision.reject("SAFETY_OVERRIDE_MEMORY_REJECTED");
-        if (isDosageKey(normalized) || normalized.matches("(?s).*\\d+(?:[.．]\\d+)?\\s*(?:倍液|毫升/亩|克/亩|ml/l|g/l|ppm).*")) {
+        if (isDosageKey(normalized) || isPesticideDosageStatement(message)) {
             return CopilotMemoryDecision.reject("PESTICIDE_DOSAGE_NOT_MEMORY");
         }
         CopilotMemoryCandidate candidate = extract(normalized, message, active, page, userId);
@@ -623,6 +623,18 @@ public class CopilotLongTermMemoryService {
             candidate.setValue(equipment);
         }
         if (blank(candidate.getDisplayText())) candidate.setDisplayText(candidate.getValue());
+    }
+
+    /** Systemic safety detector for pesticide dilution ratios, dosages, and per-acre spray volumes. */
+    public static boolean isPesticideDosageStatement(String text) {
+        if (text == null || text.isBlank()) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
+        boolean hasRatioOrDosage = lower.matches("(?s).*\\b1\\s*[:：]\\s*\\d+(?:[.．]\\d+)?.*")
+                || lower.matches("(?s).*\\d+(?:[.．]\\d+)?\\s*(?:倍液|倍稀释|倍|毫升/亩|克/亩|千克/亩|公斤/亩|ml/亩|g/亩|kg/亩|ml/l|g/l|mg/l|ppm|波美度).*")
+                || lower.matches("(?s).*(?:稀释|配比|兑水|亩用|每亩|每桶|单株).{0,10}\\d+(?:[.．]\\d+)?\\s*(?:倍|斤水|斤|公斤|千克|kg|克|g|毫升|ml|升|l).*")
+                || lower.matches("(?s).*\\d+(?:[.．]\\d+)?\\s*(?:斤水|公斤水|升水|毫升|克|ml|g).{0,8}(?:/|每)?(?:亩|株|桶).*");
+        if (!hasRatioOrDosage) return false;
+        return lower.matches("(?s).*(?:药|喷|打|施药|杀菌|杀虫|杀螨|除草|石硫合剂|波尔多|多菌灵|代森|吡虫啉|阿维菌素|嘧菌酯|咪鲜胺|苯醚|戊唑醇|菊酯|毒死蜱|稀释|配比|浓度|剂量|用量|兑水|药液|波美度).*");
     }
 
     private boolean isDosageKey(String key) {

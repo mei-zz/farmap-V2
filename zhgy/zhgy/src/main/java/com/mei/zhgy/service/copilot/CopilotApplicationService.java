@@ -368,7 +368,6 @@ public class CopilotApplicationService {
             recordActivity(ui, Map.of("type", "run.started", "runId", ui.runId, "at", Instant.now().toString()));
             send(emitter, "route", routed);
             if (asyncMemoryExtractor != null && userId != null
-                    && routed.getIntent() != CopilotIntent.MEMORY_WRITE_REQUEST
                     && routed.getIntent() != CopilotIntent.MEMORY_FORGET_REQUEST
                     && routed.getIntent() != CopilotIntent.MEMORY_QUERY) {
                 CopilotStableContext extractScope = routed.getResolvedContext() != null
@@ -553,7 +552,7 @@ public class CopilotApplicationService {
             streamDelta(emitter, answer);
         }
         emitPiSource(emitter, turn);
-        answer = applyAgronomyCritic(request.getMessage(), facts, answer, emitter, true);
+        answer = applyAgronomyCritic(request.getMessage(), facts, answer, emitter, true, turn.dosageBlocked, turn.proposalCardEmitted);
         boolean approval = presentHarnessDrafts(request, route, actor, emitter, turn, answer);
         appendChatAnswer(request, route, answer, actor);
         sendDone(emitter, approval ? "RUN_CREATED" : "COMPLETED");
@@ -1833,7 +1832,18 @@ public class CopilotApplicationService {
     private PiAgentRuntime.ReadTool memoryProposalTool(CopilotChatRequest request, String turnId, CopilotStableContext active, Long actor) {
         return AgriculturalToolRegistry.memoryProposal(
                 args -> {
-                    if (!isDisclosedProfileValue(request.getMessage(), args.text("value"))) {
+                    String rawVal = args.text("value");
+                    if (CopilotLongTermMemoryService.isPesticideDosageStatement(request.getMessage())
+                            || CopilotLongTermMemoryService.isPesticideDosageStatement(rawVal)) {
+                        var err = new LinkedHashMap<String, Object>();
+                        err.put("status", "REJECTED_BY_SAFETY_POLICY");
+                        err.put("reasonCode", "PESTICIDE_DOSAGE_NOT_MEMORY");
+                        err.put("uiCardCreated", false);
+                        err.put("message", "安全红线拦截：农药稀释倍数、配比或亩用量不得写入长期记忆。");
+                        err.put("assistantInstruction", "未生成任何确认卡片；请勿引导用户点击确认，也勿在未核验农药登记标签前折算商业制剂用量。");
+                        return new ToolReply(err, null, true);
+                    }
+                    if (!isDisclosedProfileValue(request.getMessage(), rawVal)) {
                         return ToolReply.error("PROFILE_VALUE_NOT_DISCLOSED");
                     }
                     ToolScope scope = authorizeToolScope(active, null, null, "FIELD".equals(args.text("scope")), actor);
@@ -1841,7 +1851,7 @@ public class CopilotApplicationService {
                         return ToolReply.error("PROFILE_SCOPE_REQUIRED");
                     }
                     var proposal = memoryProposals.propose(actor, scope.farmId().toString(), scope.fieldId(),
-                            args.text("key"), args.text("value"), request.getConversationId(), turnId);
+                            args.text("key"), rawVal, request.getConversationId(), turnId);
                     return new ToolReply(Map.of("status", "PENDING_CONFIRMATION", "proposalId", proposal.proposalId(), "uiBlockEmitted", true),
                             Map.of("componentType", "MemoryProposalCard", "title", "确认保存果园资料", "status", "needs-input",
                                     "blockKey", proposal.proposalId(), "data", Map.of("memoryProposal", proposal)), false);
@@ -1852,9 +1862,35 @@ public class CopilotApplicationService {
         String original = CopilotQueryNormalizer.compactForMatching(question);
         String candidate = CopilotQueryNormalizer.compactForMatching(value);
         if (candidate.isEmpty()) return false;
-        if (!candidate.matches("\\d+(?:\\.\\d+)?")) return original.contains(candidate);
+        if (!candidate.matches("\\d+(?:\\.\\d+)?")) {
+            if (original.contains(candidate)) return true;
+            // Normalize ISO dates (YYYY-MM-DD / YYYY/M/D) against Chinese date expressions (YYYY年M月D日 / M月D日)
+            String normOrig = normalizeDateTokens(original);
+            String normCand = normalizeDateTokens(candidate);
+            if (!normCand.isEmpty() && normOrig.contains(normCand)) return true;
+            // Compound values (e.g. "2026-11-25 石硫合剂"): verify all date/numeric & core Chinese tokens appear in question
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}-\\d{1,2}|[\\p{IsHan}]{2,}|\\d+(?:\\.\\d+)?").matcher(normCand);
+            int total = 0, matched = 0;
+            while (m.find()) {
+                total++;
+                String tok = m.group();
+                if (normOrig.contains(tok)) matched++;
+            }
+            return total > 0 && matched == total;
+        }
         return java.util.regex.Pattern.compile("(?<![0-9.])" + java.util.regex.Pattern.quote(candidate) + "(?![0-9.])")
                 .matcher(original).find();
+    }
+
+    private static String normalizeDateTokens(String s) {
+        if (s == null) return "";
+        String out = s.replace('／', '/').replace('－', '-').replace('—', '-');
+        // 2027年07月15日 or 2027年7月15号 -> 2027-7-15
+        out = out.replaceAll("(\\d{4})年0?(\\d{1,2})月0?(\\d{1,2})[日号]?", "$1-$2-$3");
+        out = out.replaceAll("(\\d{4})[-/]0?(\\d{1,2})[-/]0?(\\d{1,2})", "$1-$2-$3");
+        out = out.replaceAll("(\\d{4})年0?(\\d{1,2})月", "$1-$2");
+        out = out.replaceAll("0?(\\d{1,2})月0?(\\d{1,2})[日号]?", "$1-$2");
+        return out;
     }
 
     private List<PiAgentRuntime.ReadTool> liveTools(CopilotChatRequest request, CopilotStableContext active, Long actor,
@@ -2170,6 +2206,8 @@ public class CopilotApplicationService {
         AgriculturalTaskDraftTool.Batch batch;
         MaturityWatch maturityWatch;
         boolean conflictingDrafts;
+        boolean dosageBlocked;
+        boolean proposalCardEmitted;
 
         PiTurn() { this(CopilotContinuationGrounding.Evidence.EMPTY); }
 
@@ -2204,6 +2242,18 @@ public class CopilotApplicationService {
     private void observePiTool(SseEmitter emitter, String question, PiTurn turn, PiAgentRuntime.ToolObservation observation) {
         Object data = observation.reply().data();
         try {
+            if (turn != null && data instanceof Map<?, ?> respMap) {
+                Object statusVal = respMap.get("status");
+                Object reasonVal = respMap.get("reasonCode");
+                if ("REJECTED_BY_SAFETY_POLICY".equals(statusVal) || "PESTICIDE_DOSAGE_NOT_MEMORY".equals(statusVal)
+                        || "PESTICIDE_DOSAGE_NOT_MEMORY".equals(reasonVal)) {
+                    turn.dosageBlocked = true;
+                }
+                if (Boolean.TRUE.equals(respMap.get("uiBlockEmitted"))
+                        && ("propose_memory_update".equals(observation.name()) || "PENDING_CONFIRMATION".equals(statusVal))) {
+                    turn.proposalCardEmitted = true;
+                }
+            }
             if (turn != null && turn.maturityWatch == null && "monitor_farm_maturity".equals(observation.name())
                     && data instanceof Map<?, ?> plan && "MONITOR_PLANNED".equals(plan.get("status"))
                     && plan.get("farmId") instanceof Integer farmId
@@ -3217,10 +3267,15 @@ public class CopilotApplicationService {
     }
 
     private String applyAgronomyCritic(String userQuery, CopilotFacts facts, String answer, SseEmitter emitter, boolean streamNotice) {
+        return applyAgronomyCritic(userQuery, facts, answer, emitter, streamNotice, false, true);
+    }
+
+    private String applyAgronomyCritic(String userQuery, CopilotFacts facts, String answer, SseEmitter emitter, boolean streamNotice,
+                                       boolean dosageBlocked, boolean proposalCardEmitted) {
         if (agronomyCritic == null || answer == null || answer.isBlank()) return answer;
         try {
             String targetCrop = facts != null && facts.cropLabel() != null && !facts.cropLabel().isBlank() ? facts.cropLabel() : "脆李";
-            AgronomyCriticService.CriticResult audit = agronomyCritic.auditAnswer(userQuery, answer, targetCrop);
+            AgronomyCriticService.CriticResult audit = agronomyCritic.auditAnswer(userQuery, answer, targetCrop, dosageBlocked, proposalCardEmitted);
             if (audit == null || audit.passed() || audit.guardrailNotice() == null || audit.guardrailNotice().isBlank()) {
                 return answer;
             }

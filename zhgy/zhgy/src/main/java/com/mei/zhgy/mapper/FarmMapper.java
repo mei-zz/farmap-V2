@@ -17,7 +17,7 @@ public interface FarmMapper {
      * @param farmId
      * @return
      */
-    @Select("SELECT id, name, type, address, zoom, center, username, user_id FROM farm WHERE id = #{farmId}")
+    @Select("SELECT id, name, type, address, zoom, center, username, user_id AS userId FROM farm WHERE id = #{farmId}")
     UserLoginResponseVO.FarmVO getFarmById(Integer farmId);
     
     /**
@@ -25,7 +25,7 @@ public interface FarmMapper {
      * @param farmType
      * @return
      */
-    @Select("SELECT id, name, type, address, zoom, center, username, user_id FROM farm WHERE type = #{farmType}")
+    @Select("SELECT id, name, type, address, zoom, center, username, user_id AS userId FROM farm WHERE type = #{farmType}")
     List<UserLoginResponseVO.FarmVO> getFarmsByType(@Param("farmType") String farmType);
     
     /**

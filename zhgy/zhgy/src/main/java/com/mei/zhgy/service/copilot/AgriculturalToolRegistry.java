@@ -346,7 +346,9 @@ public class AgriculturalToolRegistry {
                 enumeration("scope", "资料归属", true, "FARM", "FIELD"),
                 enumeration("key", "资料类型", true, "plum_variety", "tree_age_years", "elevation_band",
                         "irrigation_facility", "quality_certification", "historical_high_risk_pests",
-                        "variety", "tree_age", "elevation", "certification", "irrigation"),
+                        "last_spray_event", "expected_harvest_window", "soil_type",
+                        "variety", "tree_age", "elevation", "certification", "irrigation",
+                        "last_spray", "harvest_window"),
                 requiredText("value", "用户原话中已明确给出的值", 200),
                 text("displayText", "可读说明，服务端使用固定模板", 200));
     }
