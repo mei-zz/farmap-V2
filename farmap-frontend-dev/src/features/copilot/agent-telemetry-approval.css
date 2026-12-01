@@ -943,3 +943,285 @@
   background: #1f3b2f !important;
   color: #7ee0b2 !important;
 }
+/* ===== DAG Plan Approval Badges, Gate Status & Dark Theme ===== */
+
+.at-dag-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #f2f7f4;
+  border: 1px solid #d4e4da;
+  color: #143328;
+  font-size: 11.5px;
+}
+
+.at-dag-summary__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: #143328;
+}
+
+.at-dag-summary__counts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.at-dag-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.at-dag-gate-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.at-dag-gate-badge--ready {
+  background: #143328;
+  border: 1px solid #1f5440;
+  color: #e9f7f0;
+}
+
+.at-dag-gate-badge--blocked {
+  background: #fdf2dc;
+  border: 1px solid #e8c783;
+  color: #8a560f;
+}
+
+.at-dag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.at-dag-chip--dep {
+  background: #f5efe2;
+  border: 1px solid #e4d2b0;
+  color: #7c5218;
+}
+
+.at-dag-chip--weather {
+  background: #e8f4fc;
+  border: 1px solid #bcdbf0;
+  color: #1c5a85;
+}
+
+.at-dag-chip--phenology {
+  background: #e9f5ee;
+  border: 1px solid #b9dcc7;
+  color: #1c6244;
+}
+
+.at-dag-chip--default {
+  background: #eef3f0;
+  border: 1px solid #d1dfd6;
+  color: #365243;
+}
+
+.at-dag-shifted-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #eaf4ff;
+  border: 1px solid #bfd8f5;
+  color: #1c5899;
+}
+
+.at-approval-card__item.is-dag-blocked {
+  border-left: 3px solid #d99b38;
+}
+
+/* Dark Theme Overrides for InlineEditableApprovalCard & DAG Elements */
+[data-theme="dark"] .at-approval-card {
+  background: #14211c !important;
+  border-color: #273e34 !important;
+  color: #e2ece6 !important;
+}
+
+[data-theme="dark"] .at-approval-card__icon {
+  background: #1c382c !important;
+  color: #7ee0b2 !important;
+}
+
+[data-theme="dark"] .at-approval-card__heading {
+  color: #e6f2eb !important;
+}
+
+[data-theme="dark"] .at-approval-card__subtitle {
+  color: #9bb3a6 !important;
+}
+
+[data-theme="dark"] .at-approval-card__batch-bar {
+  background: #192b24 !important;
+  border-color: #2b453a !important;
+}
+
+[data-theme="dark"] .at-approval-card__batch-bar .at-btn--ghost {
+  color: #cfe4d8 !important;
+}
+
+[data-theme="dark"] .at-approval-card__item {
+  background: #182721 !important;
+  border-color: #294137 !important;
+}
+
+[data-theme="dark"] .at-approval-card__item.is-selected {
+  background: #1b3128 !important;
+  border-color: #3d8b68 !important;
+}
+
+[data-theme="dark"] .at-approval-card__item.is-editing {
+  background: #14221c !important;
+  border-color: #3ea075 !important;
+}
+
+[data-theme="dark"] .at-approval-card__item.is-dag-blocked {
+  border-left-color: #e0a643 !important;
+}
+
+[data-theme="dark"] .at-approval-card__item-title {
+  color: #e6f2eb !important;
+}
+
+[data-theme="dark"] .at-approval-card__detail {
+  color: #b4cabd !important;
+}
+
+[data-theme="dark"] .at-approval-card__checkbox {
+  color: #7ee0b2 !important;
+}
+
+[data-theme="dark"] .at-approval-card__editor {
+  background: #121f1a !important;
+  border-color: #2a4439 !important;
+}
+
+[data-theme="dark"] .at-approval-card__field {
+  color: #b8cfc2 !important;
+}
+
+[data-theme="dark"] .at-approval-card__editor input,
+[data-theme="dark"] .at-approval-card__editor select,
+[data-theme="dark"] .at-approval-card__editor textarea {
+  background: #192a23 !important;
+  border-color: #315043 !important;
+  color: #e6f2eb !important;
+}
+
+[data-theme="dark"] .at-badge--date,
+[data-theme="dark"] .at-badge--field {
+  background: #1f332b !important;
+  color: #b9d3c5 !important;
+}
+
+[data-theme="dark"] .at-badge--modified {
+  background: #17314a !important;
+  color: #8cc4f8 !important;
+}
+
+[data-theme="dark"] .at-approval-card__alert--notice {
+  background: #173226 !important;
+  border-color: #2a5944 !important;
+  color: #86dfb5 !important;
+}
+
+[data-theme="dark"] .at-approval-card__alert--error {
+  background: #361b1b !important;
+  border-color: #66302f !important;
+  color: #f4a29d !important;
+}
+
+[data-theme="dark"] .at-btn--ghost {
+  color: #b6d2c3 !important;
+}
+
+[data-theme="dark"] .at-btn--ghost:hover:not(:disabled) {
+  background: #21382e !important;
+  color: #e6f2eb !important;
+}
+
+[data-theme="dark"] .at-btn--danger {
+  background: #2f1a1a !important;
+  border-color: #5c2d2c !important;
+  color: #f39d98 !important;
+}
+
+[data-theme="dark"] .at-dag-summary {
+  background: #192b24 !important;
+  border-color: #2b453a !important;
+  color: #d9eae0 !important;
+}
+
+[data-theme="dark"] .at-dag-summary__title {
+  color: #d9eae0 !important;
+}
+
+[data-theme="dark"] .at-dag-gate-badge--ready {
+  background: #1c4a37 !important;
+  border-color: #368262 !important;
+  color: #a8f0cd !important;
+}
+
+[data-theme="dark"] .at-dag-gate-badge--blocked {
+  background: #3b2a12 !important;
+  border-color: #70511e !important;
+  color: #f5c872 !important;
+}
+
+[data-theme="dark"] .at-dag-chip--dep {
+  background: #332613 !important;
+  border-color: #5e451e !important;
+  color: #efc06d !important;
+}
+
+[data-theme="dark"] .at-dag-chip--weather {
+  background: #152b3d !important;
+  border-color: #274f70 !important;
+  color: #89c5f7 !important;
+}
+
+[data-theme="dark"] .at-dag-chip--phenology {
+  background: #183629 !important;
+  border-color: #2b5d47 !important;
+  color: #7ee0b2 !important;
+}
+
+[data-theme="dark"] .at-dag-chip--default {
+  background: #1e3129 !important;
+  border-color: #314d41 !important;
+  color: #bad2c5 !important;
+}
+
+[data-theme="dark"] .at-dag-shifted-badge {
+  background: #16304a !important;
+  border-color: #29527a !important;
+  color: #8cc4f8 !important;
+}

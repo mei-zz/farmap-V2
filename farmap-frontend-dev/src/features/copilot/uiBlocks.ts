@@ -370,14 +370,39 @@ function parseActionChecklist(value: unknown, fallbackFieldId?: string): ActionC
     const prerequisites = Array.isArray(prerequisiteSource)
       ? prerequisiteSource.flatMap((candidate) => { const text = string(candidate, 100); return text ? [text] : []; })
       : string(prerequisiteSource, 240) ? [string(prerequisiteSource, 240)!] : [];
+    const nodeKey = uiId(item.nodeKey ?? item.node_key ?? item.taskKey);
+    const depSource = item.dependsOnKeys ?? item.depends_on_keys ?? item.dependsOn;
+    const dependsOnKeys = Array.isArray(depSource)
+      ? depSource.flatMap((candidate) => { const key = string(candidate, 100); return key ? [key] : []; })
+      : [];
+    const minDelayDays = integerInRange(item.minDelayDays ?? item.min_delay_days, 0, 365);
+    const gateSource = item.gates ?? item.gateLabels;
+    const gates = Array.isArray(gateSource)
+      ? gateSource.flatMap((candidate) => {
+        if (typeof candidate === "string") {
+          const label = string(candidate, 100);
+          return label ? [label] : [];
+        }
+        const gateObj = record(candidate);
+        if (!gateObj) return [];
+        const type = string(gateObj.type, 40);
+        const label = string(gateObj.label, 100);
+        const condition = string(gateObj.condition, 120);
+        return type || label || condition ? [{ type, label, condition }] : [];
+      })
+      : [];
     return [{
-      id: uiId(item.id ?? item.taskKey) ?? `item-${index + 1}`,
+      id: uiId(item.id ?? item.nodeKey ?? item.taskKey) ?? `item-${index + 1}`,
       title,
       detail: string(item.detail ?? item.description ?? item.summary, 880),
       priority: parseChecklistPriority(item.priority ?? item.level ?? item.urgency),
       prerequisites,
       scheduledFor: scheduledFor(item.scheduledFor ?? item.date),
       draftTask: parseDraftTask(item.draftTask ?? item.taskDraft ?? item.task, fallbackFieldId),
+      ...(nodeKey ? { nodeKey } : {}),
+      ...(dependsOnKeys.length ? { dependsOnKeys } : {}),
+      ...(minDelayDays !== undefined ? { minDelayDays } : {}),
+      ...(gates.length ? { gates } : {}),
     }];
   });
   return items.length ? { items, note: string(root?.note ?? root?.summary, 400) } : undefined;

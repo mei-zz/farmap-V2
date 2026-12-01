@@ -598,3 +598,170 @@
 [data-theme="dark"] .farmap-memory-proposal__status.is-failed {
   color: #f49792 !important;
 }
+/* ---------- ActionChecklistCard Layered DAG Timeline ---------- */
+.farmap-checklist__stages {
+  display: grid;
+  gap: 10px;
+}
+.farmap-checklist__stage {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  padding-left: 12px;
+  border-left: 2px solid #c6dcd0;
+}
+.farmap-checklist__stage-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.farmap-checklist__stage-index {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #143328;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.farmap-checklist__stage-parallel {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e6f4ec;
+  border: 1px solid #b9dac7;
+  color: #1f6445;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+.farmap-checklist__stage-arrow {
+  color: #7c9487;
+  font-size: 11px;
+  font-weight: 600;
+}
+.farmap-checklist__stage-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.farmap-checklist__stage-list > li {
+  border: 1px solid #e2e9e2;
+  border-radius: 9px;
+  background: #fff;
+  transition: border-color .16s, background .16s;
+}
+.farmap-checklist__stage-list > li[data-selected="true"] {
+  border-color: #a9cdb5;
+  background: #f6fbf7;
+}
+.farmap-checklist__pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+.farmap-checklist__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.farmap-checklist__pill--dep,
+.farmap-checklist__pill--delay,
+.farmap-checklist__pill--dependency {
+  background: #fdf3e1;
+  border: 1px solid #ecd3a1;
+  color: #875714;
+}
+.farmap-checklist__pill--weather {
+  background: #e9f4fc;
+  border: 1px solid #bddaf0;
+  color: #1d5b86;
+}
+.farmap-checklist__pill--phenology {
+  background: #e9f5ee;
+  border: 1px solid #b8dbc7;
+  color: #1c6244;
+}
+.farmap-checklist__pill--custom {
+  background: #eef3f0;
+  border: 1px solid #d1dfd6;
+  color: #3b5848;
+}
+.farmap-checklist__cascade-hint {
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: #edf6f1;
+  border: 1px solid #c9e2d3;
+  color: #1d5d41;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+[data-theme="dark"] .farmap-checklist__stage {
+  border-left-color: #2f5243;
+}
+[data-theme="dark"] .farmap-checklist__stage-index {
+  background: #235942;
+  color: #e6f6ee;
+}
+[data-theme="dark"] .farmap-checklist__stage-parallel {
+  background: #1a372b;
+  border-color: #2d5c48;
+  color: #82dfb2;
+}
+[data-theme="dark"] .farmap-checklist__stage-list > li,
+[data-theme="dark"] .farmap-checklist > ul > li {
+  background: #16241f;
+  border-color: #283f35;
+}
+[data-theme="dark"] .farmap-checklist__stage-list > li[data-selected="true"],
+[data-theme="dark"] .farmap-checklist > ul > li[data-selected="true"] {
+  background: #1a3027;
+  border-color: #3c8664;
+}
+[data-theme="dark"] .farmap-checklist__heading strong {
+  color: #e3efe8;
+}
+[data-theme="dark"] .farmap-checklist__content > small,
+[data-theme="dark"] .farmap-checklist__schedule {
+  color: #9bb4a6;
+}
+[data-theme="dark"] .farmap-checklist__pill--dep,
+[data-theme="dark"] .farmap-checklist__pill--delay,
+[data-theme="dark"] .farmap-checklist__pill--dependency {
+  background: #362813;
+  border-color: #63491f;
+  color: #f3c46b;
+}
+[data-theme="dark"] .farmap-checklist__pill--weather {
+  background: #152b3d;
+  border-color: #274f70;
+  color: #89c5f7;
+}
+[data-theme="dark"] .farmap-checklist__pill--phenology {
+  background: #183629;
+  border-color: #2b5d47;
+  color: #7ee0b2;
+}
+[data-theme="dark"] .farmap-checklist__pill--custom {
+  background: #1c2e27;
+  border-color: #2e483d;
+  color: #b7cfc2;
+}
+[data-theme="dark"] .farmap-checklist__cascade-hint {
+  background: #183327;
+  border-color: #2c5a46;
+  color: #86dfb5;
+}

@@ -3,9 +3,14 @@ import {
   CalendarDays,
   Check,
   CheckSquare,
+  CloudSun,
+  GitBranch,
+  Leaf,
+  Lock,
   Pencil,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Square,
   X,
 } from "lucide-react";
@@ -16,6 +21,8 @@ import {
   scheduleOperationTask,
   type PlanDraftPriority,
 } from "./operationsChatArtifactsService";
+import type { DagPlanApprovalOverride } from "./service";
+import "./agent-telemetry-approval.css";
 
 export type ApprovalPriority = PlanDraftPriority;
 
@@ -39,6 +46,20 @@ export type ApprovalWorkOrderItem = {
   approvalState: AgentApprovalState;
   /** 原始动作负载，供父组件透传扩展信息 */
   payload?: Record<string, unknown>;
+  /** 可选：所属 DAG 农事规划 ID */
+  planId?: string;
+  /** 可选：DAG 节点唯一键 */
+  nodeKey?: string;
+  /** 可选：前置依赖展示名称列表 */
+  dependsOnLabels?: string[];
+  /** 可选：前置依赖节点键列表（用于上游改期联动推算下游日期） */
+  dependsOnKeys?: string[];
+  /** 可选：相对前置节点的最小间隔天数 */
+  minDelayDays?: number;
+  /** 可选：批准后的预期落库门控状态 */
+  initialGateStatus?: "READY" | "BLOCKED";
+  /** 可选：门控条件标签列表（如 气象门控、物候门控） */
+  gateLabels?: string[];
 };
 
 export type ApprovalExecutionResult = {
@@ -70,6 +91,11 @@ export type InlineEditableApprovalCardProps = {
   onBatchApprove?: (
     entries: Array<{ item: ApprovalWorkOrderItem; edited: EditableApprovalParams }>,
   ) => Promise<void> | void;
+  /** 可选：DAG 整图审批回调；当存在共享 planId 时一键提交整图审批与参数覆写 */
+  onApprovePlan?: (
+    planId: string,
+    overrides: DagPlanApprovalOverride[],
+  ) => Promise<unknown> | unknown;
   /** 是否在计划日期变更且批准返回任务编号后自动联动排期更新，默认 true */
   enableAutoSchedule?: boolean;
   /** 外部全局禁用态（例如父级正在同步状态） */
@@ -100,6 +126,21 @@ const APPROVAL_STATE_LABELS: Record<AgentApprovalState, string> = {
 function normalizeDateInput(value?: string | null): string {
   if (!value) return "";
   return value.match(/^\d{4}-\d{2}-\d{2}/u)?.[0] ?? "";
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/u);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!year || !month || !day || !Number.isFinite(days)) return "";
+  const date = new Date(Date.UTC(year, month - 1, day + Math.trunc(days)));
+  if (Number.isNaN(date.getTime())) return "";
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function formatChineseDate(value?: string | null): string {
@@ -137,6 +178,43 @@ function extractFieldNameFromAction(action: AgentAction, fallback?: string): str
   return fallback?.trim() || undefined;
 }
 
+function extractStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value
+    .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
+    .filter(Boolean);
+  return list.length > 0 ? list : undefined;
+}
+
+function extractDagMetaFromAction(action: AgentAction): Partial<ApprovalWorkOrderItem> {
+  const payload = action.payload;
+  if (!payload || typeof payload !== "object") return {};
+  const planId = typeof payload.planId === "string" && payload.planId.trim() ? payload.planId.trim() : undefined;
+  const nodeKey = typeof payload.nodeKey === "string" && payload.nodeKey.trim() ? payload.nodeKey.trim() : undefined;
+  const dependsOnKeys = extractStringArray(payload.dependsOnKeys);
+  const dependsOnLabels = extractStringArray(payload.dependsOnLabels);
+  const gateLabels = extractStringArray(payload.gateLabels);
+  const rawDelay = payload.minDelayDays;
+  const minDelayDays = typeof rawDelay === "number" && Number.isFinite(rawDelay) && rawDelay >= 0
+    ? Math.trunc(rawDelay)
+    : undefined;
+  const rawGateStatus = typeof payload.initialGateStatus === "string"
+    ? payload.initialGateStatus.trim().toUpperCase()
+    : undefined;
+  const initialGateStatus = rawGateStatus === "READY" || rawGateStatus === "BLOCKED"
+    ? rawGateStatus
+    : undefined;
+  return {
+    ...(planId ? { planId } : {}),
+    ...(nodeKey ? { nodeKey } : {}),
+    ...(dependsOnKeys ? { dependsOnKeys } : {}),
+    ...(dependsOnLabels ? { dependsOnLabels } : {}),
+    ...(minDelayDays !== undefined ? { minDelayDays } : {}),
+    ...(initialGateStatus ? { initialGateStatus } : {}),
+    ...(gateLabels ? { gateLabels } : {}),
+  };
+}
+
 /** 将单个运行记录中的待审批动作转换为审批卡数据项 */
 export function approvalItemsFromAgentRun(run: AgentRun): ApprovalWorkOrderItem[] {
   const fieldName = run.context?.fieldName;
@@ -153,6 +231,7 @@ export function approvalItemsFromAgentRun(run: AgentRun): ApprovalWorkOrderItem[
       fieldName: extractFieldNameFromAction(action, fieldName),
       approvalState: action.approvalState,
       payload: action.payload,
+      ...extractDagMetaFromAction(action),
     }));
 }
 
@@ -223,6 +302,82 @@ function friendlyError(error: unknown, fallback: string): string {
     if (/[\u4e00-\u9fa5]/u.test(text)) return text;
   }
   return fallback;
+}
+
+function classifyGateLabel(label: string): "weather" | "phenology" | "default" {
+  const lower = label.toLowerCase();
+  if (lower.includes("气象") || lower.includes("天气") || lower.includes("雨") || lower.includes("风") || lower.includes("weather")) {
+    return "weather";
+  }
+  if (lower.includes("物候") || lower.includes("生育期") || lower.includes("花期") || lower.includes("萌芽") || lower.includes("phenology")) {
+    return "phenology";
+  }
+  return "default";
+}
+
+function propagateDownstreamDates(
+  changedItem: ApprovalWorkOrderItem,
+  newDate: string,
+  allItems: ApprovalWorkOrderItem[],
+  nextDrafts: Record<string, EditableApprovalParams>,
+): Record<string, string> {
+  const shiftedHints: Record<string, string> = {};
+  const changedNodeKey = changedItem.nodeKey?.trim();
+  if (!changedNodeKey || !/^\d{4}-\d{2}-\d{2}$/u.test(newDate)) return shiftedHints;
+
+  const itemByNodeKey = new Map<string, ApprovalWorkOrderItem>();
+  for (const item of allItems) {
+    if (item.nodeKey?.trim()) itemByNodeKey.set(item.nodeKey.trim(), item);
+  }
+
+  const queue: string[] = [changedNodeKey];
+  const visitedEdges = new Set<string>();
+  let guard = 0;
+
+  while (queue.length > 0 && guard < 128) {
+    guard += 1;
+    const upstreamKey = queue.shift()!;
+    for (const candidate of allItems) {
+      if (candidate.approvalState !== "REQUIRED") continue;
+      const depKeys = candidate.dependsOnKeys ?? [];
+      if (!depKeys.includes(upstreamKey)) continue;
+      if (typeof candidate.minDelayDays !== "number" || !Number.isFinite(candidate.minDelayDays) || candidate.minDelayDays < 0) {
+        continue;
+      }
+      const edgeId = `${upstreamKey}->${candidate.key}`;
+      if (visitedEdges.has(edgeId)) continue;
+      visitedEdges.add(edgeId);
+
+      // 以所有已排期上游节点中「上游日期 + minDelayDays」的最晚值作为下游建议日期
+      let latestDate = "";
+      for (const depKey of depKeys) {
+        const depItem = itemByNodeKey.get(depKey);
+        if (!depItem) continue;
+        const depDate = nextDrafts[depItem.key]?.scheduledFor ?? normalizeDateInput(depItem.scheduledFor);
+        if (!depDate || !/^\d{4}-\d{2}-\d{2}$/u.test(depDate)) continue;
+        const projected = addDaysToIsoDate(depDate, candidate.minDelayDays);
+        if (projected && (!latestDate || projected > latestDate)) {
+          latestDate = projected;
+        }
+      }
+
+      if (latestDate) {
+        const currentDraft = nextDrafts[candidate.key] ?? buildInitialParams(candidate);
+        if (currentDraft.scheduledFor !== latestDate) {
+          nextDrafts[candidate.key] = {
+            ...currentDraft,
+            scheduledFor: latestDate,
+          };
+          shiftedHints[candidate.key] = `已按前置联动 +${candidate.minDelayDays}天推算`;
+          if (candidate.nodeKey?.trim()) {
+            queue.push(candidate.nodeKey.trim());
+          }
+        }
+      }
+    }
+  }
+
+  return shiftedHints;
 }
 
 /* 轻量内联布局兜底样式：兼容外部 .at-* 样式表（agent-telemetry-approval.css），无外部样式时亦保持清晰可读 */
@@ -512,12 +667,14 @@ export function InlineEditableApprovalCard({
   onReject,
   onScheduleTask,
   onBatchApprove,
+  onApprovePlan,
   enableAutoSchedule = true,
   disabled = false,
   className,
 }: InlineEditableApprovalCardProps) {
   const baseId = useId();
   const [draftsByKey, setDraftsByKey] = useState<Record<string, EditableApprovalParams>>({});
+  const [autoShiftedHints, setAutoShiftedHints] = useState<Record<string, string>>({});
   const [editingKeys, setEditingKeys] = useState<Record<string, boolean>>({});
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
   const [pendingKeys, setPendingKeys] = useState<Record<string, "approve" | "reject">>({});
@@ -531,6 +688,35 @@ export function InlineEditableApprovalCard({
     [items],
   );
   const isBatchMode = pendingItems.length >= 2;
+
+  const dagInfo = useMemo(() => {
+    const titleByNodeKey = new Map<string, string>();
+    let readyCount = 0;
+    let blockedCount = 0;
+    const planIds = new Set<string>();
+    let hasDagMeta = false;
+
+    for (const item of items) {
+      if (item.nodeKey?.trim()) titleByNodeKey.set(item.nodeKey.trim(), item.title);
+      if (item.planId?.trim()) planIds.add(item.planId.trim());
+      if (item.initialGateStatus === "READY") readyCount += 1;
+      if (item.initialGateStatus === "BLOCKED") blockedCount += 1;
+      if (
+        item.planId
+        || item.nodeKey
+        || item.dependsOnKeys?.length
+        || item.dependsOnLabels?.length
+        || item.initialGateStatus
+        || item.gateLabels?.length
+        || (typeof item.minDelayDays === "number" && item.minDelayDays > 0)
+      ) {
+        hasDagMeta = true;
+      }
+    }
+
+    const sharedPlanId = planIds.size === 1 ? [...planIds][0] : undefined;
+    return { hasDagMeta, sharedPlanId, readyCount, blockedCount, titleByNodeKey };
+  }, [items]);
 
   // 当新审批项到达时，初始化本地编辑参数与默认勾选状态（保留用户已修改的内容）
   useEffect(() => {
@@ -570,13 +756,37 @@ export function InlineEditableApprovalCard({
     field: K,
     value: EditableApprovalParams[K],
   ) {
-    setDraftsByKey((previous) => ({
-      ...previous,
-      [item.key]: {
-        ...(previous[item.key] ?? buildInitialParams(item)),
-        [field]: value,
-      },
-    }));
+    let cascadedHints: Record<string, string> = {};
+    setDraftsByKey((previous) => {
+      const next: Record<string, EditableApprovalParams> = {
+        ...previous,
+        [item.key]: {
+          ...(previous[item.key] ?? buildInitialParams(item)),
+          [field]: value,
+        },
+      };
+      if (field === "scheduledFor" && typeof value === "string") {
+        cascadedHints = propagateDownstreamDates(item, value, items, next);
+      }
+      return next;
+    });
+
+    if (field === "scheduledFor") {
+      setAutoShiftedHints((previous) => {
+        const next = { ...previous };
+        // 当前被手动修改的节点清除自动推算标记，保留用户手动覆盖能力
+        delete next[item.key];
+        for (const [k, hint] of Object.entries(cascadedHints)) {
+          next[k] = hint;
+        }
+        return next;
+      });
+      const shiftedCount = Object.keys(cascadedHints).length;
+      if (shiftedCount > 0) {
+        setGlobalNotice(`已根据「${item.title}」的新计划日期，自动推算 ${shiftedCount} 项下游节点的建议日期（可继续手动微调）。`);
+      }
+    }
+
     setItemErrors((previous) => {
       if (!previous[item.key]) return previous;
       const copy = { ...previous };
@@ -590,6 +800,12 @@ export function InlineEditableApprovalCard({
       ...previous,
       [item.key]: buildInitialParams(item),
     }));
+    setAutoShiftedHints((previous) => {
+      if (!previous[item.key]) return previous;
+      const copy = { ...previous };
+      delete copy[item.key];
+      return copy;
+    });
     setItemErrors((previous) => {
       if (!previous[item.key]) return previous;
       const copy = { ...previous };
@@ -770,6 +986,29 @@ export function InlineEditableApprovalCard({
 
     setBatchSubmitting(true);
     try {
+      if (onApprovePlan && dagInfo.sharedPlanId) {
+        const selectedKeySet = new Set(entries.map((entry) => entry.item.key));
+        const overrides: DagPlanApprovalOverride[] = pendingItems.map((item) => {
+          const matched = entries.find((entry) => entry.item.key === item.key);
+          const nodeKey = item.nodeKey || item.actionId || item.key;
+          if (!selectedKeySet.has(item.key) || !matched) {
+            return { nodeKey, skipped: true };
+          }
+          return {
+            nodeKey,
+            title: matched.edited.title,
+            detail: matched.edited.detail,
+            priority: matched.edited.priority,
+            ...(matched.edited.scheduledFor ? { scheduledFor: matched.edited.scheduledFor } : {}),
+          };
+        });
+        await onApprovePlan(dagInfo.sharedPlanId, overrides);
+        setEditingKeys({});
+        setAutoShiftedHints({});
+        setGlobalNotice(`已整图批准 ${entries.length} 项农事 DAG 工单并按门控状态落库。`);
+        return;
+      }
+
       if (onBatchApprove) {
         await onBatchApprove(entries);
         setEditingKeys({});
@@ -818,7 +1057,7 @@ export function InlineEditableApprovalCard({
 
   return (
     <section
-      className={`at-approval-card${className ? ` ${className}` : ""}`}
+      className={`at-approval-card${dagInfo.hasDagMeta ? " at-approval-card--dag" : ""}${className ? ` ${className}` : ""}`}
       style={styles.container}
       aria-label={heading}
       aria-busy={anyPending}
@@ -837,6 +1076,27 @@ export function InlineEditableApprovalCard({
           {pendingItems.length > 0 ? `待审批 ${pendingItems.length} 项` : "已全部处理"}
         </span>
       </header>
+
+      {dagInfo.hasDagMeta && (dagInfo.readyCount > 0 || dagInfo.blockedCount > 0) && (
+        <div className="at-dag-summary" role="note" aria-label="农事 DAG 审批落库概览">
+          <span className="at-dag-summary__title">
+            <GitBranch size={13} aria-hidden="true" />
+            <span>农事阶段依赖整图</span>
+          </span>
+          <div className="at-dag-summary__counts">
+            {dagInfo.readyCount > 0 && (
+              <span className="at-dag-gate-badge at-dag-gate-badge--ready">
+                立即待办 {dagInfo.readyCount} 项
+              </span>
+            )}
+            {dagInfo.blockedCount > 0 && (
+              <span className="at-dag-gate-badge at-dag-gate-badge--blocked">
+                待前置解锁 {dagInfo.blockedCount} 项
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {isBatchMode && (
         <div className="at-approval-card__batch-bar" style={styles.batchBar}>
@@ -866,8 +1126,10 @@ export function InlineEditableApprovalCard({
             <Check size={14} aria-hidden="true" />
             <span>
               {batchSubmitting
-                ? "正在批量批准…"
-                : `批量批准已选 (${selectedPendingItems.length})`}
+                ? (onApprovePlan && dagInfo.sharedPlanId ? "正在整图批准…" : "正在批量批准…")
+                : (onApprovePlan && dagInfo.sharedPlanId
+                  ? `整图批准已选 (${selectedPendingItems.length})`
+                  : `批量批准已选 (${selectedPendingItems.length})`)}
             </span>
           </button>
         </div>
@@ -894,6 +1156,17 @@ export function InlineEditableApprovalCard({
           const itemPending = pendingKeys[item.key];
           const itemDisabled = disabled || batchSubmitting || Boolean(itemPending);
           const itemError = itemErrors[item.key];
+          const autoShiftedHint = autoShiftedHints[item.key];
+
+          const resolvedDepLabels = item.dependsOnLabels?.length
+            ? item.dependsOnLabels
+            : (item.dependsOnKeys ?? []).map((depKey) => dagInfo.titleByNodeKey.get(depKey) ?? depKey);
+          const hasDelay = typeof item.minDelayDays === "number" && item.minDelayDays > 0;
+          const gateLabels = item.gateLabels ?? [];
+          const hasDagBadges = Boolean(item.initialGateStatus)
+            || resolvedDepLabels.length > 0
+            || hasDelay
+            || gateLabels.length > 0;
 
           const titleInputId = `${baseId}-title-${index}`;
           const dateInputId = `${baseId}-date-${index}`;
@@ -903,12 +1176,13 @@ export function InlineEditableApprovalCard({
           return (
             <article
               key={item.key}
-              className={`at-approval-card__item${isSelected && isBatchMode ? " is-selected" : ""}${isEditing ? " is-editing" : ""}`}
+              className={`at-approval-card__item${isSelected && isBatchMode ? " is-selected" : ""}${isEditing ? " is-editing" : ""}${item.initialGateStatus === "BLOCKED" ? " is-dag-blocked" : ""}`}
               style={{
                 ...styles.item,
                 ...(isSelected && isBatchMode ? styles.itemSelected : {}),
               }}
               data-approval-state={item.approvalState}
+              data-gate-status={item.initialGateStatus ?? undefined}
             >
               <div className="at-approval-card__item-top" style={styles.itemTop}>
                 <div className="at-approval-card__item-title-row" style={styles.itemTitleRow}>
@@ -950,7 +1224,60 @@ export function InlineEditableApprovalCard({
                           已修改参数
                         </span>
                       )}
+                      {autoShiftedHint && isPendingState && (
+                        <span className="at-badge at-dag-shifted-badge">
+                          <Sparkles size={11} aria-hidden="true" />
+                          <span>{autoShiftedHint}</span>
+                        </span>
+                      )}
                     </div>
+
+                    {hasDagBadges && (
+                      <div className="at-dag-badges" aria-label="阶段门控与依赖约束">
+                        {item.initialGateStatus === "READY" && (
+                          <span className="at-dag-gate-badge at-dag-gate-badge--ready">
+                            <Check size={11} aria-hidden="true" />
+                            <span>批准后立即待办</span>
+                          </span>
+                        )}
+                        {item.initialGateStatus === "BLOCKED" && (
+                          <span className="at-dag-gate-badge at-dag-gate-badge--blocked">
+                            <Lock size={11} aria-hidden="true" />
+                            <span>批准后锁定 · 待前置解锁</span>
+                          </span>
+                        )}
+                        {resolvedDepLabels.map((depLabel, depIdx) => (
+                          <span key={`dep-${depIdx}`} className="at-dag-chip at-dag-chip--dep">
+                            <GitBranch size={11} aria-hidden="true" />
+                            <span>
+                              前置：{depLabel}
+                              {hasDelay ? ` +${item.minDelayDays}天` : ""}
+                            </span>
+                          </span>
+                        ))}
+                        {!resolvedDepLabels.length && hasDelay && (
+                          <span className="at-dag-chip at-dag-chip--dep">
+                            <GitBranch size={11} aria-hidden="true" />
+                            <span>间隔 +{item.minDelayDays}天</span>
+                          </span>
+                        )}
+                        {gateLabels.map((gateLabel, gateIdx) => {
+                          const kind = classifyGateLabel(gateLabel);
+                          return (
+                            <span key={`gate-${gateIdx}`} className={`at-dag-chip at-dag-chip--${kind}`}>
+                              {kind === "weather" ? (
+                                <CloudSun size={11} aria-hidden="true" />
+                              ) : kind === "phenology" ? (
+                                <Leaf size={11} aria-hidden="true" />
+                              ) : (
+                                <Lock size={11} aria-hidden="true" />
+                              )}
+                              <span>{gateLabel}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <span

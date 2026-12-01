@@ -6,8 +6,13 @@ import com.mei.zhgy.service.agent.AgentContext;
 import com.mei.zhgy.service.agent.AgentToolRequest;
 import com.mei.zhgy.service.agent.ProductLoopRelationException;
 import com.mei.zhgy.service.field.FieldAccessException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -36,7 +41,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class OperationsTaskService {
     private static final ZoneId OPERATIONS_ZONE = ZoneId.of("Asia/Shanghai");
-    private static final String TASK_COLUMNS = "task_id,action_id,title,field_id,diagnosis_id,recommendation_id,agent_run_id,status,priority,source,created_from,created_by,evidence_ids,approved_by,approved_at,created_at,updated_at,owner_user_id,assignee,assigned_at,started_at,completed_at,cancelled_at,cancelled_reason,version,goal,analysis_run_id,scheduled_for";
+    private static final Logger log = LoggerFactory.getLogger(OperationsTaskService.class);
+    private static final String TASK_COLUMNS = "task_id,action_id,title,field_id,diagnosis_id,recommendation_id,agent_run_id,status,priority,source,created_from,created_by,evidence_ids,approved_by,approved_at,created_at,updated_at,owner_user_id,assignee,assigned_at,started_at,completed_at,cancelled_at,cancelled_reason,version,goal,analysis_run_id,scheduled_for,plan_id,plan_node_key,gate_status,unlock_earliest_at";
 
     private final DataSource dataSource;
     private final ObjectMapper objectMapper;
@@ -45,6 +51,17 @@ public class OperationsTaskService {
     private final Map<String, Map<String, Object>> fallbackOutcomes = new ConcurrentHashMap<>();
     private final Map<String, List<Map<String, Object>>> fallbackEvents = new ConcurrentHashMap<>();
     private volatile boolean schemaChecked;
+    private ApplicationEventPublisher eventPublisher;
+    private final List<BiConsumer<String, Instant>> completionCallbacks = new CopyOnWriteArrayList<>();
+
+    @Autowired(required = false)
+    public void setEventPublisher(ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
+    }
+
+    public void registerCompletionCallback(BiConsumer<String, Instant> callback) {
+        if (callback != null) completionCallbacks.add(callback);
+    }
 
     /** Explicit local-only constructor retained for deterministic unit/demo construction. */
     public OperationsTaskService() { this(null, new ObjectMapper(), true); }
@@ -365,6 +382,7 @@ public class OperationsTaskService {
                 insertOutcomeEvent(connection, task, outcome, now.plusMillis(1));
                 connection.commit();
                 applyTransition(task, "COMPLETED", now, null, null);
+                notifyTaskCompleted(taskId, now, actorId);
                 return completionBody(task, outcome);
             } catch (Exception error) { rollback(connection); throw error; }
             finally { resetAutoCommit(connection); }
@@ -451,6 +469,7 @@ public class OperationsTaskService {
             fallbackOutcomes.put(taskId, outcome);
             appendFallbackEvent(task, "TASK_COMPLETED", status, "COMPLETED", actor(actorId), null, now.toString());
             appendFallbackEvent(task, "OUTCOME_CREATED", null, null, actor(actorId), null, now.plusMillis(1).toString());
+            notifyTaskCompleted(taskId, now, actorId);
             return completionBody(copy(task), copy(outcome));
         }
     }
@@ -671,16 +690,27 @@ public class OperationsTaskService {
 
     private void ensureSchema(Connection c)throws SQLException{if(schemaChecked)return;synchronized(this){if(schemaChecked)return;try(Statement s=c.createStatement()){
         s.execute("CREATE TABLE IF NOT EXISTS agent_operations_tasks (task_id VARCHAR(80) PRIMARY KEY,action_id VARCHAR(180) NULL,title VARCHAR(255),field_id VARCHAR(100),diagnosis_id VARCHAR(100),recommendation_id VARCHAR(100) NULL,agent_run_id VARCHAR(100),status VARCHAR(32) DEFAULT 'OPEN',priority VARCHAR(32),source VARCHAR(64),created_from VARCHAR(100),created_by VARCHAR(100),evidence_ids TEXT,approved_by VARCHAR(100),approved_at VARCHAR(64),created_at VARCHAR(64),goal TEXT,analysis_run_id VARCHAR(64) NULL,scheduled_for VARCHAR(40) NULL)");
-        alter(s,"action_id VARCHAR(180) NULL");alter(s,"recommendation_id VARCHAR(100) NULL");alter(s,"updated_at TIMESTAMP(3) NULL");alter(s,"owner_user_id BIGINT NULL");alter(s,"assignee VARCHAR(128) NULL");alter(s,"assigned_at TIMESTAMP(3) NULL");alter(s,"started_at TIMESTAMP(3) NULL");alter(s,"completed_at TIMESTAMP(3) NULL");alter(s,"cancelled_at TIMESTAMP(3) NULL");alter(s,"cancelled_reason TEXT NULL");alter(s,"version BIGINT NOT NULL DEFAULT 0");alter(s,"analysis_run_id VARCHAR(64) NULL");alter(s,"scheduled_for VARCHAR(40) NULL");
+        alter(s,"action_id VARCHAR(180) NULL");alter(s,"recommendation_id VARCHAR(100) NULL");alter(s,"updated_at TIMESTAMP(3) NULL");alter(s,"owner_user_id BIGINT NULL");alter(s,"assignee VARCHAR(128) NULL");alter(s,"assigned_at TIMESTAMP(3) NULL");alter(s,"started_at TIMESTAMP(3) NULL");alter(s,"completed_at TIMESTAMP(3) NULL");alter(s,"cancelled_at TIMESTAMP(3) NULL");alter(s,"cancelled_reason TEXT NULL");alter(s,"version BIGINT NOT NULL DEFAULT 0");alter(s,"analysis_run_id VARCHAR(64) NULL");alter(s,"scheduled_for VARCHAR(40) NULL");alter(s,"plan_id VARCHAR(80) NULL");alter(s,"plan_node_key VARCHAR(64) NULL");alter(s,"gate_status VARCHAR(24) NULL DEFAULT 'READY'");alter(s,"unlock_earliest_at TIMESTAMP(3) NULL");
         try{s.execute("CREATE UNIQUE INDEX uk_agent_operations_action_id ON agent_operations_tasks(action_id)");}catch(SQLException ignored){}
         s.execute("CREATE TABLE IF NOT EXISTS agent_operation_outcomes (outcome_id VARCHAR(96) PRIMARY KEY,task_id VARCHAR(80) NOT NULL,result_type VARCHAR(64) NOT NULL,summary TEXT NOT NULL,execution_evidence TEXT,notes TEXT,actor_id VARCHAR(128),created_at TIMESTAMP(3) NOT NULL,updated_at TIMESTAMP(3) NOT NULL,UNIQUE KEY uk_operation_outcome_task(task_id),INDEX idx_operation_outcome_created(created_at))");
         s.execute("CREATE TABLE IF NOT EXISTS operations_task_events (event_id VARCHAR(96) PRIMARY KEY,task_id VARCHAR(80) NOT NULL,event_type VARCHAR(64) NOT NULL,from_status VARCHAR(32),to_status VARCHAR(32),actor VARCHAR(128) NOT NULL,reason TEXT,metadata_json TEXT,created_at TIMESTAMP(3) NOT NULL,INDEX idx_operations_event_task(task_id),INDEX idx_operations_event_created(created_at))");schemaChecked=true;
     }}}
     private void alter(Statement s,String definition){try{s.execute("ALTER TABLE agent_operations_tasks ADD COLUMN "+definition);}catch(SQLException ignored){}}
-    private Map<String,Object> row(ResultSet r)throws Exception{Map<String,Object>m=new LinkedHashMap<>();m.put("taskId",r.getString("task_id"));m.put("actionId",r.getString("action_id"));m.put("title",r.getString("title"));m.put("fieldId",r.getString("field_id"));m.put("diagnosisId",r.getString("diagnosis_id"));m.put("recommendationId",r.getString("recommendation_id"));m.put("agentRunId",r.getString("agent_run_id"));m.put("analysisRunId",r.getString("analysis_run_id"));m.put("scheduledFor",r.getString("scheduled_for"));m.put("status",r.getString("status"));m.put("priority",r.getString("priority"));m.put("source",r.getString("source"));m.put("createdFrom",r.getString("created_from"));m.put("createdBy",r.getString("created_by"));m.put("evidenceIds",r.getString("evidence_ids"));m.put("approvedBy",r.getString("approved_by"));m.put("approvedAt",r.getString("approved_at"));m.put("createdAt",r.getString("created_at"));m.put("updatedAt",r.getString("updated_at"));m.put("ownerUserId",r.getObject("owner_user_id"));m.put("assignee",r.getString("assignee"));m.put("assignedAt",instant(r.getTimestamp("assigned_at")));m.put("startedAt",instant(r.getTimestamp("started_at")));m.put("completedAt",instant(r.getTimestamp("completed_at")));m.put("cancelledAt",instant(r.getTimestamp("cancelled_at")));m.put("cancelledReason",r.getString("cancelled_reason"));m.put("version",r.getLong("version"));m.put("goal",r.getString("goal"));return m;}
+    private Map<String,Object> row(ResultSet r)throws Exception{Map<String,Object>m=new LinkedHashMap<>();m.put("taskId",r.getString("task_id"));m.put("actionId",r.getString("action_id"));m.put("title",r.getString("title"));m.put("fieldId",r.getString("field_id"));m.put("diagnosisId",r.getString("diagnosis_id"));m.put("recommendationId",r.getString("recommendation_id"));m.put("agentRunId",r.getString("agent_run_id"));m.put("analysisRunId",r.getString("analysis_run_id"));m.put("scheduledFor",r.getString("scheduled_for"));m.put("status",r.getString("status"));m.put("priority",r.getString("priority"));m.put("source",r.getString("source"));m.put("createdFrom",r.getString("created_from"));m.put("createdBy",r.getString("created_by"));m.put("evidenceIds",r.getString("evidence_ids"));m.put("approvedBy",r.getString("approved_by"));m.put("approvedAt",r.getString("approved_at"));m.put("createdAt",r.getString("created_at"));m.put("updatedAt",r.getString("updated_at"));m.put("ownerUserId",r.getObject("owner_user_id"));m.put("assignee",r.getString("assignee"));m.put("assignedAt",instant(r.getTimestamp("assigned_at")));m.put("startedAt",instant(r.getTimestamp("started_at")));m.put("completedAt",instant(r.getTimestamp("completed_at")));m.put("cancelledAt",instant(r.getTimestamp("cancelled_at")));m.put("cancelledReason",r.getString("cancelled_reason"));m.put("version",r.getLong("version"));m.put("goal",r.getString("goal"));m.put("planId",r.getString("plan_id"));m.put("planNodeKey",r.getString("plan_node_key"));m.put("gateStatus",r.getString("gate_status"));m.put("unlockEarliestAt",instant(r.getTimestamp("unlock_earliest_at")));return m;}
     private Map<String,Object> outcomeRow(ResultSet r)throws SQLException{Map<String,Object>m=new LinkedHashMap<>();m.put("outcomeId",r.getString("outcome_id"));m.put("taskId",r.getString("task_id"));m.put("resultType",r.getString("result_type"));m.put("summary",r.getString("summary"));m.put("executionEvidence",r.getString("execution_evidence"));m.put("notes",r.getString("notes"));m.put("actor",r.getString("actor_id"));m.put("createdAt",instant(r.getTimestamp("created_at")));m.put("updatedAt",instant(r.getTimestamp("updated_at")));return m;}
     private Map<String,Object> eventRow(ResultSet r)throws SQLException{Map<String,Object>m=new LinkedHashMap<>();m.put("eventId",r.getString("event_id"));m.put("taskId",r.getString("task_id"));m.put("eventType",r.getString("event_type"));m.put("fromStatus",r.getString("from_status"));m.put("toStatus",r.getString("to_status"));m.put("actor",r.getString("actor"));m.put("reason",r.getString("reason"));m.put("metadata",r.getString("metadata_json"));m.put("createdAt",instant(r.getTimestamp("created_at")));return m;}
-    private boolean isAllowed(String from,String to){return("OPEN".equals(from)&&("ASSIGNED".equals(to)||"IN_PROGRESS".equals(to)||"CANCELLED".equals(to)))||("ASSIGNED".equals(from)&&("IN_PROGRESS".equals(to)||"CANCELLED".equals(to)))||("IN_PROGRESS".equals(from)&&"CANCELLED".equals(to));}
+    private boolean isAllowed(String from,String to){return("BLOCKED".equals(from)&&("OPEN".equals(to)||"CANCELLED".equals(to)))||("OPEN".equals(from)&&("ASSIGNED".equals(to)||"IN_PROGRESS".equals(to)||"CANCELLED".equals(to)))||("ASSIGNED".equals(from)&&("IN_PROGRESS".equals(to)||"CANCELLED".equals(to)))||("IN_PROGRESS".equals(from)&&"CANCELLED".equals(to));}
+    private void notifyTaskCompleted(String taskId, Instant completedAt, Long actorId) {
+        try {
+            if (eventPublisher != null) eventPublisher.publishEvent(new OperationsTaskCompletedEvent(taskId, completedAt, actorId));
+        } catch (Exception ex) {
+            log.warn("Failed to publish OperationsTaskCompletedEvent for taskId={}: {}", taskId, ex.getMessage());
+        }
+        for (BiConsumer<String, Instant> hook : completionCallbacks) {
+            try { hook.accept(taskId, completedAt); }
+            catch (Exception ex) { log.warn("Completion callback failed for taskId={}: {}", taskId, ex.getMessage()); }
+        }
+    }
     private void authorize(Map<String,Object> task,Long actorId){Object owner=task.get("ownerUserId");if(owner!=null&&(actorId==null||!String.valueOf(owner).equals(String.valueOf(actorId))))throw OperationsWriteException.forbidden(string(task,"taskId"));}
     private void requireTransition(String id,String current,String target,boolean allowed){if(!allowed)throw OperationsWriteException.invalidTransition(id,current,target);}
     private void applyTransition(Map<String,Object>t,String target,Instant now,String assignee,String reason){t.put("status",target);t.put("updatedAt",now.toString());if("ASSIGNED".equals(target)){t.put("assignee",assignee);t.put("assignedAt",now.toString());}if("IN_PROGRESS".equals(target))t.put("startedAt",now.toString());if("COMPLETED".equals(target))t.put("completedAt",now.toString());if("CANCELLED".equals(target)){t.put("cancelledAt",now.toString());t.put("cancelledReason",reason);}Long v=number(t.get("version"));t.put("version",v==null?1L:v+1L);}

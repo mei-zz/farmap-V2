@@ -284,3 +284,186 @@ export async function deleteCopilotConversation(conversationId: string): Promise
   );
   if (!response.ok) throw new Error("删除会话失败");
 }
+export type DagPlanGateType = "WEATHER" | "PHENOLOGY" | "DELAY" | "DEPENDENCY" | "CUSTOM" | string;
+
+export type DagPlanGateSpec = {
+  type: DagPlanGateType;
+  label?: string;
+  condition?: string;
+  params?: Record<string, unknown>;
+};
+
+export type DagPlanGateStatus = "READY" | "BLOCKED";
+
+export type DagPlanNodeInput = {
+  nodeKey: string;
+  fieldId?: string;
+  title: string;
+  detail?: string;
+  priority?: "HIGH" | "MEDIUM" | "LOW" | string;
+  scheduledFor?: string;
+  dependsOnKeys?: string[];
+  minDelayDays?: number;
+  gates?: Array<string | DagPlanGateSpec>;
+};
+
+export type CreateCopilotPlanDraftInput = {
+  title?: string;
+  summary?: string;
+  farmId?: number | string;
+  fieldId?: string;
+  conversationId?: string;
+  nodes: DagPlanNodeInput[];
+};
+
+export type DagPlanNodeView = {
+  nodeKey: string;
+  taskId?: string;
+  runId?: string;
+  actionId?: string;
+  fieldId?: string;
+  fieldName?: string;
+  title: string;
+  detail?: string;
+  priority?: "HIGH" | "MEDIUM" | "LOW" | string;
+  scheduledFor?: string;
+  dependsOnKeys?: string[];
+  dependsOnLabels?: string[];
+  minDelayDays?: number;
+  initialGateStatus?: DagPlanGateStatus;
+  gateStatus?: DagPlanGateStatus | "UNLOCKED" | "SATISFIED" | string;
+  gateLabels?: string[];
+  gates?: Array<string | DagPlanGateSpec>;
+  status?: string;
+  stage?: number;
+};
+
+export type DagPlanDraftResponse = {
+  planId: string;
+  title?: string;
+  summary?: string;
+  farmId?: number | string;
+  fieldId?: string;
+  status: string;
+  nodes: DagPlanNodeView[];
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DagPlanApprovalOverride = {
+  nodeKey: string;
+  title?: string;
+  detail?: string;
+  priority?: "HIGH" | "MEDIUM" | "LOW";
+  scheduledFor?: string;
+  skipped?: boolean;
+};
+
+export type OperationDagPlanView = {
+  planId: string;
+  title?: string;
+  summary?: string;
+  farmId?: number | string;
+  fieldId?: string;
+  fieldName?: string;
+  status: string;
+  nodes: DagPlanNodeView[];
+  readyCount?: number;
+  blockedCount?: number;
+  completedCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+  approvedAt?: string;
+};
+
+type DagApiEnvelope<T> = {
+  code?: number;
+  msg?: string;
+  message?: string;
+  data?: T;
+};
+
+function unwrapDagPayload<T>(raw: T | DagApiEnvelope<T>, fallbackError: string): T {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const envelope = raw as DagApiEnvelope<T>;
+    if ("code" in envelope || "data" in envelope) {
+      if (typeof envelope.code === "number" && envelope.code !== 1 && envelope.code !== 200 && envelope.code !== 0) {
+        throw new Error(envelope.msg || envelope.message || fallbackError);
+      }
+      if (envelope.data !== undefined && envelope.data !== null) {
+        return envelope.data;
+      }
+    }
+  }
+  if (raw === undefined || raw === null) {
+    throw new Error(fallbackError);
+  }
+  return raw as T;
+}
+
+export async function createCopilotPlanDraft(
+  input: CreateCopilotPlanDraftInput | DagPlanNodeInput[],
+): Promise<DagPlanDraftResponse> {
+  const payload: CreateCopilotPlanDraftInput = Array.isArray(input) ? { nodes: input } : input;
+  const response = await req.post<CreateCopilotPlanDraftInput, DagPlanDraftResponse | DagApiEnvelope<DagPlanDraftResponse>>(
+    "/api/copilot/plan-drafts",
+    payload,
+    auth(),
+  );
+  return unwrapDagPayload(response, "生成农事 DAG 规划草案失败。");
+}
+
+export async function approveOperationPlan(
+  planId: string,
+  overrides: DagPlanApprovalOverride[] = [],
+): Promise<OperationDagPlanView> {
+  const safePlanId = planId.trim();
+  if (!safePlanId) throw new Error("缺少有效的农事规划编号。");
+  const response = await req.post<
+    { overrides: DagPlanApprovalOverride[] },
+    OperationDagPlanView | DagApiEnvelope<OperationDagPlanView>
+  >(
+    `/api/operations/plans/${encodeURIComponent(safePlanId)}/approve`,
+    { overrides },
+    auth(),
+  );
+  return unwrapDagPayload(response, "整图审批农事规划失败。");
+}
+
+export async function listOperationPlans(params?: {
+  farmId?: number | string;
+  fieldId?: string;
+  status?: string;
+}): Promise<OperationDagPlanView[]> {
+  const query = new URLSearchParams();
+  if (params?.farmId !== undefined && String(params.farmId).trim()) {
+    query.set("farmId", String(params.farmId).trim());
+  }
+  if (params?.fieldId?.trim()) {
+    query.set("fieldId", params.fieldId.trim());
+  }
+  if (params?.status?.trim()) {
+    query.set("status", params.status.trim());
+  }
+  const qs = query.toString();
+  const response = await req.get<OperationDagPlanView[] | DagApiEnvelope<OperationDagPlanView[]>>(
+    `/api/operations/plans${qs ? `?${qs}` : ""}`,
+    auth(),
+  );
+  const result = unwrapDagPayload(response, "读取农事 DAG 规划列表失败。");
+  return Array.isArray(result) ? result : [];
+}
+
+export async function reevaluatePlanGates(planId: string): Promise<OperationDagPlanView> {
+  const safePlanId = planId.trim();
+  if (!safePlanId) throw new Error("缺少有效的农事规划编号。");
+  const response = await req.post<
+    Record<string, never>,
+    OperationDagPlanView | DagApiEnvelope<OperationDagPlanView>
+  >(
+    `/api/operations/plans/${encodeURIComponent(safePlanId)}/reevaluate-gates`,
+    {},
+    auth(),
+  );
+  return unwrapDagPayload(response, "重算规划门控状态失败。");
+}
