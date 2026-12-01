@@ -99,15 +99,31 @@ public final class AgriculturalTaskDraftTool {
             var evidence = ledger.evidence(ids, scope.farmId(), scope.fieldId());
             if (evidence.isEmpty()) return ToolReply.error("EVIDENCE_SCOPE_UNAVAILABLE");
             boolean spray = "SPRAY".equals(category) || (title + detail + (precaution == null ? "" : precaution))
-                    .matches("(?s).*(喷药|施用农药|喷施药剂|叶面施药|打药).*");
+                    .matches("(?s).*(喷药|施用农药|喷施药剂|叶面施药|打药|石硫合剂|波尔多液|杀菌剂|杀虫剂).*");
+            List<AgronomyDagGateService.DagDependencySpec> preDeps = parseDependsOn(item.get("dependsOn"));
+            boolean isMultiStepOrGatedFuture = hasDagMetadata
+                    || args.get("tasks").size() > 1
+                    || (preDeps != null && !preDeps.isEmpty())
+                    || (date != null && LocalDate.parse(date).isAfter(LocalDate.now(AgriculturalWeatherAdvisor.FARM_ZONE)));
             if (spray) {
                 String productId = textField(item, "productId", 128);
-                if (!"SPRAY".equals(category) || !ledger.supportsSpray(ids, scope.farmId(), scope.fieldId(), productId, date)) {
+                boolean verifiedSpray = "SPRAY".equals(category)
+                        && productId != null
+                        && ledger.supportsSpray(ids, scope.farmId(), scope.fieldId(), productId, date);
+                if (verifiedSpray) {
+                    title = "复核施药安排";
+                    detail = "登记药剂编号：" + productId + "。按有效登记标签、认证条件、采收安全间隔及当天现场天气复核后处置。";
+                    precaution = null;
+                } else if (isMultiStepOrGatedFuture) {
+                    category = "SPRAY";
+                    if (!title.startsWith("【待门控复核】")) {
+                        title = "【待门控复核】" + title;
+                    }
+                    detail = "【安全门控约束】本节点为分阶段规划中的待核验施药步骤，审批后自动挂载安全间隔期与气象窗口门控；实际执行前须核验登记标签、果园认证、采前安全间隔期及当日天气窗口，严禁未核验直接配药。原计划说明：" + detail;
+                    precaution = "须满足前置安全间隔期、登记标签核验与适宜气象窗口后方可解锁执行";
+                } else {
                     return ToolReply.error("SPRAY_LABEL_PHI_CERTIFICATION_REQUIRED");
                 }
-                title = "复核施药安排";
-                detail = "登记药剂编号：" + productId + "。按有效登记标签、认证条件、采收安全间隔及当天现场天气复核后处置。";
-                precaution = null;
             }
             if (!unique.add(List.of(scope.fieldId(), title, date == null ? "" : date))) return ToolReply.error("DUPLICATE_DRAFT_TASK");
             var target = AgentContext.builder().farmId(scope.farmId().toString()).fieldId(scope.fieldId()).build();

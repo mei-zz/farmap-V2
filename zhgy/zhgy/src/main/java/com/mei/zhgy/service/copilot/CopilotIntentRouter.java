@@ -313,9 +313,12 @@ public class CopilotIntentRouter {
     }
 
     private static boolean isAgentPlanningRequest(String normalized) {
-        boolean planningObject = contains(normalized, "农事计划", "农事安排", "作业计划", "管理计划", "采收计划", "一周计划", "周计划", "未来一周", "本周计划", "farm plan", "weekly plan");
+        boolean planningObject = contains(normalized, "农事计划", "农事安排", "作业计划", "管理计划", "采收计划",
+                "清园计划", "防控计划", "分阶段计划", "阶段计划", "分阶段农事", "农事方案", "任务草案",
+                "一周计划", "周计划", "未来一周", "本周计划", "farm plan", "weekly plan");
         boolean directive = contains(normalized, "帮我制定", "请制定", "给我制定", "制定一份", "帮我生成", "请生成", "给我生成", "生成一份",
-                "帮我规划", "请规划", "给我规划", "规划一份", "create a plan", "make a plan");
+                "帮我规划", "请规划", "给我规划", "规划一份", "起草", "草拟", "排一个", "排个", "排一份", "列一个", "出一份",
+                "create a plan", "make a plan", "draft a plan");
         return planningObject && directive;
     }
 

@@ -117,6 +117,7 @@ public final class AgriculturalAgentHarness {
         if (policySummary != null && !policySummary.isEmpty()) {
             context.put("policySummary", policySummary);
         }
+        context.put("efficiencyHint", "当前 environment 已预注入 activeMemories 与 policySummary；若 fieldId 已明确，请勿重复调用 list_farm_fields / read_orchard_memory / evaluate_agronomy_policy，尽量在 1 轮内并行调用最核心的 2-4 个工具后直接给出结构化结论；起草分阶段农事计划时请直接调用 propose_task_draft 生成可审批草案卡。");
         if (activeMemories != null && !activeMemories.isEmpty()) {
             context.put("activeMemories", activeMemories);
         }

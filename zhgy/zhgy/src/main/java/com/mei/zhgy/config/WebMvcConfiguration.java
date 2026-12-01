@@ -19,6 +19,12 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
 
     @Value("${zhgy.upload.dir:./uploads}")
     private String uploadDir;
+
+    @Value("${farmap.cors.allowed-origins:*}")
+    private String corsAllowedOrigins;
+
+    @Value("${farmap.swagger.enabled:true}")
+    private boolean swaggerEnabled;
     
     /**
      * 注册自定义拦截器
@@ -53,11 +59,11 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
                 .excludePathPatterns("/api/copilot/guest/chat") // Isolated public chat only
                 .excludePathPatterns("/user/login")  // 放行登录接口
                 .excludePathPatterns("/user/register")  // 放行注册接口
-                .excludePathPatterns("/user/validate-token")  // 放行token验证接口
-                .excludePathPatterns("/doc.html")  // 放行Swagger文档接口
-                .excludePathPatterns("/webjars/**")  // 放行Swagger静态资源
-                .excludePathPatterns("/swagger-resources/**")  // 放行Swagger资源
-                .excludePathPatterns("/v2/api-docs");  // 放行Swagger API文档
+                .excludePathPatterns("/user/validate-token");  // 放行token验证接口
+        if (swaggerEnabled) {
+            registry.addInterceptor(jwtTokenInterceptor)
+                    .excludePathPatterns("/doc.html", "/webjars/**", "/swagger-resources/**", "/v2/api-docs");
+        }
         log.info("自定义拦截器注册完成");
     }
     
@@ -68,8 +74,11 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         log.info("开始注册跨域配置...");
+        String[] origins = java.util.Arrays.stream((corsAllowedOrigins == null ? "*" : corsAllowedOrigins).split(","))
+                .map(String::trim).filter(s -> !s.isEmpty()).toArray(String[]::new);
+        if (origins.length == 0) origins = new String[]{"*"};
         registry.addMapping("/**") // 所有路径都支持跨域
-                .allowedOriginPatterns("*") // 允许所有来源
+                .allowedOriginPatterns(origins) // 可通过 FARMAP_CORS_ALLOWED_ORIGINS 收紧生产域名
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS") // 允许的请求方法
                 .allowedHeaders("*") // 允许所有请求头
                 .allowCredentials(true) // 允许携带凭证

@@ -542,7 +542,8 @@ public class CopilotApplicationService {
             return;
         }
         PiTurn turn = new PiTurn();
-        String answer = runPiAnswer(request, route, facts, actor, emitter, null, turn, false);
+        boolean allowDraftTool = CopilotIntentRouter.isDirectTaskRequest(request.getMessage()) || containsAny(safe(request.getMessage()), "起草", "排一个", "排个", "农事计划", "分阶段", "任务草案", "清园计划", "防控计划");
+        String answer = runPiAnswer(request, route, facts, actor, emitter, null, turn, allowDraftTool);
         if (turn.maturityWatch != null) {
             streamMaturityWatch(request, route, actor, emitter, turn.maturityWatch);
             return;

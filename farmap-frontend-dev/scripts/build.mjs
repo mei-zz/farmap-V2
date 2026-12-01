@@ -36,17 +36,25 @@ if (!buildEnvironment.VITE_GAODE_API_KEY) {
 // build-approval settings and does not declare workspace packages. Keep the
 // nested commands in single-package mode as well, otherwise pnpm 9 rejects
 // `exec` on Linux even when the outer build command used --ignore-workspace.
-for (const args of [["--ignore-workspace", "exec", "tsc", "-b"], ["--ignore-workspace", "exec", "vite", "build"]]) {
-  const isWindows = process.platform === "win32";
-  const result = spawnSync(
-    isWindows ? "cmd.exe" : "pnpm",
-    isWindows ? ["/d", "/s", "/c", `pnpm ${args.join(" ")}`] : args,
-    {
+const isWindows = process.platform === "win32";
+const hasPnpm = spawnSync(isWindows ? "cmd.exe" : "pnpm", isWindows ? ["/d", "/s", "/c", "pnpm --version"] : ["--version"], { stdio: "ignore" }).status === 0;
+
+const steps = hasPnpm
+  ? [
+      { cmd: isWindows ? "cmd.exe" : "pnpm", args: isWindows ? ["/d", "/s", "/c", "pnpm --ignore-workspace exec tsc --noEmit"] : ["--ignore-workspace", "exec", "tsc", "--noEmit"] },
+      { cmd: isWindows ? "cmd.exe" : "pnpm", args: isWindows ? ["/d", "/s", "/c", "pnpm --ignore-workspace exec vite build"] : ["--ignore-workspace", "exec", "vite", "build"] },
+    ]
+  : [
+      { cmd: isWindows ? "cmd.exe" : "npx", args: isWindows ? ["/d", "/s", "/c", "npx tsc --noEmit"] : ["tsc", "--noEmit"] },
+      { cmd: isWindows ? "cmd.exe" : "npx", args: isWindows ? ["/d", "/s", "/c", "npx vite build"] : ["vite", "build"] },
+    ];
+
+for (const step of steps) {
+  const result = spawnSync(step.cmd, step.args, {
     cwd: frontendRoot,
     env: buildEnvironment,
     stdio: "inherit",
-    },
-  );
+  });
   if (result.error) {
     console.error(`FarMap frontend build command could not start: ${result.error.message}`);
     process.exit(1);
