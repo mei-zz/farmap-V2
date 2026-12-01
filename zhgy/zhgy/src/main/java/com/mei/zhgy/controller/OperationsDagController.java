@@ -91,6 +91,36 @@ public class OperationsDagController {
         return Result.success(dagGateService.reevaluatePlanGates(planId, actorId));
     }
 
+    @PostMapping("/api/operations/plans/{planId}/suggest-weather-reschedule")
+    public Result<Map<String, Object>> suggestWeatherReschedule(
+            @PathVariable String planId,
+            @RequestBody(required = false) WeatherRescheduleSuggestRequest request) {
+        Long actorId = requireActor();
+        var command = request == null ? null
+                : new AgronomyDagGateService.WeatherRescheduleSuggestCommand(
+                        request.getForceRainDate(),
+                        request.getShiftDays());
+        return Result.success(dagGateService.suggestWeatherReschedule(planId, command, actorId));
+    }
+
+    @PostMapping("/api/operations/plans/{planId}/apply-reschedule")
+    public Result<Map<String, Object>> applyWeatherReschedule(
+            @PathVariable String planId,
+            @RequestBody(required = false) ApplyWeatherRescheduleRequest request) {
+        Long actorId = requireActor();
+        List<AgronomyDagGateService.RescheduleUpdateItem> updates = null;
+        if (request != null && request.getUpdates() != null) {
+            updates = request.getUpdates().stream()
+                    .filter(item -> item != null)
+                    .map(item -> new AgronomyDagGateService.RescheduleUpdateItem(
+                            item.getTaskId(),
+                            item.getScheduledFor(),
+                            item.getReason()))
+                    .toList();
+        }
+        return Result.success(dagGateService.applyWeatherReschedule(planId, updates, actorId));
+    }
+
     @ExceptionHandler(AgronomyDagGateService.DagException.class)
     public ResponseEntity<Map<String, Object>> handleDagException(AgronomyDagGateService.DagException ex) {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -214,5 +244,23 @@ public class OperationsDagController {
         private String detail;
         private String priority;
         private String scheduledFor;
+    }
+
+    @Data
+    public static class WeatherRescheduleSuggestRequest {
+        private String forceRainDate;
+        private Integer shiftDays;
+    }
+
+    @Data
+    public static class ApplyWeatherRescheduleRequest {
+        private List<RescheduleUpdateRequest> updates;
+    }
+
+    @Data
+    public static class RescheduleUpdateRequest {
+        private String taskId;
+        private String scheduledFor;
+        private String reason;
     }
 }

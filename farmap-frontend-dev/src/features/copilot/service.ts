@@ -467,3 +467,91 @@ export async function reevaluatePlanGates(planId: string): Promise<OperationDagP
   );
   return unwrapDagPayload(response, "重算规划门控状态失败。");
 }
+
+export type WeatherRescheduleSuggestRequest = {
+  forceRainDate?: string;
+  shiftDays?: number;
+};
+
+export type WeatherRescheduleSuggestionItem = {
+  taskId: string;
+  planNodeKey?: string;
+  title: string;
+  status: string;
+  currentScheduledFor: string;
+  suggestedScheduledFor: string;
+  deltaDays: number;
+  impactType: "DIRECT_RAIN" | "CASCADE_DELAY" | string;
+  reason: string;
+};
+
+export type WeatherRescheduleSuggestionResponse = {
+  planId: string;
+  planTitle?: string;
+  rainAffected: boolean;
+  triggerSource: "SIMULATED_RAIN" | "LIVE_POLICY_ENGINE" | "NONE" | string;
+  rainDate?: string | null;
+  rainWindowEnd?: string | null;
+  shiftDays: number;
+  todaySprayWindow?: string;
+  sprayWindowReason?: string;
+  affectedCount: number;
+  suggestions: WeatherRescheduleSuggestionItem[];
+  checkedAt?: string;
+};
+
+export type ApplyWeatherRescheduleItem = {
+  taskId: string;
+  scheduledFor: string;
+  reason?: string;
+};
+
+export type ApplyWeatherRescheduleResponse = {
+  planId: string;
+  updatedCount: number;
+  updatedTasks: Array<{
+    taskId: string;
+    planNodeKey?: string;
+    title: string;
+    status: string;
+    previousScheduledFor?: string | null;
+    scheduledFor: string;
+    unlockEarliestAt?: string | null;
+    reason?: string;
+  }>;
+  appliedAt: string;
+};
+
+export async function suggestPlanWeatherReschedule(
+  planId: string,
+  options?: WeatherRescheduleSuggestRequest,
+): Promise<WeatherRescheduleSuggestionResponse> {
+  const safePlanId = planId.trim();
+  if (!safePlanId) throw new Error("缺少有效的农事规划编号。");
+  const response = await req.post<
+    WeatherRescheduleSuggestRequest,
+    WeatherRescheduleSuggestionResponse | DagApiEnvelope<WeatherRescheduleSuggestionResponse>
+  >(
+    `/api/operations/plans/${encodeURIComponent(safePlanId)}/suggest-weather-reschedule`,
+    options ?? {},
+    auth(),
+  );
+  return unwrapDagPayload(response, "获取气象预警顺延重排建议失败。");
+}
+
+export async function applyPlanWeatherReschedule(
+  planId: string,
+  updates: ApplyWeatherRescheduleItem[],
+): Promise<ApplyWeatherRescheduleResponse> {
+  const safePlanId = planId.trim();
+  if (!safePlanId) throw new Error("缺少有效的农事规划编号。");
+  const response = await req.post<
+    { updates: ApplyWeatherRescheduleItem[] },
+    ApplyWeatherRescheduleResponse | DagApiEnvelope<ApplyWeatherRescheduleResponse>
+  >(
+    `/api/operations/plans/${encodeURIComponent(safePlanId)}/apply-reschedule`,
+    { updates },
+    auth(),
+  );
+  return unwrapDagPayload(response, "应用气象顺延重排失败。");
+}

@@ -3110,6 +3110,16 @@ public class CopilotApplicationService {
         return memories.revokeById(memoryId, userId);
     }
 
+    public Map<String, Object> archiveExpiredMemories(Long userId) {
+        if (userId == null) throw com.mei.zhgy.service.agent.AgentAccessException.unauthenticated();
+        if (memories == null) throw new CopilotConversationException("MEMORY_UNAVAILABLE", "memory service unavailable", 503);
+        int archivedCount = memories.archiveExpiredMemories();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("archivedCount", archivedCount);
+        result.put("archivedAt", Instant.now().toString());
+        return result;
+    }
+
     public java.util.List<CopilotMemoryProposalService.ProposalView> listPendingMemoryProposals(Long actor) {
         if (memoryProposals == null) throw new CopilotConversationException("MEMORY_UNAVAILABLE", "果园资料提案服务不可用", 503);
         return memoryProposals.listPending(actor);

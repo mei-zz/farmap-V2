@@ -66,6 +66,23 @@ public class InMemoryCopilotLongTermMemoryRepository implements CopilotLongTermM
         return Optional.of(copy(memory));
     }
 
+    @Override
+    public synchronized int archiveExpired(Instant now) {
+        Instant effectiveNow = now == null ? Instant.now() : now;
+        int archived = 0;
+        for (CopilotLongTermMemory memory : memories.values()) {
+            if (memory.getStatus() == CopilotMemoryStatus.ACTIVE
+                    && memory.getExpiresAt() != null
+                    && !memory.getExpiresAt().isAfter(effectiveNow)) {
+                memory.setStatus(CopilotMemoryStatus.SUPERSEDED);
+                memory.setVersion(memory.getVersion() + 1);
+                memory.setUpdatedAt(effectiveNow);
+                archived++;
+            }
+        }
+        return archived;
+    }
+
     private boolean isActiveNotExpired(CopilotLongTermMemory memory, Instant now) {
         return memory.getStatus() == CopilotMemoryStatus.ACTIVE
                 && (memory.getExpiresAt() == null || memory.getExpiresAt().isAfter(now));

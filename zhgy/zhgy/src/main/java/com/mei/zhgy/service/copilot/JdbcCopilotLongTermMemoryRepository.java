@@ -84,6 +84,17 @@ public class JdbcCopilotLongTermMemoryRepository implements CopilotLongTermMemor
         return updated == 1 ? findById(memoryId, userId) : Optional.empty();
     }
 
+    @Override
+    @Transactional
+    public int archiveExpired(Instant now) {
+        ensureSchema();
+        Instant effectiveNow = now == null ? Instant.now() : now;
+        return jdbc.update(
+                "UPDATE copilot_long_term_memories SET status='SUPERSEDED', version=version+1, updated_at=? "
+                        + "WHERE status='ACTIVE' AND expires_at IS NOT NULL AND expires_at <= NOW(3)",
+                Timestamp.from(effectiveNow));
+    }
+
     private CopilotLongTermMemory map(java.sql.ResultSet rs) throws java.sql.SQLException {
         return CopilotLongTermMemory.builder().memoryId(rs.getString("memory_id")).userId(rs.getLong("user_id"))
                 .scope(CopilotMemoryScope.valueOf(rs.getString("scope"))).scopeId(rs.getString("scope_id"))

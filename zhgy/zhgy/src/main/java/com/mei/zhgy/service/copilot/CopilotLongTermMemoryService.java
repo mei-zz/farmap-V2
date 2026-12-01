@@ -8,6 +8,9 @@ import com.mei.zhgy.service.field.FarmFieldService;
 import com.mei.zhgy.service.field.FieldAccessException;
 import com.mei.zhgy.vo.UserLoginResponseVO;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -27,6 +30,7 @@ import java.util.regex.Pattern;
 /** Explicit, finite, owner-scoped long-term memory. It never reads the transcript as memory. */
 @Service
 public class CopilotLongTermMemoryService {
+    private static final Logger log = LoggerFactory.getLogger(CopilotLongTermMemoryService.class);
     public static final int MAX_ACTIVE_MEMORIES = 20;
     public static final String KEY_LABOR_CAPACITY = "labor_capacity";
     public static final String KEY_PREFERRED_SPRAY_EQUIPMENT = "preferred_spray_equipment";
@@ -107,6 +111,78 @@ public class CopilotLongTermMemoryService {
                 .structuredJson(candidate.getStructuredJson()).evidenceQuote(bound(candidate.getEvidenceQuote(), 256))
                 .confidence(candidate.getConfidence()).expiresAt(expiresAt).build();
         return repository.saveActive(next, old);
+    }
+
+    /**
+     * Direct authoritative FACT write (e.g., from completed Operations ledger tasks).
+     * Preserves caller-supplied displayText (such as 【工单台账核实】) and automatically
+     * supersedes any prior active memory with the same key in the same scope without
+     * requiring a manual confirmation proposal.
+     */
+    public CopilotLongTermMemory writeAuthoritativeFact(Long userId,
+                                                        CopilotMemoryCandidate candidate,
+                                                        String sourceConversationId,
+                                                        String sourceTurnId) {
+        if (userId == null) {
+            throw new CopilotConversationException("AUTHENTICATION_REQUIRED", "请先登录。", 401);
+        }
+        if (candidate == null || candidate.getScope() == null || candidate.getType() == null || blank(candidate.getKey()) || blank(candidate.getValue())) {
+            throw new CopilotConversationException("MEMORY_CANDIDATE_REQUIRED", "权威记忆内容不能为空。", 400);
+        }
+        List<CopilotLongTermMemory> existingByKey = repository.findActiveByKey(userId, candidate);
+        if (!blank(sourceTurnId)) {
+            for (CopilotLongTermMemory active : existingByKey) {
+                if (sourceTurnId.equals(active.getSourceTurnId())) {
+                    return active;
+                }
+            }
+        }
+        CopilotLongTermMemory superseded = existingByKey.isEmpty() ? null : existingByKey.get(0);
+        // If multiple active rows exist for the same key/scope, revoke/supersede extras first so only one remains active
+        for (int i = 1; i < existingByKey.size(); i++) {
+            CopilotLongTermMemory extra = existingByKey.get(i);
+            repository.revoke(extra.getMemoryId(), userId, extra.getVersion());
+        }
+        Instant now = Instant.now();
+        Instant expiresAt = candidate.getExpiresAt();
+        if (expiresAt == null) {
+            expiresAt = CopilotMemoryProposalService.computeDefaultExpiresAt(candidate.getKey(), candidate.getValue(), LocalDate.now(COPILOT_ZONE));
+        }
+        CopilotLongTermMemory next = CopilotLongTermMemory.builder()
+                .memoryId("memory-" + UUID.randomUUID())
+                .userId(userId)
+                .scope(candidate.getScope())
+                .scopeId(candidate.getScopeId())
+                .type(candidate.getType())
+                .key(candidate.getKey())
+                .value(candidate.getValue())
+                .displayText(blank(candidate.getDisplayText()) ? candidate.getValue() : candidate.getDisplayText())
+                .status(CopilotMemoryStatus.ACTIVE)
+                .sourceConversationId(blank(sourceConversationId) ? "operations:ledger" : bound(sourceConversationId, 96))
+                .sourceTurnId(blank(sourceTurnId) ? "ledger-" + UUID.randomUUID() : bound(sourceTurnId, 96))
+                .createdAt(now)
+                .updatedAt(now)
+                .version(0)
+                .supersedesMemoryId(superseded == null ? null : superseded.getMemoryId())
+                .structuredJson(candidate.getStructuredJson())
+                .evidenceQuote(bound(candidate.getEvidenceQuote(), 256))
+                .confidence(candidate.getConfidence())
+                .expiresAt(expiresAt)
+                .build();
+        return repository.saveActive(next, superseded);
+    }
+
+    /**
+     * Daily 03:00 Asia/Shanghai governance job: transitions expired ACTIVE memories
+     * (expires_at IS NOT NULL AND expires_at <= NOW(3)) to SUPERSEDED.
+     */
+    @Scheduled(cron = "0 0 3 * * *", zone = "Asia/Shanghai")
+    public int archiveExpiredMemories() {
+        int archived = repository.archiveExpired(Instant.now());
+        if (archived > 0) {
+            log.info("Archived {} expired long-term memories to SUPERSEDED", archived);
+        }
+        return archived;
     }
 
     public CopilotLongTermMemory revoke(CopilotLongTermMemory target, Long userId) {

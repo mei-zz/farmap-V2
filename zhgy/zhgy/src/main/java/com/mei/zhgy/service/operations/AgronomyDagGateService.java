@@ -19,6 +19,9 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -45,6 +48,7 @@ import java.util.UUID;
 public class AgronomyDagGateService {
     private static final Logger log = LoggerFactory.getLogger(AgronomyDagGateService.class);
     public static final int MAX_DAG_NODES = 8;
+    private static final ZoneId AGRONOMY_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final DataSource dataSource;
     private final ObjectMapper objectMapper;
@@ -529,6 +533,480 @@ public class AgronomyDagGateService {
             throw new DagException(400, "DAG_VALIDATION_FAILED", "planId 不能为空");
         }
         return reevaluatePlanGatesInternal(planId, actorId, false);
+    }
+
+    // ==================== C3 Weather Reschedule Suggestion & Atomic Apply ====================
+
+    /**
+     * POST /api/operations/plans/{planId}/suggest-weather-reschedule
+     * Scans all unfinished nodes (OPEN / BLOCKED) in topological order against live
+     * {@link AgronomyPolicyEngineService} weather alerts (or optional simulated {@code forceRainDate})
+     * and computes cascaded reschedule dates respecting {@code minDelayDays}.
+     */
+    public Map<String, Object> suggestWeatherReschedule(String planId,
+                                                        WeatherRescheduleSuggestCommand command,
+                                                        Long actorId) {
+        requireDataSource();
+        if (trimToNull(planId) == null) {
+            throw new DagException(400, "DAG_VALIDATION_FAILED", "planId 不能为空");
+        }
+        LocalDate forcedRainDate = null;
+        if (command != null && trimToNull(command.forceRainDate()) != null) {
+            forcedRainDate = parseIsoDateStrict(command.forceRainDate().trim(), "forceRainDate");
+        }
+        Integer requestedShiftDays = command == null ? null : command.shiftDays();
+        if (requestedShiftDays != null && (requestedShiftDays < 1 || requestedShiftDays > 30)) {
+            throw new DagException(400, "DAG_VALIDATION_FAILED", "shiftDays 必须在 1 到 30 之间");
+        }
+
+        try (Connection conn = dataSource.getConnection()) {
+            ensureSchema(conn);
+            PlanRow plan = findPlan(conn, planId, false);
+            if (plan == null) {
+                throw new DagException(404, "PLAN_NOT_FOUND", "农事规划不存在: " + planId);
+            }
+            authorizePlan(plan, actorId);
+
+            Map<String, Object> policyResult = evaluatePolicySafely(plan);
+            String sprayWindow = policyResult == null ? "OPTIMAL"
+                    : String.valueOf(policyResult.getOrDefault("todaySprayWindow", "OPTIMAL"));
+            String sprayWindowReason = policyResult == null ? "未检测到实时气象阻断"
+                    : String.valueOf(policyResult.getOrDefault("sprayWindowReason", "气象条件允许"));
+
+            LocalDate today = LocalDate.now(AGRONOMY_ZONE);
+            boolean rainAffected = false;
+            String triggerSource = "NONE";
+            LocalDate rainStart = null;
+            LocalDate rainEnd = null;
+            int effectiveShiftDays = requestedShiftDays != null ? requestedShiftDays : 2;
+            String rainReason;
+
+            if (forcedRainDate != null) {
+                rainAffected = true;
+                triggerSource = "SIMULATED_RAIN";
+                rainStart = forcedRainDate;
+                rainEnd = forcedRainDate.plusDays(effectiveShiftDays - 1L);
+                rainReason = "模拟降雨预警（" + rainStart + (effectiveShiftDays > 1 ? " 至 " + rainEnd : "")
+                        + "），建议顺延 " + effectiveShiftDays + " 天";
+            } else {
+                int consecutiveRainDays = extractConsecutiveRainDays(policyResult);
+                boolean liveRainOrAvoid = "AVOID".equalsIgnoreCase(sprayWindow)
+                        || consecutiveRainDays >= 1
+                        || isPolicyRainy(policyResult);
+                if (liveRainOrAvoid) {
+                    rainAffected = true;
+                    triggerSource = "LIVE_POLICY_ENGINE";
+                    if (requestedShiftDays == null) {
+                        effectiveShiftDays = Math.max(1, consecutiveRainDays > 0 ? consecutiveRainDays : 2);
+                    }
+                    rainStart = today;
+                    rainEnd = today.plusDays(effectiveShiftDays - 1L);
+                    rainReason = "实时气象预警（" + sprayWindow + "）：" + sprayWindowReason;
+                } else {
+                    rainReason = "当前气象窗口平稳（" + sprayWindow + "），暂无降雨顺延风险";
+                }
+            }
+
+            List<TaskRow> planTasks = loadPlanTasks(conn, planId);
+            List<EdgeRow> planEdges = loadPlanEdges(conn, planId);
+
+            Map<String, TaskRow> taskById = new LinkedHashMap<>();
+            for (TaskRow t : planTasks) {
+                taskById.put(t.taskId(), t);
+            }
+            Map<String, List<EdgeRow>> incomingByTask = new HashMap<>();
+            Map<String, List<EdgeRow>> outgoingByTask = new HashMap<>();
+            for (EdgeRow e : planEdges) {
+                incomingByTask.computeIfAbsent(e.toTaskId(), k -> new ArrayList<>()).add(e);
+                outgoingByTask.computeIfAbsent(e.fromTaskId(), k -> new ArrayList<>()).add(e);
+            }
+
+            List<TaskRow> topoTasks = sortTasksTopologically(planTasks, planEdges);
+            Map<String, LocalDate> effectiveDateByTask = new HashMap<>();
+            Map<String, String> shiftedNodeReason = new HashMap<>();
+            List<Map<String, Object>> suggestions = new ArrayList<>();
+
+            for (TaskRow task : topoTasks) {
+                String status = task.status() == null ? "" : task.status().toUpperCase(Locale.ROOT);
+                if ("COMPLETED".equals(status)) {
+                    LocalDate doneDate = task.completedAt() != null
+                            ? task.completedAt().atZone(AGRONOMY_ZONE).toLocalDate()
+                            : parseIsoDateLenient(task.scheduledFor());
+                    if (doneDate != null) {
+                        effectiveDateByTask.put(task.taskId(), doneDate);
+                    }
+                    continue;
+                }
+                if ("CANCELLED".equals(status)) {
+                    continue;
+                }
+
+                // Target unfinished nodes: OPEN / BLOCKED (also tolerate ASSIGNED / IN_PROGRESS safely)
+                boolean isCandidateStatus = "OPEN".equals(status) || "BLOCKED".equals(status);
+                LocalDate currentDate = parseIsoDateLenient(task.scheduledFor());
+                LocalDate baselineDate = currentDate != null ? currentDate : today;
+                LocalDate proposedDate = baselineDate;
+
+                boolean directRainHit = false;
+                boolean cascadeHit = false;
+                List<String> reasons = new ArrayList<>();
+
+                // 1. Direct rain check
+                if (rainAffected && isCandidateStatus && rainStart != null && rainEnd != null
+                        && !baselineDate.isBefore(rainStart) && !baselineDate.isAfter(rainEnd)) {
+                    LocalDate afterRain = rainEnd.plusDays(1L);
+                    if (afterRain.isAfter(proposedDate)) {
+                        proposedDate = afterRain;
+                    }
+                    directRainHit = true;
+                    reasons.add(rainReason);
+                }
+
+                // 2. Cascade minDelayDays from upstream nodes
+                List<EdgeRow> incoming = incomingByTask.getOrDefault(task.taskId(), List.of());
+                for (EdgeRow edge : incoming) {
+                    LocalDate upstreamDate = effectiveDateByTask.get(edge.fromTaskId());
+                    if (upstreamDate == null) continue;
+                    LocalDate minAllowed = upstreamDate.plusDays(edge.minDelayDays());
+                    if (minAllowed.isAfter(proposedDate)) {
+                        proposedDate = minAllowed;
+                        cascadeHit = true;
+                        TaskRow upstream = taskById.get(edge.fromTaskId());
+                        String upLabel = upstream != null && upstream.planNodeKey() != null
+                                ? upstream.planNodeKey() : edge.fromTaskId();
+                        reasons.add("前置节点 " + upLabel + " 顺延至 " + upstreamDate
+                                + "，按最小安全间隔 " + edge.minDelayDays() + " 天级联顺延");
+                    } else if (shiftedNodeReason.containsKey(edge.fromTaskId()) && !cascadeHit && !directRainHit) {
+                        // Upstream shifted, check if existing date still respects minDelayDays
+                        if (baselineDate.isBefore(minAllowed)) {
+                            proposedDate = minAllowed;
+                            cascadeHit = true;
+                            TaskRow upstream = taskById.get(edge.fromTaskId());
+                            String upLabel = upstream != null && upstream.planNodeKey() != null
+                                    ? upstream.planNodeKey() : edge.fromTaskId();
+                            reasons.add("前置节点 " + upLabel + " 顺延至 " + upstreamDate
+                                    + "，按最小安全间隔 " + edge.minDelayDays() + " 天级联顺延");
+                        }
+                    }
+                }
+
+                // 3. Re-check if cascaded date lands inside the rain window
+                if (rainAffected && isCandidateStatus && rainStart != null && rainEnd != null
+                        && !proposedDate.isBefore(rainStart) && !proposedDate.isAfter(rainEnd)) {
+                    proposedDate = rainEnd.plusDays(1L);
+                    directRainHit = true;
+                    if (!reasons.contains(rainReason)) {
+                        reasons.add(rainReason);
+                    }
+                }
+
+                effectiveDateByTask.put(task.taskId(), proposedDate);
+
+                if (isCandidateStatus && (directRainHit || cascadeHit) && proposedDate.isAfter(baselineDate)) {
+                    long deltaDays = ChronoUnit.DAYS.between(baselineDate, proposedDate);
+                    String combinedReason = String.join("；", reasons);
+                    shiftedNodeReason.put(task.taskId(), combinedReason);
+
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("taskId", task.taskId());
+                    item.put("planNodeKey", task.planNodeKey());
+                    item.put("title", task.title());
+                    item.put("status", task.status());
+                    item.put("currentScheduledFor", task.scheduledFor() != null ? task.scheduledFor() : baselineDate.toString());
+                    item.put("suggestedScheduledFor", proposedDate.toString());
+                    item.put("deltaDays", deltaDays);
+                    item.put("impactType", directRainHit ? "DIRECT_RAIN" : "CASCADE_DELAY");
+                    item.put("reason", combinedReason);
+                    suggestions.add(item);
+                }
+            }
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("planId", planId);
+            result.put("planTitle", plan.title());
+            result.put("rainAffected", rainAffected);
+            result.put("triggerSource", triggerSource);
+            result.put("rainDate", rainStart == null ? null : rainStart.toString());
+            result.put("rainWindowEnd", rainEnd == null ? null : rainEnd.toString());
+            result.put("shiftDays", effectiveShiftDays);
+            result.put("todaySprayWindow", sprayWindow);
+            result.put("sprayWindowReason", sprayWindowReason);
+            result.put("affectedCount", suggestions.size());
+            result.put("suggestions", suggestions);
+            result.put("checkedAt", Instant.now().toString());
+            return result;
+        } catch (DagException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new DagException(503, "OPERATIONS_PERSISTENCE_UNAVAILABLE", "生成气象顺延重排建议失败: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * POST /api/operations/plans/{planId}/apply-reschedule
+     * Atomically updates {@code scheduled_for}, synchronizes {@code unlock_earliest_at},
+     * and appends {@code WEATHER_RESCHEDULED} audit events to {@code operations_task_events}
+     * within a single database transaction.
+     */
+    public Map<String, Object> applyWeatherReschedule(String planId,
+                                                      List<RescheduleUpdateItem> updates,
+                                                      Long actorId) {
+        requireDataSource();
+        if (trimToNull(planId) == null) {
+            throw new DagException(400, "DAG_VALIDATION_FAILED", "planId 不能为空");
+        }
+        if (updates == null || updates.isEmpty()) {
+            throw new DagException(400, "DAG_VALIDATION_FAILED", "updates 不能为空");
+        }
+
+        Map<String, RescheduleUpdateItem> updateByTaskId = new LinkedHashMap<>();
+        Map<String, LocalDate> requestedDateByTaskId = new LinkedHashMap<>();
+        for (RescheduleUpdateItem item : updates) {
+            if (item == null || trimToNull(item.taskId()) == null) {
+                throw new DagException(400, "DAG_VALIDATION_FAILED", "每条重排记录必须提供 taskId");
+            }
+            String tid = item.taskId().trim();
+            if (updateByTaskId.containsKey(tid)) {
+                throw new DagException(400, "DAG_VALIDATION_FAILED", "updates 中包含重复的 taskId: " + tid);
+            }
+            LocalDate newDate = parseIsoDateStrict(item.scheduledFor(), "scheduledFor");
+            updateByTaskId.put(tid, item);
+            requestedDateByTaskId.put(tid, newDate);
+        }
+
+        try (Connection conn = dataSource.getConnection()) {
+            ensureSchema(conn);
+            conn.setAutoCommit(false);
+            try {
+                PlanRow plan = findPlan(conn, planId, true);
+                if (plan == null) {
+                    throw new DagException(404, "PLAN_NOT_FOUND", "农事规划不存在: " + planId);
+                }
+                authorizePlan(plan, actorId);
+
+                List<TaskRow> planTasks = loadPlanTasks(conn, planId);
+                List<EdgeRow> planEdges = loadPlanEdges(conn, planId);
+                Map<String, TaskRow> taskById = new LinkedHashMap<>();
+                for (TaskRow t : planTasks) {
+                    taskById.put(t.taskId(), t);
+                }
+
+                // Validate every target task belongs to this plan and is unfinished
+                for (String tid : updateByTaskId.keySet()) {
+                    TaskRow task = taskById.get(tid);
+                    if (task == null) {
+                        throw new DagException(404, "TASK_NOT_IN_PLAN", "任务不属于该农事规划: " + tid);
+                    }
+                    String status = task.status() == null ? "" : task.status().toUpperCase(Locale.ROOT);
+                    if ("COMPLETED".equals(status) || "CANCELLED".equals(status)) {
+                        throw new DagException(409, "TASK_ALREADY_FINALIZED",
+                                "任务 " + tid + " 状态为 " + status + "，无法顺延重排");
+                    }
+                }
+
+                // Compute effective schedule dates across the plan to keep unlock_earliest_at synchronized
+                Map<String, LocalDate> effectiveDateByTask = new HashMap<>();
+                for (TaskRow t : planTasks) {
+                    if (requestedDateByTaskId.containsKey(t.taskId())) {
+                        effectiveDateByTask.put(t.taskId(), requestedDateByTaskId.get(t.taskId()));
+                    } else if ("COMPLETED".equalsIgnoreCase(t.status()) && t.completedAt() != null) {
+                        effectiveDateByTask.put(t.taskId(), t.completedAt().atZone(AGRONOMY_ZONE).toLocalDate());
+                    } else {
+                        LocalDate parsed = parseIsoDateLenient(t.scheduledFor());
+                        if (parsed != null) effectiveDateByTask.put(t.taskId(), parsed);
+                    }
+                }
+
+                Map<String, List<EdgeRow>> incomingByTask = new HashMap<>();
+                for (EdgeRow e : planEdges) {
+                    incomingByTask.computeIfAbsent(e.toTaskId(), k -> new ArrayList<>()).add(e);
+                }
+
+                Instant now = Instant.now();
+                String actorStr = actorId == null ? "AgronomyDagGateService" : String.valueOf(actorId);
+                List<Map<String, Object>> updatedTasks = new ArrayList<>();
+
+                for (Map.Entry<String, RescheduleUpdateItem> entry : updateByTaskId.entrySet()) {
+                    String tid = entry.getKey();
+                    RescheduleUpdateItem item = entry.getValue();
+                    TaskRow task = taskById.get(tid);
+                    LocalDate newDate = requestedDateByTaskId.get(tid);
+                    String newDateStr = newDate.toString();
+
+                    Instant newUnlockEarliest = computeSynchronizedUnlockEarliest(
+                            task, newDate, incomingByTask.getOrDefault(tid, List.of()), effectiveDateByTask);
+
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "UPDATE agent_operations_tasks SET scheduled_for=?, unlock_earliest_at=?, version=version+1, updated_at=? "
+                                    + "WHERE task_id=? AND plan_id=?")) {
+                        ps.setString(1, newDateStr);
+                        if (newUnlockEarliest == null) ps.setNull(2, Types.TIMESTAMP);
+                        else ps.setTimestamp(2, Timestamp.from(newUnlockEarliest));
+                        ps.setTimestamp(3, Timestamp.from(now));
+                        ps.setString(4, tid);
+                        ps.setString(5, planId);
+                        ps.executeUpdate();
+                    }
+
+                    String reason = trimToNull(item.reason()) != null ? item.reason().trim() : "气象预警一键顺延重排";
+                    Map<String, Object> meta = new LinkedHashMap<>();
+                    meta.put("planId", planId);
+                    meta.put("nodeKey", task.planNodeKey());
+                    meta.put("previousScheduledFor", task.scheduledFor());
+                    meta.put("scheduledFor", newDateStr);
+                    if (newUnlockEarliest != null) {
+                        meta.put("unlockEarliestAt", newUnlockEarliest.toString());
+                    }
+                    insertTaskEvent(conn, tid, "WEATHER_RESCHEDULED", task.status(), task.status(),
+                            actorStr, reason, json(meta), now);
+
+                    Map<String, Object> summary = new LinkedHashMap<>();
+                    summary.put("taskId", tid);
+                    summary.put("planNodeKey", task.planNodeKey());
+                    summary.put("title", task.title());
+                    summary.put("status", task.status());
+                    summary.put("previousScheduledFor", task.scheduledFor());
+                    summary.put("scheduledFor", newDateStr);
+                    summary.put("unlockEarliestAt", newUnlockEarliest == null ? null : newUnlockEarliest.toString());
+                    summary.put("reason", reason);
+                    updatedTasks.add(summary);
+                }
+
+                // Touch plan updated_at
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE agent_operation_plans SET updated_at=? WHERE plan_id=?")) {
+                    ps.setTimestamp(1, Timestamp.from(now));
+                    ps.setString(2, planId);
+                    ps.executeUpdate();
+                }
+
+                conn.commit();
+
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("planId", planId);
+                response.put("updatedCount", updatedTasks.size());
+                response.put("updatedTasks", updatedTasks);
+                response.put("appliedAt", now.toString());
+                return response;
+            } catch (Exception ex) {
+                rollback(conn);
+                if (ex instanceof DagException de) throw de;
+                throw new DagException(503, "OPERATIONS_PERSISTENCE_UNAVAILABLE", "应用气象顺延重排事务失败: " + ex.getMessage());
+            } finally {
+                resetAutoCommit(conn);
+            }
+        } catch (DagException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new DagException(503, "OPERATIONS_PERSISTENCE_UNAVAILABLE", "应用气象顺延重排失败: " + ex.getMessage());
+        }
+    }
+
+    private Instant computeSynchronizedUnlockEarliest(TaskRow task,
+                                                      LocalDate newDate,
+                                                      List<EdgeRow> incomingEdges,
+                                                      Map<String, LocalDate> effectiveDateByTask) {
+        Instant candidate = newDate.atStartOfDay(AGRONOMY_ZONE).toInstant();
+        for (EdgeRow edge : incomingEdges) {
+            LocalDate upDate = effectiveDateByTask.get(edge.fromTaskId());
+            if (upDate != null) {
+                Instant edgeMin = upDate.plusDays(edge.minDelayDays()).atStartOfDay(AGRONOMY_ZONE).toInstant();
+                if (edgeMin.isAfter(candidate)) {
+                    candidate = edgeMin;
+                }
+            }
+        }
+        return candidate;
+    }
+
+    private List<TaskRow> sortTasksTopologically(List<TaskRow> tasks, List<EdgeRow> edges) {
+        Map<String, TaskRow> byId = new LinkedHashMap<>();
+        Map<String, Integer> inDeg = new LinkedHashMap<>();
+        Map<String, List<String>> adj = new LinkedHashMap<>();
+        for (TaskRow t : tasks) {
+            byId.put(t.taskId(), t);
+            inDeg.put(t.taskId(), 0);
+            adj.put(t.taskId(), new ArrayList<>());
+        }
+        for (EdgeRow e : edges) {
+            if (byId.containsKey(e.fromTaskId()) && byId.containsKey(e.toTaskId())) {
+                adj.get(e.fromTaskId()).add(e.toTaskId());
+                inDeg.put(e.toTaskId(), inDeg.get(e.toTaskId()) + 1);
+            }
+        }
+        Deque<String> q = new ArrayDeque<>();
+        for (Map.Entry<String, Integer> entry : inDeg.entrySet()) {
+            if (entry.getValue() == 0) q.addLast(entry.getKey());
+        }
+        List<TaskRow> ordered = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
+        while (!q.isEmpty()) {
+            String cur = q.removeFirst();
+            if (!visited.add(cur)) continue;
+            ordered.add(byId.get(cur));
+            for (String nxt : adj.get(cur)) {
+                int rem = inDeg.get(nxt) - 1;
+                inDeg.put(nxt, rem);
+                if (rem == 0) q.addLast(nxt);
+            }
+        }
+        for (TaskRow t : tasks) {
+            if (visited.add(t.taskId())) ordered.add(t);
+        }
+        return ordered;
+    }
+
+    @SuppressWarnings("unchecked")
+    private int extractConsecutiveRainDays(Map<String, Object> policyResult) {
+        if (policyResult == null) return 0;
+        Object snapObj = policyResult.get("weatherSnapshot");
+        if (snapObj instanceof Map<?, ?> snap) {
+            Object val = snap.get("consecutiveRainDays");
+            if (val instanceof Number n) return n.intValue();
+        }
+        return 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean isPolicyRainy(Map<String, Object> policyResult) {
+        if (policyResult == null) return false;
+        Object snapObj = policyResult.get("weatherSnapshot");
+        if (snapObj instanceof Map<?, ?> snap) {
+            Object rain24 = snap.get("rainfall24h");
+            if (rain24 instanceof Number n && n.doubleValue() >= 5.0) return true;
+            Object prob24 = snap.get("rainProb24h");
+            if (prob24 instanceof Number n && n.intValue() >= 70) return true;
+            Object cond = snap.get("condition");
+            if (cond != null) {
+                String c = String.valueOf(cond).toLowerCase(Locale.ROOT);
+                if (c.contains("雨") || c.contains("rain") || c.contains("storm") || c.contains("shower")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private LocalDate parseIsoDateStrict(String raw, String fieldName) {
+        String v = trimToNull(raw);
+        if (v == null) {
+            throw new DagException(400, "DAG_VALIDATION_FAILED", fieldName + " 不能为空，格式需为 YYYY-MM-DD");
+        }
+        try {
+            return LocalDate.parse(v.length() >= 10 ? v.substring(0, 10) : v);
+        } catch (DateTimeParseException ex) {
+            throw new DagException(400, "DAG_VALIDATION_FAILED", fieldName + " 日期格式无效（需 YYYY-MM-DD）: " + v);
+        }
+    }
+
+    private LocalDate parseIsoDateLenient(String raw) {
+        String v = trimToNull(raw);
+        if (v == null) return null;
+        try {
+            return LocalDate.parse(v.length() >= 10 ? v.substring(0, 10) : v);
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
     }
 
     // ==================== Completion Callback & Daily 06:30 Scheduled Sweep ====================
@@ -1388,6 +1866,17 @@ public class AgronomyDagGateService {
     public record DagGateSpec(
             String gateType,
             Map<String, Object> config
+    ) {}
+
+    public record WeatherRescheduleSuggestCommand(
+            String forceRainDate,
+            Integer shiftDays
+    ) {}
+
+    public record RescheduleUpdateItem(
+            String taskId,
+            String scheduledFor,
+            String reason
     ) {}
 
     public record NodeOverride(

@@ -107,6 +107,11 @@ public class CopilotController {
         return application.revokeMemory(memoryId, actor());
     }
 
+    @PostMapping("/memories/archive-expired")
+    public Map<String, Object> archiveExpiredMemories() {
+        return application.archiveExpiredMemories(actor());
+    }
+
     public record ConfirmMemoryProposalRequest(String editedValue) {}
 
     @GetMapping(value = "/memory-proposals", produces = "application/json")
