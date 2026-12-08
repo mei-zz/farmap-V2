@@ -779,8 +779,29 @@
   min-width: 0;
 }
 .farmap-block__heading {
-  cursor: pointer;
+  cursor: default;
   user-select: none;
+}
+.farmap-block__title-trigger {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.farmap-block__title-trigger:focus-visible,
+.farmap-block__source-pill:focus-visible,
+.farmap-block__icon-button:focus-visible,
+.farmap-side-preview__close:focus-visible {
+  outline: 2px solid #2e7d5b;
+  outline-offset: 2px;
+  border-radius: 7px;
 }
 .farmap-block.is-collapsed {
   background: rgba(246, 248, 246, 0.72);
@@ -929,16 +950,23 @@
 }
 
 /* Claude Artifacts / NN/g Non-Modal Right-Hand Side Preview Drawer */
+.farmap-side-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1260;
+  background: rgba(12, 26, 20, 0.28);
+  backdrop-filter: blur(2px);
+}
 .farmap-side-preview {
   position: fixed;
-  top: 56px;
+  top: 0;
   right: 0;
   bottom: 0;
-  width: min(580px, 46vw);
-  z-index: 65;
+  width: min(680px, 88vw);
+  z-index: 1261;
   background: #ffffff;
   border-left: 1px solid rgba(20, 51, 40, 0.14);
-  box-shadow: -8px 0 28px rgba(15, 36, 28, 0.12);
+  box-shadow: -8px 0 28px rgba(15, 36, 28, 0.16);
   display: flex;
   flex-direction: column;
 }
@@ -958,7 +986,7 @@
   color: #143328;
 }
 .farmap-side-preview__close {
-  padding: 4px 10px;
+  padding: 5px 11px;
   border-radius: 8px;
   border: 1px solid rgba(20, 51, 40, 0.16);
   background: #fff;
@@ -969,6 +997,7 @@
 .farmap-side-preview__body {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 16px 24px;
 }
 
@@ -1085,4 +1114,679 @@
 [data-theme="dark"] .farmap-spray-weather__table thead th {
   background: #1b2721;
   color: #d6e4dc;
+}
+
+/* Complete Dark Mode Coverage for SprayWeather, Phenology, Pest, Comparison, Actions & Spatial Embed */
+[data-theme="dark"] .farmap-block__icon-button {
+  color: #9eb6a9;
+}
+[data-theme="dark"] .farmap-block__icon-button:hover {
+  background: #20352c;
+  color: #eef7f2;
+}
+[data-theme="dark"] .farmap-block__actions button,
+[data-theme="dark"] .farmap-block__form button,
+[data-theme="dark"] .farmap-block__workflow > button,
+[data-theme="dark"] .farmap-block__evidence-chips button,
+[data-theme="dark"] .farmap-spatial-embed__tools button,
+[data-theme="dark"] .farmap-spatial-embed__open,
+[data-theme="dark"] .farmap-spatial-embed__chips button,
+[data-theme="dark"] .farmap-analytics__toolbar button {
+  background: #192b24;
+  border-color: #2c463b;
+  color: #d7e8df;
+}
+[data-theme="dark"] .farmap-block__actions button:hover,
+[data-theme="dark"] .farmap-block__workflow > button:hover,
+[data-theme="dark"] .farmap-block__evidence-chips button:hover,
+[data-theme="dark"] .farmap-spatial-embed__tools button:hover,
+[data-theme="dark"] .farmap-spatial-embed__open:hover,
+[data-theme="dark"] .farmap-spatial-embed__chips button:hover {
+  background: #21382e;
+  border-color: #3f9972;
+  color: #f0faf4;
+}
+[data-theme="dark"] .farmap-block__actions .farmap-block__primary,
+[data-theme="dark"] .farmap-block__form .farmap-block__primary,
+[data-theme="dark"] .farmap-spatial-embed__tools button.is-active,
+[data-theme="dark"] .farmap-spatial-embed__chips button.is-active,
+[data-theme="dark"] .farmap-checklist__footer button {
+  background: #277353;
+  border-color: #2f8a64;
+  color: #ffffff;
+}
+[data-theme="dark"] .farmap-block__form input,
+[data-theme="dark"] .farmap-block__form select {
+  background: #13211c;
+  border-color: #2c463b;
+  color: #e6f0ea;
+}
+[data-theme="dark"] .farmap-block__form label,
+[data-theme="dark"] .farmap-block__sources ul,
+[data-theme="dark"] .farmap-block__sources-popover ul {
+  color: #b7cfc2;
+}
+[data-theme="dark"] .farmap-spatial-embed__scope {
+  background: #1a3529;
+  border-color: #2b5a45;
+  color: #84dfb3;
+}
+[data-theme="dark"] .farmap-spray-weather small,
+[data-theme="dark"] .farmap-spray-weather__windows summary {
+  color: #a4bfb0;
+}
+[data-theme="dark"] .farmap-spray-weather__notice {
+  background: #15251f;
+  border-color: #294438;
+  color: #cde0d5;
+}
+[data-theme="dark"] .farmap-spray-weather__notice[data-verified="false"] {
+  background: #2c2313;
+  border-color: #5c461f;
+  color: #f4cb7c;
+}
+[data-theme="dark"] .farmap-spray-weather__notice p {
+  color: inherit;
+}
+[data-theme="dark"] .farmap-spray-weather__kpi.is-good {
+  background: rgba(34, 197, 94, 0.13);
+  border-color: rgba(74, 222, 128, 0.32);
+}
+[data-theme="dark"] .farmap-spray-weather__kpi.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.34);
+}
+[data-theme="dark"] .farmap-spray-weather__kpi.is-bad {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(248, 113, 113, 0.34);
+}
+[data-theme="dark"] .farmap-spray-weather__matrix caption {
+  color: #d6e8de;
+}
+[data-theme="dark"] .farmap-spray-weather__matrix thead th {
+  background: #1a2d25;
+  color: #d6e8de;
+}
+[data-theme="dark"] .farmap-spray-weather__matrix tbody th {
+  color: #d9eae0;
+}
+[data-theme="dark"] .farmap-spray-weather__matrix td[data-level="suitable"] {
+  background: #163326;
+  border-color: #295c44;
+  color: #88e6b8;
+}
+[data-theme="dark"] .farmap-spray-weather__matrix td[data-level="caution"] {
+  background: #332713;
+  border-color: #634a1f;
+  color: #f5ca74;
+}
+[data-theme="dark"] .farmap-spray-weather__matrix td[data-level="unsuitable"] {
+  background: #361b1b;
+  border-color: #663130;
+  color: #f4a29d;
+}
+[data-theme="dark"] .farmap-spray-weather__matrix td[data-level="unknown"] {
+  background: #192721;
+  border-color: #2b4137;
+  color: #9bb3a6;
+}
+[data-theme="dark"] .farmap-spray-weather table:not(.farmap-spray-weather__matrix) th,
+[data-theme="dark"] .farmap-spray-weather table:not(.farmap-spray-weather__matrix) td {
+  border-bottom-color: #243b31;
+  color: #d5e6dc;
+}
+[data-theme="dark"] .farmap-spray-weather__score.is-suitable {
+  background: #193b2c;
+  color: #88e6b8;
+}
+[data-theme="dark"] .farmap-spray-weather__score.is-caution {
+  background: #3a2b13;
+  color: #f5ca74;
+}
+[data-theme="dark"] .farmap-spray-weather__score.is-unsuitable {
+  background: #3a1d1d;
+  color: #f4a29d;
+}
+[data-theme="dark"] .farmap-spray-weather__decision {
+  background: #14221c;
+  border: 1px solid #253d33;
+}
+[data-theme="dark"] .farmap-spray-weather__decision dt {
+  color: #93ada0;
+}
+[data-theme="dark"] .farmap-spray-weather__decision dd {
+  color: #e6f2eb;
+}
+[data-theme="dark"] .farmap-phenology__meta,
+[data-theme="dark"] .farmap-phenology__meta span,
+[data-theme="dark"] .farmap-phenology__basis,
+[data-theme="dark"] .farmap-phenology__note {
+  color: #b4cbbd;
+}
+[data-theme="dark"] .farmap-phenology__conflict {
+  background: #2f2412;
+  border-color: #63491f;
+  color: #f4ca78;
+}
+[data-theme="dark"] .farmap-phenology__track::before {
+  background: #2a4539;
+}
+[data-theme="dark"] .farmap-phenology__dot {
+  background: #16261f;
+  border-color: #2f4d40;
+  color: #9eb6a9;
+}
+[data-theme="dark"] .farmap-phenology__track li[data-state="current"] .farmap-phenology__dot {
+  box-shadow: 0 0 0 4px rgba(106, 209, 162, 0.22);
+}
+[data-theme="dark"] .farmap-phenology__track strong {
+  color: #c2d7cb;
+}
+[data-theme="dark"] .farmap-phenology__track li[data-state="current"] strong {
+  color: #84dfb3;
+}
+[data-theme="dark"] .farmap-phenology__summary > div {
+  background: #13211b;
+  border: 1px solid #243b31;
+}
+[data-theme="dark"] .farmap-phenology__summary span,
+[data-theme="dark"] .farmap-phenology__summary small {
+  color: #94afa1;
+}
+[data-theme="dark"] .farmap-phenology__summary strong {
+  color: #e8f3ed;
+}
+[data-theme="dark"] .farmap-phenology__gdd-track {
+  background: #22382e;
+}
+[data-theme="dark"] .farmap-pest__side figcaption,
+[data-theme="dark"] .farmap-pest__features-heading,
+[data-theme="dark"] .farmap-pest__features label {
+  color: #dcebe3;
+}
+[data-theme="dark"] .farmap-pest__side > p,
+[data-theme="dark"] .farmap-pest__features li small,
+[data-theme="dark"] .farmap-pest__note {
+  color: #96b0a2;
+}
+[data-theme="dark"] .farmap-pest__frame,
+[data-theme="dark"] .farmap-pest__empty,
+[data-theme="dark"] .farmap-pest__features {
+  background: #14221c;
+  border-color: #274035;
+}
+[data-theme="dark"] .farmap-pest__recommendation {
+  background: #172b22;
+  border-left-color: #3ea075;
+  color: #d6e8de;
+}
+[data-theme="dark"] .farmap-pest__phi {
+  background: #2f2412;
+  border-color: #63491f;
+  color: #f4ca78;
+}
+[data-theme="dark"] .farmap-pest__phi[data-blocked="true"] {
+  background: #361b1b;
+  border-color: #663130;
+  color: #f4a29d;
+}
+[data-theme="dark"] .farmap-comparison th,
+[data-theme="dark"] .farmap-comparison td {
+  border-color: #253d33;
+  color: #d8e9df;
+}
+[data-theme="dark"] .farmap-comparison thead th {
+  background: #192d25;
+  color: #e8f3ed;
+}
+[data-theme="dark"] .farmap-comparison tbody th,
+[data-theme="dark"] .farmap-comparison tfoot th,
+[data-theme="dark"] .farmap-comparison tfoot td {
+  background: #14221c;
+  color: #c5dbd0;
+}
+[data-theme="dark"] .farmap-comparison tbody tr:nth-child(even) td {
+  background: #13201b;
+}
+[data-theme="dark"] .farmap-checklist__check {
+  background: #14221c;
+  border-color: #355647;
+}
+[data-theme="dark"] .farmap-checklist__note,
+[data-theme="dark"] .farmap-checklist__footer {
+  color: #9ab3a5;
+}
+[data-theme="dark"] .farmap-checklist__preconditions {
+  color: #e6c27a;
+}
+[data-theme="dark"] .farmap-analytics__chart,
+[data-theme="dark"] .farmap-analytics__data > div {
+  background: #13211b;
+  border-color: #263e34;
+}
+[data-theme="dark"] .farmap-chart-loading {
+  background: linear-gradient(135deg, #14221c, #182b23);
+  border-color: #2a4539;
+  color: #cfe3d8;
+}
+
+
+/* Interactive Agronomy Ontology Knowledge Graph Card (in-chat dynamic card) */
+.farmap-ontology-card {
+  display: grid;
+  gap: 12px;
+}
+.farmap-ontology-card__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: #4b6859;
+}
+.farmap-ontology-card__legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.farmap-ontology-card__legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.farmap-ontology-card__legend small {
+  margin-left: auto;
+  color: #6b8477;
+  font-weight: 600;
+}
+.farmap-ontology-card__canvas {
+  border-radius: 12px;
+  border: 1px solid #d7e7de;
+  background: radial-gradient(circle at 50% 45%, #f5fbf7 0%, #ffffff 78%);
+  overflow: hidden;
+}
+.farmap-ontology-card__canvas svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.farmap-ontology-card__edge line {
+  stroke: #b7d2c4;
+  stroke-width: 1.5;
+  opacity: 0.65;
+  transition: stroke 0.15s ease, opacity 0.15s ease, stroke-width 0.15s ease;
+}
+.farmap-ontology-card__edge.is-active line {
+  stroke: #176b4d;
+  stroke-width: 2.2;
+  opacity: 1;
+}
+.farmap-ontology-card__edge-pill {
+  fill: #e8f5ee;
+  stroke: #9bcbb4;
+  stroke-width: 1;
+}
+.farmap-ontology-card__edge-label {
+  font-size: 10px;
+  font-weight: 600;
+  fill: #14533c;
+}
+.farmap-ontology-card__node {
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.farmap-ontology-card__node.is-dimmed {
+  opacity: 0.42;
+}
+.farmap-ontology-card__node-label {
+  font-size: 11px;
+  font-weight: 600;
+  fill: #1d3c2e;
+}
+.farmap-ontology-card__inspector {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid #d7e7de;
+  background: #f7fbf9;
+}
+.farmap-ontology-card__inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.farmap-ontology-card__inspector-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.farmap-ontology-card__inspector-title strong {
+  font-size: 14px;
+  color: #153327;
+}
+.farmap-ontology-card__inspector-title span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.farmap-ontology-card__inspector-title small {
+  font-size: 11.5px;
+  color: #5b7769;
+}
+.farmap-ontology-card__inspector-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.farmap-ontology-card__inspector-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #c5dcd0;
+  background: #ffffff;
+  color: #176b4d;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.farmap-ontology-card__inspector-actions button:hover {
+  background: #eaf6f0;
+}
+.farmap-ontology-card__summary {
+  margin: 0;
+  font-size: 12.5px;
+  color: #2f4b3e;
+  line-height: 1.55;
+}
+.farmap-ontology-card__excerpt {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #dfece5;
+  border-left: 3px solid #2b8a64;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  color: #415e4f;
+  line-height: 1.55;
+}
+.farmap-ontology-card__excerpt svg {
+  flex: none;
+  margin-top: 3px;
+  color: #176b4d;
+}
+.farmap-ontology-card__rels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.farmap-ontology-card__rels button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid #d1e3d9;
+  background: #ffffff;
+  color: #264537;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.farmap-ontology-card__rels em {
+  font-style: normal;
+  color: #176b4d;
+  font-weight: 700;
+}
+.farmap-ontology-card__docs {
+  font-size: 11.5px;
+  color: #627d6f;
+}
+.farmap-ontology-card__empty,
+.farmap-camera-card__empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #f5faf7;
+  color: #4f6c5e;
+  font-size: 13px;
+}
+
+/* Interactive Live Camera Monitor Card (in-chat dynamic card) */
+.farmap-camera-card {
+  display: grid;
+  gap: 10px;
+}
+.farmap-camera-card__current-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #163729;
+}
+.farmap-camera-card__current-bar span {
+  font-size: 12px;
+  color: #547263;
+}
+[data-theme="dark"] .farmap-camera-card__current-bar {
+  color: #e6f2ec;
+}
+[data-theme="dark"] .farmap-camera-card__current-bar span {
+  color: #97b5a6;
+}
+.farmap-camera-card__stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 220px;
+  max-height: 440px;
+  border-radius: 12px;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout paint;
+  background: #0d1914;
+  border: 1px solid #223b30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.farmap-camera-card__stage video,
+.farmap-camera-card__stage iframe,
+.farmap-camera-card__snapshot {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.farmap-camera-card__live {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(11, 24, 19, 0.78);
+  color: #cde3d7;
+  font-size: 11px;
+  font-weight: 700;
+  backdrop-filter: blur(6px);
+}
+.farmap-camera-card__live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.farmap-camera-card__live.is-live i {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+}
+.farmap-camera-card__placeholder {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 18px;
+  text-align: center;
+  color: #c7ddd0;
+}
+.farmap-camera-card__placeholder strong {
+  font-size: 14px;
+  color: #eef7f2;
+}
+.farmap-camera-card__placeholder span {
+  font-size: 12px;
+  color: #93b0a0;
+  max-width: 420px;
+}
+.farmap-camera-card__meta-overlay {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(10, 22, 17, 0.72);
+  color: #e6f3ec;
+  font-size: 11.5px;
+  backdrop-filter: blur(6px);
+}
+.farmap-camera-card__meta-overlay span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.farmap-camera-card__picker {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.farmap-camera-card__chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid #cfe0d6;
+  background: #ffffff;
+  color: #244637;
+  font-size: 12px;
+  cursor: pointer;
+}
+.farmap-camera-card__chip small {
+  color: #658072;
+  font-size: 11px;
+}
+.farmap-camera-card__chip.is-active {
+  border-color: #176b4d;
+  background: #e9f6ef;
+  color: #13533b;
+  font-weight: 700;
+}
+.farmap-camera-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.farmap-camera-card__actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid #c9ddd2;
+  background: #ffffff;
+  color: #224637;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.farmap-camera-card__actions button.is-primary {
+  border-color: #176b4d;
+  background: #176b4d;
+  color: #ffffff;
+}
+.farmap-camera-card__actions button:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+/* Dark mode for new Ontology Graph & Camera Monitor cards */
+[data-theme="dark"] .farmap-ontology-card__legend {
+  color: #a9c4b6;
+}
+[data-theme="dark"] .farmap-ontology-card__canvas {
+  border-color: #284237;
+  background: radial-gradient(circle at 50% 45%, #172a22 0%, #101d18 80%);
+}
+[data-theme="dark"] .farmap-ontology-card__edge line {
+  stroke: #3c6050;
+}
+[data-theme="dark"] .farmap-ontology-card__edge.is-active line {
+  stroke: #5ad09d;
+}
+[data-theme="dark"] .farmap-ontology-card__edge-pill {
+  fill: #1b392c;
+  stroke: #3ea075;
+}
+[data-theme="dark"] .farmap-ontology-card__edge-label {
+  fill: #a7f0cb;
+}
+[data-theme="dark"] .farmap-ontology-card__node-label {
+  fill: #e3f1ea;
+}
+[data-theme="dark"] .farmap-ontology-card__inspector {
+  background: #14241e;
+  border-color: #294338;
+}
+[data-theme="dark"] .farmap-ontology-card__inspector-title strong {
+  color: #eef7f2;
+}
+[data-theme="dark"] .farmap-ontology-card__summary,
+[data-theme="dark"] .farmap-ontology-card__docs {
+  color: #b4cdc0;
+}
+[data-theme="dark"] .farmap-ontology-card__excerpt {
+  background: #101c17;
+  border-color: #274035;
+  border-left-color: #3ea075;
+  color: #cee2d7;
+}
+[data-theme="dark"] .farmap-ontology-card__inspector-actions button,
+[data-theme="dark"] .farmap-ontology-card__rels button,
+[data-theme="dark"] .farmap-camera-card__chip,
+[data-theme="dark"] .farmap-camera-card__actions button:not(.is-primary) {
+  background: #192c24;
+  border-color: #2e4c3f;
+  color: #d6eae0;
+}
+[data-theme="dark"] .farmap-ontology-card__rels em {
+  color: #6ad1a2;
+}
+[data-theme="dark"] .farmap-camera-card__chip.is-active {
+  background: #1d3e30;
+  border-color: #43aa7d;
+  color: #9be8c2;
 }

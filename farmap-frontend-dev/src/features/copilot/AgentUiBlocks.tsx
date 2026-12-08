@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, ArrowUpRight, BookOpen, CalendarDays, ChartNoAxesCombined, ChevronDown, CloudSun, Leaf, ListChecks, Map, Maximize2, Sprout } from "lucide-react";
+import { createPortal } from "react-dom";
+import { AlertTriangle, ArrowUpRight, BookOpen, CalendarDays, Camera, ChartNoAxesCombined, ChevronDown, CloudSun, Leaf, ListChecks, Map, Maximize2, Network, Sprout } from "lucide-react";
 import { Modal } from "antd";
 import type { AgentRun } from "@/features/agent/contract";
 import { approveAgentAction, getAgentRun, rejectAgentAction } from "@/features/agent/service";
@@ -15,6 +16,8 @@ import { PestComparisonCard } from "./blocks/PestComparisonCard";
 import { ComparisonMatrixCard } from "./blocks/ComparisonMatrixCard";
 import { ActionChecklistCard } from "./blocks/ActionChecklistCard";
 import { MemoryProposalCard } from "./blocks/MemoryProposalCard";
+import { AgronomyOntologyGraphCard } from "./blocks/AgronomyOntologyGraphCard";
+import { CameraMonitorCard } from "./blocks/CameraMonitorCard";
 import { operationsViews } from "@/routes/navigation";
 import PlanningRecommendations from "@/features/pro-workspaces/PlanningRecommendations";
 import { detailRoute, parseUiBlock, uiId, workspaceNavigationTitles, type AgentUiAction, type AgentUiBlock, type BlockComponentType, type BlockData, type BlockItem, type DraftTaskPayload, type MaturityStage } from "./uiBlocks";
@@ -325,10 +328,12 @@ const actionCards = new Set<BlockComponentType>(["FarmPlanCard", "FertilizerPlan
   "MemoryProposalCard", "WorkspaceNavigationCard"]);
 const analysisCards = new Set<BlockComponentType>(["CropGrowthChart", "WeatherTrendChart", "SoilTrendChart", "ParcelCompareChart", "FarmAnalyticsCard",
   "DiagnosisCard", "PestDiagnosisCard", "RiskAlertCard", "DiagnosisEvidenceCard", "EvidenceCard", "ExpertReviewCard", "FarmMapCard", "SpatialMapCard", "FarmMaturityCard", "FarmAdviceCard",
-  "PlumPhenologyTimeline", "SprayWeatherWindowCard", "PestComparisonCard", "EChartsAnalyticsCard", "ComparisonMatrixCard", "OperationsQueryCard", "FarmRecommendationCard", "OperationTaskCard", "FarmCalendarCard", "FarmTaskList"]);
+  "PlumPhenologyTimeline", "SprayWeatherWindowCard", "PestComparisonCard", "EChartsAnalyticsCard", "ComparisonMatrixCard", "OperationsQueryCard", "FarmRecommendationCard", "OperationTaskCard", "FarmCalendarCard", "FarmTaskList",
+  "AgronomyOntologyGraphCard", "CameraMonitorCard"]);
 const expandableCards = new Set<BlockComponentType>([
   "PlumPhenologyTimeline", "SprayWeatherWindowCard", "OperationsQueryCard", "ComparisonMatrixCard",
   "SpatialMapCard", "FarmMapCard", "FarmMaturityCard", "EChartsAnalyticsCard", "FarmPlanCard", "ActionChecklistCard",
+  "AgronomyOntologyGraphCard", "CameraMonitorCard",
 ]);
 
 function TaskQuery({ block, onOpenDetail }: ContentProps) {
@@ -487,6 +492,8 @@ const registry: Record<BlockComponentType, { content: (props: ContentProps) => R
   WorkspaceNavigationCard: { content: WorkspaceNavigation, icon: Map },
   MemoryPreferenceCard: { content: MemoryPreferences, icon: BookOpen },
   FarmOperationChecklist: { content: DataRows, icon: ListChecks },
+  AgronomyOntologyGraphCard: { content: AgronomyOntologyGraphCard, icon: Network },
+  CameraMonitorCard: { content: CameraMonitorCard, icon: Camera },
 };
 
 function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps & { defaultExpanded?: boolean }) {
@@ -569,7 +576,7 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
         <button key={index} type="button" onClick={() => dispatch(action)}
           disabled={action.type === "draft-task" ? !actions.onDraftTask
             : action.type === "open-evidence-drawer" && !actions.onOpenEvidence}>
-          {action.label}{action.type === "open-detail" && <ArrowUpRight size={13} />}
+          {action.label}{action.type === "open-detail" && <ArrowUpRight size={13} aria-hidden="true" />}
         </button>
       ))}
     </div>}
@@ -581,33 +588,41 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
     || !!block.data?.boundary?.length
     || block.actions.some((action) => action.type === "expand");
 
+  useEffect(() => {
+    if (!large) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setLarge(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [large]);
+
   return <>
     <article
       className={`farmap-block farmap-block--${level} ${!expanded ? "is-collapsed" : ""}`}
       data-status={block.status}
       data-block-type={block.componentType}
     >
-      <header
-        className="farmap-block__heading"
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpanded((prev) => !prev); } }}
-      >
-        <span className="farmap-block__icon"><Icon size={16} /></span>
-        <div className="farmap-block__title-wrap">
-          <h3>{block.title}</h3>
-          {!expanded && block.summary && <span className="farmap-block__inline-summary">{block.summary}</span>}
-        </div>
+      <header className="farmap-block__heading">
+        <button
+          type="button"
+          className="farmap-block__title-trigger"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          <span className="farmap-block__icon" aria-hidden="true"><Icon size={16} /></span>
+          <span className="farmap-block__title-wrap">
+            <h3>{block.title}</h3>
+            {!expanded && block.summary && <span className="farmap-block__inline-summary">{block.summary}</span>}
+          </span>
+        </button>
         {block.status !== "ready" && <span className="farmap-block__tag">{blockStatus[block.status]}</span>}
         {totalSources > 0 && (
           <button
             type="button"
             className={`farmap-block__source-pill ${sourcesOpen ? "is-open" : ""}`}
             aria-label={`查看 ${totalSources} 条依据来源`}
-            onClick={(e) => {
-              e.stopPropagation();
+            onClick={() => {
               if (!expanded) setExpanded(true);
               setSourcesOpen((prev) => !prev);
             }}
@@ -624,9 +639,9 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
             className={`farmap-block__icon-button ${large ? "is-active" : ""}`}
             aria-label="右侧分栏预览"
             title="右侧分栏预览"
-            onClick={(e) => { e.stopPropagation(); setLarge((prev) => !prev); }}
+            onClick={() => setLarge((prev) => !prev)}
           >
-            <Maximize2 size={14} />
+            <Maximize2 size={14} aria-hidden="true" />
           </button>
         )}
         <button
@@ -634,26 +649,34 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
           className={`farmap-block__icon-button farmap-block__chevron ${expanded ? "is-expanded" : ""}`}
           aria-expanded={expanded}
           aria-label={expanded ? "收起组件" : "展开组件"}
-          onClick={(e) => { e.stopPropagation(); setExpanded((prev) => !prev); }}
+          onClick={() => setExpanded((prev) => !prev)}
         >
-          <ChevronDown size={15} />
+          <ChevronDown size={15} aria-hidden="true" />
         </button>
       </header>
       {expanded && content}
     </article>
-    {large && (
-      <aside className="farmap-side-preview" role="complementary" aria-label={`分栏预览：${block.title}`}>
-        <div className="farmap-side-preview__header">
-          <div className="farmap-side-preview__title">
-            <span className="farmap-block__icon"><Icon size={16} /></span>
-            <strong>{block.title}</strong>
+    {large && typeof document !== "undefined" && createPortal(
+      <div className="farmap-side-preview-backdrop" role="presentation" onClick={() => setLarge(false)}>
+        <aside
+          className="farmap-side-preview"
+          role="complementary"
+          aria-label={`分栏预览：${block.title}`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="farmap-side-preview__header">
+            <div className="farmap-side-preview__title">
+              <span className="farmap-block__icon" aria-hidden="true"><Icon size={16} /></span>
+              <strong>{block.title}</strong>
+            </div>
+            <button type="button" className="farmap-side-preview__close" onClick={() => setLarge(false)} aria-label="关闭分栏预览">关闭 ✕</button>
           </div>
-          <button type="button" className="farmap-side-preview__close" onClick={() => setLarge(false)} aria-label="关闭分栏预览">关闭 ✕</button>
-        </div>
-        <div className="farmap-side-preview__body farmap-block--large">
-          {content}
-        </div>
-      </aside>
+          <div className="farmap-side-preview__body farmap-block--large">
+            {content}
+          </div>
+        </aside>
+      </div>,
+      document.body,
     )}
   </>;
 }

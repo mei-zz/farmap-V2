@@ -12,8 +12,10 @@ import lombok.Data;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -33,6 +35,12 @@ public class OperationsController {
     private final OperationsPlanService plans;
     private final OperationsTaskViewService views;
     private final WorkspaceAdminAccess admin;
+
+    @Autowired(required = false)
+    private com.mei.zhgy.service.operations.OperationsPlanFormatterService planFormatter;
+
+    @Autowired(required = false)
+    private com.mei.zhgy.service.field.FarmFieldService farmFields;
 
     @Autowired
     public OperationsController(OperationsTaskService tasks, OperationsPlanService plans,
@@ -54,6 +62,48 @@ public class OperationsController {
 
     @GetMapping("/tasks/{taskId}")
     public Result<Map<String, Object>> get(@PathVariable String taskId) { return Result.success(tasks.getTask(taskId, actor())); }
+
+    @PostMapping("/tasks/format-draft")
+    public Result<Map<String, Object>> formatDraft(@RequestBody(required = false) FormatDraftRequest request) {
+        if (planFormatter == null) throw OperationsWriteException.validation(null, "计划整理服务暂不可用");
+        FormatDraftRequest value = request == null ? new FormatDraftRequest() : request;
+        return Result.success(planFormatter.formatDraft(value.getFarmId(), value.getRawText(), value.getDefaultDate(), value.getDefaultFieldId(), actor()));
+    }
+
+    @PostMapping("/tasks")
+    public Result<Map<String, Object>> create(@RequestBody(required = false) CreateTaskRequest request) {
+        Long userId = actor();
+        CreateTaskRequest value = request == null ? new CreateTaskRequest() : request;
+        String resolvedFieldId = value.getFieldId();
+        if (farmFields != null) {
+            if (resolvedFieldId != null && !resolvedFieldId.isBlank()) {
+                farmFields.get(resolvedFieldId.trim(), userId);
+            } else if (value.getFarmId() != null) {
+                var list = farmFields.list(value.getFarmId(), userId);
+                if (list != null && !list.isEmpty()) resolvedFieldId = list.get(0).getFieldId();
+            }
+        }
+        return Result.success(tasks.createDirectTask(new OperationsTaskService.DirectTaskCommand(
+                userId, resolvedFieldId, value.getTitle(), value.getDetail(), value.getPriority(),
+                value.getScheduledFor(), value.getRemindAt(), value.getRemindEnabled(), "manual")));
+    }
+
+    @RequestMapping(value = "/tasks/{taskId}", method = {org.springframework.web.bind.annotation.RequestMethod.PATCH, org.springframework.web.bind.annotation.RequestMethod.PUT})
+    public Result<Map<String, Object>> update(@PathVariable String taskId, @RequestBody(required = false) UpdateTaskRequest request) {
+        Long userId = actor();
+        UpdateTaskRequest value = request == null ? new UpdateTaskRequest() : request;
+        if (farmFields != null && value.getFieldId() != null && !value.getFieldId().isBlank()) {
+            farmFields.get(value.getFieldId().trim(), userId);
+        }
+        return Result.success(tasks.updateTaskDetails(taskId, new OperationsTaskService.UpdateTaskCommand(
+                value.getTitle(), value.getDetail(), value.getFieldId(), value.getPriority(),
+                value.getScheduledFor(), value.getRemindAt(), value.getRemindEnabled(), value.getVersion()), userId));
+    }
+
+    @DeleteMapping("/tasks/{taskId}")
+    public Result<Map<String, Object>> delete(@PathVariable String taskId) {
+        return Result.success(tasks.deleteTask(taskId, actor()));
+    }
 
     @PostMapping("/tasks/{taskId}/assign")
     public Result<Map<String, Object>> assign(@PathVariable String taskId, @RequestBody AssignRequest request) {
@@ -183,5 +233,16 @@ public class OperationsController {
     @Data public static class FromAnalysisRequest { private String analysisRunId; private String fieldId; }
     @Data public static class PlanDraftRequest {
         private Long version; private String title; private String detail; private String priority; private String scheduledFor;
+    }
+    @Data public static class FormatDraftRequest {
+        private Integer farmId; private String rawText; private String defaultDate; private String defaultFieldId;
+    }
+    @Data public static class CreateTaskRequest {
+        private Integer farmId; private String fieldId; private String title; private String detail;
+        private String priority; private String scheduledFor; private String remindAt; private Boolean remindEnabled;
+    }
+    @Data public static class UpdateTaskRequest {
+        private String fieldId; private String title; private String detail; private String priority;
+        private String scheduledFor; private String remindAt; private Boolean remindEnabled; private Long version;
     }
 }

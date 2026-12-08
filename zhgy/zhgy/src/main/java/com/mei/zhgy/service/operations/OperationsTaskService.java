@@ -42,7 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class OperationsTaskService {
     private static final ZoneId OPERATIONS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final Logger log = LoggerFactory.getLogger(OperationsTaskService.class);
-    private static final String TASK_COLUMNS = "task_id,action_id,title,field_id,diagnosis_id,recommendation_id,agent_run_id,status,priority,source,created_from,created_by,evidence_ids,approved_by,approved_at,created_at,updated_at,owner_user_id,assignee,assigned_at,started_at,completed_at,cancelled_at,cancelled_reason,version,goal,analysis_run_id,scheduled_for,plan_id,plan_node_key,gate_status,unlock_earliest_at";
+    private static final String TASK_COLUMNS = "task_id,action_id,title,field_id,diagnosis_id,recommendation_id,agent_run_id,status,priority,source,created_from,created_by,evidence_ids,approved_by,approved_at,created_at,updated_at,owner_user_id,assignee,assigned_at,started_at,completed_at,cancelled_at,cancelled_reason,version,goal,analysis_run_id,scheduled_for,plan_id,plan_node_key,gate_status,unlock_earliest_at,remind_at,remind_enabled";
 
     private final DataSource dataSource;
     private final ObjectMapper objectMapper;
@@ -124,6 +124,262 @@ public class OperationsTaskService {
             throw OperationsWriteException.conflict(string(task, "taskId"), "稳定 actionId 已关联其他分析任务");
         }
         return task;
+    }
+
+    /** Creates a user-authored or agent-managed future plan directly with default 08:00 reminder. */
+    public Map<String, Object> createDirectTask(DirectTaskCommand command) {
+        if (command == null || command.ownerUserId() == null) {
+            throw OperationsWriteException.validation(null, "创建计划需要登录用户上下文");
+        }
+        if (blank(command.fieldId())) {
+            throw OperationsWriteException.validation(null, "请选择关联地块 fieldId");
+        }
+        if (blank(command.title()) || command.title().trim().length() > 120) {
+            throw OperationsWriteException.validation(null, "计划标题不能为空且不超过 120 字");
+        }
+        String scheduledFor = blank(command.scheduledFor()) ? null : scheduleDate(null, command.scheduledFor());
+        boolean remindEnabled = command.remindEnabled() == null || command.remindEnabled();
+        String remindAt = OperationsPlanFormatterService.normalizeRemindAt(scheduledFor, command.remindAt(), remindEnabled);
+        String priority = normalizeDirectPriority(command.priority());
+        String detail = blank(command.detail()) ? command.title().trim() : command.detail().trim();
+        String source = blank(command.source()) ? "manual" : command.source().trim().toLowerCase(java.util.Locale.ROOT);
+        String createdFrom = "agent".equals(source) ? "AGENT_CHAT" : "CALENDAR_EDITOR";
+        String createdBy = "agent".equals(source) ? "FarMap Agent" : actor(command.ownerUserId());
+        Instant now = Instant.now();
+
+        Map<String, Object> task = new LinkedHashMap<>();
+        task.put("taskId", "task-" + UUID.randomUUID());
+        task.put("actionId", null);
+        task.put("title", command.title().trim());
+        task.put("fieldId", command.fieldId().trim());
+        task.put("diagnosisId", null);
+        task.put("recommendationId", null);
+        task.put("agentRunId", null);
+        task.put("analysisRunId", null);
+        task.put("status", "OPEN");
+        task.put("priority", priority);
+        task.put("source", source);
+        task.put("createdFrom", createdFrom);
+        task.put("createdBy", createdBy);
+        task.put("evidenceIds", new ArrayList<>());
+        task.put("approvedBy", actor(command.ownerUserId()));
+        task.put("approvedAt", now.toString());
+        task.put("createdAt", now.toString());
+        task.put("updatedAt", now.toString());
+        task.put("ownerUserId", command.ownerUserId());
+        task.put("version", 0L);
+        task.put("goal", detail);
+        task.put("scheduledFor", scheduledFor);
+        task.put("remindAt", remindAt);
+        task.put("remindEnabled", remindEnabled);
+
+        if (dataSource == null) {
+            if (!allowFallbackWrites) throw persistenceUnavailable("Operations 数据库不可用，已拒绝创建计划", null);
+            synchronized (this) {
+                fallback.put(string(task, "taskId"), task);
+                appendFallbackEvent(task, "TASK_CREATED", null, "OPEN", createdBy, null, now.toString());
+                return copy(task);
+            }
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            ensureSchema(connection);
+            connection.setAutoCommit(false);
+            try {
+                insertTask(connection, task);
+                insertEvent(connection, task, "TASK_CREATED", null, "OPEN", createdBy, null, now);
+                connection.commit();
+                return task;
+            } catch (Exception error) {
+                rollback(connection);
+                throw error;
+            } finally { resetAutoCommit(connection); }
+        } catch (OperationsWriteException error) { throw error; }
+        catch (Exception error) { throw persistenceUnavailable("计划创建事务未提交", error); }
+    }
+
+    /** Edits title, detail, field, priority, schedule date, or reminder time of an existing plan. */
+    public Map<String, Object> updateTaskDetails(String taskId, UpdateTaskCommand command, Long actorId) {
+        if (blank(taskId)) throw OperationsWriteException.notFound(taskId);
+        if (command == null) throw OperationsWriteException.validation(taskId, "更新内容不能为空");
+        if (dataSource == null) {
+            requirePersistentReadOrFallback();
+            synchronized (this) {
+                Map<String, Object> task = fallback.get(taskId);
+                if (task == null) throw OperationsWriteException.notFound(taskId);
+                authorize(task, actorId);
+                if (command.version() != null) requireCurrentVersion(taskId, command.version(), number(task.get("version")));
+                applyTaskEdit(task, command, Instant.now());
+                appendFallbackEvent(task, "TASK_UPDATED", upper(task.get("status")), upper(task.get("status")), actor(actorId), null, nowString());
+                return copy(task);
+            }
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            ensureSchema(connection);
+            connection.setAutoCommit(false);
+            try {
+                Map<String, Object> task = findById(connection, taskId, true);
+                if (task == null) throw OperationsWriteException.notFound(taskId);
+                authorize(task, actorId);
+                if (command.version() != null) requireCurrentVersion(taskId, command.version(), number(task.get("version")));
+                Instant now = Instant.now();
+                applyTaskEdit(task, command, now);
+                String sql = "UPDATE agent_operations_tasks SET title=?,goal=?,field_id=?,priority=?,scheduled_for=?,remind_at=?,remind_enabled=?,updated_at=?,version=version+1 WHERE task_id=?";
+                try (PreparedStatement s = connection.prepareStatement(sql)) {
+                    s.setString(1, string(task, "title"));
+                    s.setString(2, string(task, "goal"));
+                    s.setString(3, string(task, "fieldId"));
+                    s.setString(4, string(task, "priority"));
+                    s.setString(5, string(task, "scheduledFor"));
+                    s.setString(6, string(task, "remindAt"));
+                    s.setInt(7, Boolean.TRUE.equals(task.get("remindEnabled")) ? 1 : 0);
+                    s.setTimestamp(8, Timestamp.from(now));
+                    s.setString(9, taskId);
+                    if (s.executeUpdate() != 1) throw OperationsWriteException.conflict(taskId, "任务未更新，请刷新后重试");
+                }
+                insertEvent(connection, task, "TASK_UPDATED", upper(task.get("status")), upper(task.get("status")), actor(actorId), null, now);
+                connection.commit();
+                return task;
+            } catch (Exception error) {
+                rollback(connection);
+                throw error;
+            } finally { resetAutoCommit(connection); }
+        } catch (OperationsWriteException error) { throw error; }
+        catch (Exception error) { throw persistenceUnavailable("计划修改事务未提交", error); }
+    }
+
+    /** Deletes an authorized task and its child audit/reminder rows. */
+    public Map<String, Object> deleteTask(String taskId, Long actorId) {
+        if (blank(taskId)) throw OperationsWriteException.notFound(taskId);
+        if (dataSource == null) {
+            requirePersistentReadOrFallback();
+            synchronized (this) {
+                Map<String, Object> task = fallback.get(taskId);
+                if (task == null) throw OperationsWriteException.notFound(taskId);
+                authorize(task, actorId);
+                fallback.remove(taskId);
+                fallbackEvents.remove(taskId);
+                fallbackOutcomes.remove(taskId);
+                return Map.of("taskId", taskId, "deleted", true, "title", String.valueOf(task.getOrDefault("title", "")));
+            }
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            ensureSchema(connection);
+            connection.setAutoCommit(false);
+            try {
+                Map<String, Object> task = findById(connection, taskId, true);
+                if (task == null) throw OperationsWriteException.notFound(taskId);
+                authorize(task, actorId);
+                try (PreparedStatement s = connection.prepareStatement("DELETE FROM agent_operation_outcomes WHERE task_id=?")) {
+                    s.setString(1, taskId); s.executeUpdate();
+                }
+                try (PreparedStatement s = connection.prepareStatement("DELETE FROM operations_task_events WHERE task_id=?")) {
+                    s.setString(1, taskId); s.executeUpdate();
+                }
+                try (PreparedStatement s = connection.prepareStatement("DELETE FROM operations_reminder_log WHERE task_id=?")) {
+                    s.setString(1, taskId); s.executeUpdate();
+                } catch (SQLException ignored) { /* reminder table may not be initialized yet */ }
+                try (PreparedStatement s = connection.prepareStatement("DELETE FROM agent_operations_tasks WHERE task_id=?")) {
+                    s.setString(1, taskId); s.executeUpdate();
+                }
+                connection.commit();
+                return Map.of("taskId", taskId, "deleted", true, "title", String.valueOf(task.getOrDefault("title", "")));
+            } catch (Exception error) {
+                rollback(connection);
+                throw error;
+            } finally { resetAutoCommit(connection); }
+        } catch (OperationsWriteException error) { throw error; }
+        catch (Exception error) { throw persistenceUnavailable("计划删除事务未提交", error); }
+    }
+
+    /** Returns active tasks whose effective reminder timestamp (default 08:00 Asia/Shanghai) is due. */
+    public List<Map<String, Object>> listDueReminderTasks(LocalDateTime nowShanghai) {
+        if (dataSource == null) return List.of();
+        LocalDateTime cutoff = nowShanghai == null ? LocalDateTime.now(OPERATIONS_ZONE) : nowShanghai;
+        String cutoffText = cutoff.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+        // Only look back 7 days so very old historical seed tasks don't spam retroactively unless scheduled recently.
+        String windowStart = cutoff.minusDays(7).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+        List<Map<String, Object>> due = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection()) {
+            ensureSchema(connection);
+            String sql = "SELECT " + TASK_COLUMNS + " FROM agent_operations_tasks "
+                    + "WHERE status IN ('OPEN','ASSIGNED','BLOCKED') AND COALESCE(remind_enabled, 1) = 1 "
+                    + "AND (remind_at IS NOT NULL AND remind_at <> '' OR (scheduled_for IS NOT NULL AND scheduled_for <> '')) "
+                    + "ORDER BY scheduled_for ASC, created_at ASC";
+            try (PreparedStatement s = connection.prepareStatement(sql); ResultSet rs = s.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> task = row(rs);
+                    String effectiveRemind = effectiveRemindAt(task);
+                    if (effectiveRemind != null && effectiveRemind.compareTo(cutoffText) <= 0 && effectiveRemind.compareTo(windowStart) >= 0) {
+                        task.put("effectiveRemindAt", effectiveRemind);
+                        due.add(task);
+                    }
+                }
+            }
+            return due;
+        } catch (Exception ex) {
+            log.warn("Failed to scan due reminder tasks: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    public static String effectiveRemindAt(Map<String, Object> task) {
+        if (task == null) return null;
+        if (Boolean.FALSE.equals(task.get("remindEnabled"))) return null;
+        String remindAt = task.get("remindAt") == null ? null : String.valueOf(task.get("remindAt"));
+        String scheduledFor = task.get("scheduledFor") == null ? null : String.valueOf(task.get("scheduledFor"));
+        return OperationsPlanFormatterService.normalizeRemindAt(scheduledFor, remindAt, true);
+    }
+
+    private void applyTaskEdit(Map<String, Object> task, UpdateTaskCommand command, Instant now) {
+        String previousDate = string(task, "scheduledFor");
+        String previousRemind = string(task, "remindAt");
+        if (!blank(command.title())) {
+            String t = command.title().trim();
+            if (t.length() > 120) throw OperationsWriteException.validation(string(task, "taskId"), "计划标题不超过 120 字");
+            task.put("title", t);
+        }
+        if (command.detail() != null) {
+            task.put("goal", command.detail().trim());
+        }
+        if (!blank(command.fieldId())) {
+            task.put("fieldId", command.fieldId().trim());
+        }
+        if (!blank(command.priority())) {
+            task.put("priority", normalizeDirectPriority(command.priority()));
+        }
+        boolean dateChanged = false;
+        if (command.scheduledFor() != null) {
+            String nextDate = blank(command.scheduledFor()) ? null : scheduleDate(string(task, "taskId"), command.scheduledFor());
+            dateChanged = !Objects.equals(previousDate, nextDate);
+            task.put("scheduledFor", nextDate);
+        }
+        boolean nextEnabled = command.remindEnabled() != null
+                ? command.remindEnabled()
+                : !Boolean.FALSE.equals(task.get("remindEnabled"));
+        task.put("remindEnabled", nextEnabled);
+        String nextDate = string(task, "scheduledFor");
+        if (!nextEnabled) {
+            task.put("remindAt", null);
+        } else if (command.remindAt() != null && !command.remindAt().isBlank()) {
+            task.put("remindAt", OperationsPlanFormatterService.normalizeRemindAt(nextDate, command.remindAt(), true));
+        } else if (dateChanged && nextDate != null) {
+            String prevTime = (previousRemind != null && previousRemind.length() >= 16) ? previousRemind.substring(11, 16) : "08:00";
+            task.put("remindAt", nextDate + " " + prevTime);
+        } else if (blank(previousRemind) && nextDate != null) {
+            task.put("remindAt", nextDate + " 08:00");
+        }
+        task.put("updatedAt", now.toString());
+        Long v = number(task.get("version"));
+        task.put("version", v == null ? 1L : v + 1L);
+    }
+
+    private String normalizeDirectPriority(String raw) {
+        if (blank(raw)) return "MEDIUM";
+        String u = raw.trim().toUpperCase(java.util.Locale.ROOT);
+        if ("URGENT".equals(u)) return "HIGH";
+        if ("ROUTINE".equals(u)) return "MEDIUM";
+        if ("PREVENTIVE".equals(u)) return "LOW";
+        return Set.of("HIGH", "MEDIUM", "LOW").contains(u) ? u : "MEDIUM";
     }
 
     private Map<String, Object> createTask(AgentToolRequest request, PlanTaskOverride override) {
@@ -495,15 +751,18 @@ public class OperationsTaskService {
         task.put("createdFrom", fromAnalysis ? "MATURITY_ANALYSIS" : "FarMap Agent");
         task.put("createdBy", fromAnalysis ? actor(request) : "FarMap Agent");
         task.put("goal", override == null ? request == null ? null : request.getGoal() : override.detail());
+        String sched = override == null ? null : override.scheduledFor();
+        task.put("remindEnabled", true);
+        task.put("remindAt", OperationsPlanFormatterService.normalizeRemindAt(sched, null, true));
         task.put("evidenceIds", request == null ? new ArrayList<>() : request.getAttributes().getOrDefault("evidenceIds", new ArrayList<>()));
         task.put("approvedBy", actor(request)); task.put("approvedAt", now.toString()); task.put("createdAt", now.toString()); task.put("updatedAt", now.toString());
         task.put("ownerUserId", request == null ? null : request.getOwnerUserId()); task.put("version", 0L); return task;
     }
 
     private void insertTask(Connection c, Map<String, Object> task) throws SQLException {
-        String sql = "INSERT INTO agent_operations_tasks (task_id,action_id,title,field_id,diagnosis_id,recommendation_id,agent_run_id,status,priority,source,created_from,created_by,evidence_ids,approved_by,approved_at,created_at,updated_at,owner_user_id,assignee,assigned_at,started_at,completed_at,cancelled_at,cancelled_reason,version,goal,analysis_run_id,scheduled_for) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+        String sql = "INSERT INTO agent_operations_tasks (task_id,action_id,title,field_id,diagnosis_id,recommendation_id,agent_run_id,status,priority,source,created_from,created_by,evidence_ids,approved_by,approved_at,created_at,updated_at,owner_user_id,assignee,assigned_at,started_at,completed_at,cancelled_at,cancelled_reason,version,goal,analysis_run_id,scheduled_for,remind_at,remind_enabled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         try (PreparedStatement s = c.prepareStatement(sql)) {
-            s.setString(1,string(task,"taskId")); s.setString(2,string(task,"actionId")); s.setString(3,string(task,"title")); s.setString(4,string(task,"fieldId")); s.setString(5,string(task,"diagnosisId")); s.setString(6,string(task,"recommendationId")); s.setString(7,string(task,"agentRunId")); s.setString(8,string(task,"status")); s.setString(9,string(task,"priority")); s.setString(10,string(task,"source")); s.setString(11,string(task,"createdFrom")); s.setString(12,string(task,"createdBy")); s.setString(13,json(task.get("evidenceIds"))); s.setString(14,string(task,"approvedBy")); s.setString(15,string(task,"approvedAt")); s.setString(16,string(task,"createdAt")); s.setTimestamp(17,timestamp(task.get("updatedAt"))); setLong(s,18,number(task.get("ownerUserId"))); s.setString(19,string(task,"assignee")); s.setTimestamp(20,timestamp(task.get("assignedAt"))); s.setTimestamp(21,timestamp(task.get("startedAt"))); s.setTimestamp(22,timestamp(task.get("completedAt"))); s.setTimestamp(23,timestamp(task.get("cancelledAt"))); s.setString(24,string(task,"cancelledReason")); s.setLong(25,0L); s.setString(26,string(task,"goal")); s.setString(27,string(task,"analysisRunId")); s.setString(28,string(task,"scheduledFor")); s.executeUpdate();
+            s.setString(1,string(task,"taskId")); s.setString(2,string(task,"actionId")); s.setString(3,string(task,"title")); s.setString(4,string(task,"fieldId")); s.setString(5,string(task,"diagnosisId")); s.setString(6,string(task,"recommendationId")); s.setString(7,string(task,"agentRunId")); s.setString(8,string(task,"status")); s.setString(9,string(task,"priority")); s.setString(10,string(task,"source")); s.setString(11,string(task,"createdFrom")); s.setString(12,string(task,"createdBy")); s.setString(13,json(task.get("evidenceIds"))); s.setString(14,string(task,"approvedBy")); s.setString(15,string(task,"approvedAt")); s.setString(16,string(task,"createdAt")); s.setTimestamp(17,timestamp(task.get("updatedAt"))); setLong(s,18,number(task.get("ownerUserId"))); s.setString(19,string(task,"assignee")); s.setTimestamp(20,timestamp(task.get("assignedAt"))); s.setTimestamp(21,timestamp(task.get("startedAt"))); s.setTimestamp(22,timestamp(task.get("completedAt"))); s.setTimestamp(23,timestamp(task.get("cancelledAt"))); s.setString(24,string(task,"cancelledReason")); s.setLong(25,0L); s.setString(26,string(task,"goal")); s.setString(27,string(task,"analysisRunId")); s.setString(28,string(task,"scheduledFor")); s.setString(29,string(task,"remindAt")); s.setInt(30, Boolean.FALSE.equals(task.get("remindEnabled")) ? 0 : 1); s.executeUpdate();
         }
     }
 
@@ -690,13 +949,13 @@ public class OperationsTaskService {
 
     private void ensureSchema(Connection c)throws SQLException{if(schemaChecked)return;synchronized(this){if(schemaChecked)return;try(Statement s=c.createStatement()){
         s.execute("CREATE TABLE IF NOT EXISTS agent_operations_tasks (task_id VARCHAR(80) PRIMARY KEY,action_id VARCHAR(180) NULL,title VARCHAR(255),field_id VARCHAR(100),diagnosis_id VARCHAR(100),recommendation_id VARCHAR(100) NULL,agent_run_id VARCHAR(100),status VARCHAR(32) DEFAULT 'OPEN',priority VARCHAR(32),source VARCHAR(64),created_from VARCHAR(100),created_by VARCHAR(100),evidence_ids TEXT,approved_by VARCHAR(100),approved_at VARCHAR(64),created_at VARCHAR(64),goal TEXT,analysis_run_id VARCHAR(64) NULL,scheduled_for VARCHAR(40) NULL)");
-        alter(s,"action_id VARCHAR(180) NULL");alter(s,"recommendation_id VARCHAR(100) NULL");alter(s,"updated_at TIMESTAMP(3) NULL");alter(s,"owner_user_id BIGINT NULL");alter(s,"assignee VARCHAR(128) NULL");alter(s,"assigned_at TIMESTAMP(3) NULL");alter(s,"started_at TIMESTAMP(3) NULL");alter(s,"completed_at TIMESTAMP(3) NULL");alter(s,"cancelled_at TIMESTAMP(3) NULL");alter(s,"cancelled_reason TEXT NULL");alter(s,"version BIGINT NOT NULL DEFAULT 0");alter(s,"analysis_run_id VARCHAR(64) NULL");alter(s,"scheduled_for VARCHAR(40) NULL");alter(s,"plan_id VARCHAR(80) NULL");alter(s,"plan_node_key VARCHAR(64) NULL");alter(s,"gate_status VARCHAR(24) NULL DEFAULT 'READY'");alter(s,"unlock_earliest_at TIMESTAMP(3) NULL");
+        alter(s,"action_id VARCHAR(180) NULL");alter(s,"recommendation_id VARCHAR(100) NULL");alter(s,"updated_at TIMESTAMP(3) NULL");alter(s,"owner_user_id BIGINT NULL");alter(s,"assignee VARCHAR(128) NULL");alter(s,"assigned_at TIMESTAMP(3) NULL");alter(s,"started_at TIMESTAMP(3) NULL");alter(s,"completed_at TIMESTAMP(3) NULL");alter(s,"cancelled_at TIMESTAMP(3) NULL");alter(s,"cancelled_reason TEXT NULL");alter(s,"version BIGINT NOT NULL DEFAULT 0");alter(s,"analysis_run_id VARCHAR(64) NULL");alter(s,"scheduled_for VARCHAR(40) NULL");alter(s,"plan_id VARCHAR(80) NULL");alter(s,"plan_node_key VARCHAR(64) NULL");alter(s,"gate_status VARCHAR(24) NULL DEFAULT 'READY'");alter(s,"unlock_earliest_at TIMESTAMP(3) NULL");alter(s,"remind_at VARCHAR(40) NULL");alter(s,"remind_enabled TINYINT(1) NOT NULL DEFAULT 1");
         try{s.execute("CREATE UNIQUE INDEX uk_agent_operations_action_id ON agent_operations_tasks(action_id)");}catch(SQLException ignored){}
         s.execute("CREATE TABLE IF NOT EXISTS agent_operation_outcomes (outcome_id VARCHAR(96) PRIMARY KEY,task_id VARCHAR(80) NOT NULL,result_type VARCHAR(64) NOT NULL,summary TEXT NOT NULL,execution_evidence TEXT,notes TEXT,actor_id VARCHAR(128),created_at TIMESTAMP(3) NOT NULL,updated_at TIMESTAMP(3) NOT NULL,UNIQUE KEY uk_operation_outcome_task(task_id),INDEX idx_operation_outcome_created(created_at))");
         s.execute("CREATE TABLE IF NOT EXISTS operations_task_events (event_id VARCHAR(96) PRIMARY KEY,task_id VARCHAR(80) NOT NULL,event_type VARCHAR(64) NOT NULL,from_status VARCHAR(32),to_status VARCHAR(32),actor VARCHAR(128) NOT NULL,reason TEXT,metadata_json TEXT,created_at TIMESTAMP(3) NOT NULL,INDEX idx_operations_event_task(task_id),INDEX idx_operations_event_created(created_at))");schemaChecked=true;
     }}}
     private void alter(Statement s,String definition){try{s.execute("ALTER TABLE agent_operations_tasks ADD COLUMN "+definition);}catch(SQLException ignored){}}
-    private Map<String,Object> row(ResultSet r)throws Exception{Map<String,Object>m=new LinkedHashMap<>();m.put("taskId",r.getString("task_id"));m.put("actionId",r.getString("action_id"));m.put("title",r.getString("title"));m.put("fieldId",r.getString("field_id"));m.put("diagnosisId",r.getString("diagnosis_id"));m.put("recommendationId",r.getString("recommendation_id"));m.put("agentRunId",r.getString("agent_run_id"));m.put("analysisRunId",r.getString("analysis_run_id"));m.put("scheduledFor",r.getString("scheduled_for"));m.put("status",r.getString("status"));m.put("priority",r.getString("priority"));m.put("source",r.getString("source"));m.put("createdFrom",r.getString("created_from"));m.put("createdBy",r.getString("created_by"));m.put("evidenceIds",r.getString("evidence_ids"));m.put("approvedBy",r.getString("approved_by"));m.put("approvedAt",r.getString("approved_at"));m.put("createdAt",r.getString("created_at"));m.put("updatedAt",r.getString("updated_at"));m.put("ownerUserId",r.getObject("owner_user_id"));m.put("assignee",r.getString("assignee"));m.put("assignedAt",instant(r.getTimestamp("assigned_at")));m.put("startedAt",instant(r.getTimestamp("started_at")));m.put("completedAt",instant(r.getTimestamp("completed_at")));m.put("cancelledAt",instant(r.getTimestamp("cancelled_at")));m.put("cancelledReason",r.getString("cancelled_reason"));m.put("version",r.getLong("version"));m.put("goal",r.getString("goal"));m.put("planId",r.getString("plan_id"));m.put("planNodeKey",r.getString("plan_node_key"));m.put("gateStatus",r.getString("gate_status"));m.put("unlockEarliestAt",instant(r.getTimestamp("unlock_earliest_at")));return m;}
+    private Map<String,Object> row(ResultSet r)throws Exception{Map<String,Object>m=new LinkedHashMap<>();m.put("taskId",r.getString("task_id"));m.put("actionId",r.getString("action_id"));m.put("title",r.getString("title"));m.put("fieldId",r.getString("field_id"));m.put("diagnosisId",r.getString("diagnosis_id"));m.put("recommendationId",r.getString("recommendation_id"));m.put("agentRunId",r.getString("agent_run_id"));m.put("analysisRunId",r.getString("analysis_run_id"));m.put("scheduledFor",r.getString("scheduled_for"));m.put("status",r.getString("status"));m.put("priority",r.getString("priority"));m.put("source",r.getString("source"));m.put("createdFrom",r.getString("created_from"));m.put("createdBy",r.getString("created_by"));m.put("evidenceIds",r.getString("evidence_ids"));m.put("approvedBy",r.getString("approved_by"));m.put("approvedAt",r.getString("approved_at"));m.put("createdAt",r.getString("created_at"));m.put("updatedAt",r.getString("updated_at"));m.put("ownerUserId",r.getObject("owner_user_id"));m.put("assignee",r.getString("assignee"));m.put("assignedAt",instant(r.getTimestamp("assigned_at")));m.put("startedAt",instant(r.getTimestamp("started_at")));m.put("completedAt",instant(r.getTimestamp("completed_at")));m.put("cancelledAt",instant(r.getTimestamp("cancelled_at")));m.put("cancelledReason",r.getString("cancelled_reason"));m.put("version",r.getLong("version"));m.put("goal",r.getString("goal"));m.put("planId",r.getString("plan_id"));m.put("planNodeKey",r.getString("plan_node_key"));m.put("gateStatus",r.getString("gate_status"));m.put("unlockEarliestAt",instant(r.getTimestamp("unlock_earliest_at")));String remindRaw=r.getString("remind_at");Object remindFlag=r.getObject("remind_enabled");boolean remindOn=remindFlag==null||!(remindFlag instanceof Number n?n.intValue()==0:"false".equalsIgnoreCase(String.valueOf(remindFlag)));m.put("remindEnabled",remindOn);m.put("remindAt",OperationsPlanFormatterService.normalizeRemindAt(r.getString("scheduled_for"),remindRaw,remindOn));return m;}
     private Map<String,Object> outcomeRow(ResultSet r)throws SQLException{Map<String,Object>m=new LinkedHashMap<>();m.put("outcomeId",r.getString("outcome_id"));m.put("taskId",r.getString("task_id"));m.put("resultType",r.getString("result_type"));m.put("summary",r.getString("summary"));m.put("executionEvidence",r.getString("execution_evidence"));m.put("notes",r.getString("notes"));m.put("actor",r.getString("actor_id"));m.put("createdAt",instant(r.getTimestamp("created_at")));m.put("updatedAt",instant(r.getTimestamp("updated_at")));return m;}
     private Map<String,Object> eventRow(ResultSet r)throws SQLException{Map<String,Object>m=new LinkedHashMap<>();m.put("eventId",r.getString("event_id"));m.put("taskId",r.getString("task_id"));m.put("eventType",r.getString("event_type"));m.put("fromStatus",r.getString("from_status"));m.put("toStatus",r.getString("to_status"));m.put("actor",r.getString("actor"));m.put("reason",r.getString("reason"));m.put("metadata",r.getString("metadata_json"));m.put("createdAt",instant(r.getTimestamp("created_at")));return m;}
     private boolean isAllowed(String from,String to){return("BLOCKED".equals(from)&&("OPEN".equals(to)||"CANCELLED".equals(to)))||("OPEN".equals(from)&&("ASSIGNED".equals(to)||"IN_PROGRESS".equals(to)||"CANCELLED".equals(to)))||("ASSIGNED".equals(from)&&("IN_PROGRESS".equals(to)||"CANCELLED".equals(to)))||("IN_PROGRESS".equals(from)&&"CANCELLED".equals(to));}
@@ -749,6 +1008,12 @@ public class OperationsTaskService {
     private String serverRecommendationId(AgentToolRequest r,AgentContext c){String v=c==null?null:c.getSourceRecommendationId();return r!=null&&r.getRecommendationId()!=null&&!r.getRecommendationId().isBlank()?r.getRecommendationId():v;}
 
     public record ScheduleItem(String taskId, String scheduledFor, Long version) {}
+
+    public record DirectTaskCommand(Long ownerUserId, String fieldId, String title, String detail, String priority,
+                                    String scheduledFor, String remindAt, Boolean remindEnabled, String source) {}
+
+    public record UpdateTaskCommand(String title, String detail, String fieldId, String priority,
+                                    String scheduledFor, String remindAt, Boolean remindEnabled, Long version) {}
 
     private record ScheduledChange(String taskId, Map<String, Object> task, String scheduledFor, Long requestedVersion,
                                    String previousScheduledFor, String status, boolean changed) {}

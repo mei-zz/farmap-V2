@@ -108,10 +108,17 @@ function addMemoryMutation(snapshot: CopilotStreamSnapshot, mutation: CopilotMem
   return { ...snapshot, memoryMutations: [...snapshot.memoryMutations, mutation], memoryRevision: snapshot.memoryRevision + 1 };
 }
 
+function canonicalCallId(callId?: string): string | undefined {
+  const value = (callId ?? "").trim();
+  if (!value) return undefined;
+  const marker = value.indexOf("-tool-");
+  return marker >= 0 ? value.slice(marker + "-tool-".length) : value;
+}
+
 function protocolActivity(activity: ChatActivity | undefined, part: ReturnType<typeof parseMessagePart>): ChatActivity | undefined {
   if (part?.type !== "tool_call") return activity;
   const event = part.status === "done" ? "tool.completed" : part.status === "failed" ? "tool.failed" : "tool.started";
-  return applyChatActivity(activity, event, { toolName: part.toolName, status: part.status });
+  return applyChatActivity(activity, event, { toolName: part.toolName, toolCallId: canonicalCallId(part.callId), status: part.status });
 }
 
 export function isKnowledgeEvidenceBlock(block: AgentUiBlock): boolean {
@@ -153,7 +160,11 @@ function applyEvent(snapshot: CopilotStreamSnapshot, event: ServerSentEvent): Co
     const part = parseMessagePart(raw);
     if (!part) return withText(next);
     const hiddenBlock = part.type === "ui_block" && isKnowledgeEvidenceBlock(part.block);
-    next = { ...next, parts: hiddenBlock ? snapshot.parts : mergeMessagePart(snapshot.parts, raw), activity: protocolActivity(snapshot.activity, part) };
+    next = {
+      ...next,
+      parts: hiddenBlock ? snapshot.parts : mergeMessagePart(snapshot.parts, raw),
+      activity: protocolActivity(snapshot.activity, part),
+    };
     if (part.type === "ui_block" && !hiddenBlock) {
       next.blocks = upsertBlock(snapshot.blocks, part.block);
     } else if (part.type === "follow_ups") {

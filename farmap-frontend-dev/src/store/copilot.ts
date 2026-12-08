@@ -5,7 +5,7 @@ import type { CopilotResponseMetadata, CopilotResponseMode } from "@/features/co
 import type { ChatActivity } from "@/features/copilot/chatActivity";
 import type { MessagePresentation } from "@/features/copilot/presentation";
 import type { MessagePart } from "@/features/copilot/messageParts";
-import type { AgentTurnTelemetry } from "@/features/copilot/AgentExecutionTelemetryBar";
+import type { AgentTurnTelemetry, RuntimeActivityEventLike } from "@/features/copilot/AgentExecutionTelemetryBar";
 
 export type CopilotMessage = {
   id: string;
@@ -13,6 +13,7 @@ export type CopilotMessage = {
   content: string;
   activity?: ChatActivity;
   telemetry?: AgentTurnTelemetry;
+  runtimeEvents?: RuntimeActivityEventLike[];
   startedAt?: number;
   finishedAt?: number;
   presentation?: MessagePresentation;

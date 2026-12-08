@@ -41,6 +41,7 @@ final class CopilotPiToolEvidence {
                     case "lookup_reference_atlas" -> "atlas";
                     case "search_historical_cases" -> "historical_case";
                     case "inspect_camera_maturity", "analyze_uploaded_images" -> "camera";
+                    case "web_search" -> "web";
                     default -> "field";
                 };
                 references.add(new PiAgentRuntime.ToolCitation(Integer.parseInt(entry.alias().substring(1)), entry.alias(), modality,
@@ -157,6 +158,38 @@ final class CopilotPiToolEvidence {
             case "read_previous_analysis" -> {
                 if ("READY".equals(status)) entry = ledger.add(String.valueOf(data.keySet()), "历史分析记录",
                         "用户已授权的业务记录", "FarMap 业务台账", toolName, farmId, fieldId);
+            }
+            case "web_search" -> {
+                if ("READY".equals(status) && data.get("results") instanceof List<?> webResults) {
+                    List<String> aliases = new ArrayList<>();
+                    List<Map<String, Object>> citedResults = new ArrayList<>();
+                    var citations = new ArrayList<PiAgentRuntime.ToolCitation>();
+                    for (Object item : webResults) if (item instanceof Map<?, ?> candidate) {
+                        var copy = new LinkedHashMap<String, Object>();
+                        candidate.forEach((key, value) -> { if (key instanceof String name) copy.put(name, value); });
+                        String url = mapText(copy, "url");
+                        String title = mapText(copy, "title");
+                        String snippet = mapText(copy, "snippet");
+                        String domain = mapText(copy, "domain");
+                        if (url != null) {
+                            var evidence = ledger.add(url, title == null ? domain : title,
+                                    snippet == null ? "" : snippet,
+                                    domain == null ? "Tavily 联网检索" : domain,
+                                    toolName, null, null);
+                            if (evidence != null) {
+                                copy.put("evidenceId", evidence.alias());
+                                copy.put("citationMarker", "[" + evidence.alias().substring(1) + "]");
+                                aliases.add(evidence.alias());
+                                Double score = copy.get("score") instanceof Number value ? value.doubleValue() : null;
+                                citations.add(toolCitation(evidence, "web", mapText(copy, "publishedDate"), null, url, score, null));
+                            }
+                        }
+                        citedResults.add(copy);
+                    }
+                    data.put("results", citedResults);
+                    if (!aliases.isEmpty()) data.put("evidenceIds", aliases);
+                    return new ToolReply(data, reply.uiBlock(), citations, false);
+                }
             }
             default -> { }
         }

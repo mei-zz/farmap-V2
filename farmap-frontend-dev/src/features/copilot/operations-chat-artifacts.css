@@ -373,3 +373,80 @@
   .farmap-ops-task__schedule-row button { flex: 1 1 160px; }
   .farmap-ops-task__schedule-row input { flex-basis: 100%; }
 }
+
+[data-theme="dark"] .farmap-ops-artifact,
+[data-theme="dark"] .farmap-ops-task {
+  --fmo-green: #3ea075;
+  --fmo-green-dark: #88e6b8;
+  --fmo-ink: #e8f1ec;
+  --fmo-muted: #96b0a2;
+  --fmo-border: #263e34;
+  --fmo-soft: #14221c;
+  color: #e8f1ec;
+}
+[data-theme="dark"] .farmap-ops-artifact,
+[data-theme="dark"] .farmap-ops-task__summary,
+[data-theme="dark"] .farmap-ops-task__schedule,
+[data-theme="dark"] .farmap-ops-task__details > .farmap-ops-artifact__form,
+[data-theme="dark"] .farmap-ops-task__action,
+[data-theme="dark"] .farmap-ops-task__outcome,
+[data-theme="dark"] .farmap-ops-artifact__confirmed,
+[data-theme="dark"] .farmap-ops-artifact__outcome,
+[data-theme="dark"] .farmap-ops-artifact__task-action {
+  background: #14221c;
+  border-color: #263e34;
+  color: #d7e8df;
+}
+[data-theme="dark"] .farmap-ops-task__facts > div,
+[data-theme="dark"] .farmap-ops-task__outcome-facts > div,
+[data-theme="dark"] .farmap-ops-artifact__facts > div,
+[data-theme="dark"] .farmap-ops-artifact__evidence li {
+  border-color: #23382f;
+}
+[data-theme="dark"] .farmap-ops-task__goal,
+[data-theme="dark"] .farmap-ops-task__action p,
+[data-theme="dark"] .farmap-ops-task__outcome p,
+[data-theme="dark"] .farmap-ops-artifact__form p,
+[data-theme="dark"] .farmap-ops-artifact__task-action p,
+[data-theme="dark"] .farmap-ops-artifact__field,
+[data-theme="dark"] .farmap-ops-artifact__form-grid label {
+  color: #bfd5c8;
+}
+[data-theme="dark"] .farmap-ops-artifact button,
+[data-theme="dark"] .farmap-ops-task button {
+  background: #192b24;
+  border-color: #2c463b;
+  color: #d9eae0;
+}
+[data-theme="dark"] .farmap-ops-artifact button:hover:not(:disabled),
+[data-theme="dark"] .farmap-ops-task button:hover:not(:disabled) {
+  background: #21382e;
+  border-color: #3f9972;
+}
+[data-theme="dark"] .farmap-ops-artifact button.farmap-ops-artifact__primary,
+[data-theme="dark"] .farmap-ops-task button.farmap-ops-artifact__primary {
+  background: #277353;
+  border-color: #2f8a64;
+  color: #ffffff;
+}
+[data-theme="dark"] .farmap-ops-task__schedule input,
+[data-theme="dark"] .farmap-ops-artifact__field select,
+[data-theme="dark"] .farmap-ops-artifact__form input,
+[data-theme="dark"] .farmap-ops-artifact__form select,
+[data-theme="dark"] .farmap-ops-artifact__form textarea {
+  background: #111d18;
+  border-color: #2c463b;
+  color: #e8f1ec;
+}
+[data-theme="dark"] .farmap-ops-artifact__notice {
+  background: #173327;
+  color: #86dfb5;
+}
+[data-theme="dark"] .farmap-ops-artifact__caution {
+  background: #2f2412;
+  color: #f4ca78;
+}
+[data-theme="dark"] .farmap-ops-artifact__alert {
+  background: #341b1b;
+  color: #f4a29d;
+}

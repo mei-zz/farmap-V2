@@ -106,6 +106,22 @@ export class Request {
       });
   }
 
+  async patch<T extends object, U>(path: string, body: T, headers: RequestHeader = {}): Promise<U> {
+    let url = this.getUrl(path);
+    if (path.startsWith("http")) url = new URL(path);
+    return this.execute<U>(url, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+  }
+
+  async delete<U>(path: string, headers: RequestHeader = {}): Promise<U> {
+    let url = this.getUrl(path);
+    if (path.startsWith("http")) url = new URL(path);
+    return this.execute<U>(url, { method: "DELETE", headers: { ...headers } });
+  }
+
   async postForm<U>(path: string, body: FormData, headers: RequestHeader = {}): Promise<U> {
     let url = this.getUrl(path);
     if (path.startsWith("http")) url = new URL(path);

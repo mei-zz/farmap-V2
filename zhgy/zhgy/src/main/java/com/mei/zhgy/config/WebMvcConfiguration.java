@@ -33,7 +33,7 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         log.info("开始注册自定义拦截器...");
-        registry.addInterceptor(jwtTokenInterceptor)
+        var registration = registry.addInterceptor(jwtTokenInterceptor)
                 .addPathPatterns("/ai-model/**") // 拦截AI模型相关路径
                 .addPathPatterns("/farm/**")     // 拦截农场相关路径
                 .addPathPatterns("/user/**")     // 拦截用户相关路径
@@ -61,8 +61,7 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
                 .excludePathPatterns("/user/register")  // 放行注册接口
                 .excludePathPatterns("/user/validate-token");  // 放行token验证接口
         if (swaggerEnabled) {
-            registry.addInterceptor(jwtTokenInterceptor)
-                    .excludePathPatterns("/doc.html", "/webjars/**", "/swagger-resources/**", "/v2/api-docs");
+            registration.excludePathPatterns("/doc.html", "/webjars/**", "/swagger-resources/**", "/v2/api-docs");
         }
         log.info("自定义拦截器注册完成");
     }
@@ -79,7 +78,7 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
         if (origins.length == 0) origins = new String[]{"*"};
         registry.addMapping("/**") // 所有路径都支持跨域
                 .allowedOriginPatterns(origins) // 可通过 FARMAP_CORS_ALLOWED_ORIGINS 收紧生产域名
-                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS") // 允许的请求方法
+                .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS") // 允许的请求方法
                 .allowedHeaders("*") // 允许所有请求头
                 .allowCredentials(true) // 允许携带凭证
                 .maxAge(3600); // 预检请求的有效期（秒）

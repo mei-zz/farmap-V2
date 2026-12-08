@@ -1,4 +1,5 @@
 import { req } from "@/utils/reqeust";
+import { permanence } from "@/utils/permanence";
 
 export type AgriculturalStatus = "READY" | "EMPTY" | "UNAVAILABLE" | "CONFIGURED_UNAVAILABLE" | "NOT_IMPLEMENTED" | "NOT_CONFIGURED";
 
@@ -185,19 +186,22 @@ export async function loadAgriculturalContext(farmId: number, token?: string, op
   params.set("temperatureLimit", String(options?.temperatureLimit ?? 90));
   params.set("diagnosisLimit", String(options?.diagnosisLimit ?? 5));
   if (options?.fieldId) params.set("fieldId", options.fieldId);
-  const response = await req.get<ApiEnvelope<AgriculturalContext>>(`/api/farms/${farmId}/agricultural-context?${params.toString()}`, { Authorization: `Bearer ${token ?? ""}` });
+  const resolvedToken = token || permanence.token.useToken() || "";
+  const response = await req.get<ApiEnvelope<AgriculturalContext>>(`/api/farms/${farmId}/agricultural-context?${params.toString()}`, { Authorization: `Bearer ${resolvedToken}` });
   if (!response.data) throw new Error(response.msg || "农业上下文不可用");
   return { ...response.data, currentWeather: normalizeCurrentWeather(response.data.currentWeather, farmId) };
 }
 
 export async function loadCurrentWeather(farmId: number, token?: string): Promise<CurrentWeatherContext> {
-  const response = await req.get<ApiEnvelope<CurrentWeatherContext>>(`/api/farms/${farmId}/current-weather`, { Authorization: `Bearer ${token ?? ""}` });
+  const resolvedToken = token || permanence.token.useToken() || "";
+  const response = await req.get<ApiEnvelope<CurrentWeatherContext>>(`/api/farms/${farmId}/current-weather`, { Authorization: `Bearer ${resolvedToken}` });
   if (!response.data) throw new Error(response.msg || "实时天气不可用");
   return normalizeCurrentWeather(response.data, farmId);
 }
 
 export async function loadGuidanceContext(farmId: number, token?: string, month = new Date().getMonth()): Promise<FarmGuidanceContext> {
-  const response = await req.get<ApiEnvelope<FarmGuidanceContext>>(`/api/farms/${farmId}/guidance-context?month=${month}`, { Authorization: `Bearer ${token ?? ""}` });
+  const resolvedToken = token || permanence.token.useToken() || "";
+  const response = await req.get<ApiEnvelope<FarmGuidanceContext>>(`/api/farms/${farmId}/guidance-context?month=${month}`, { Authorization: `Bearer ${resolvedToken}` });
   if (!response.data) throw new Error(response.msg || "农业指导不可用");
   return response.data;
 }

@@ -9,6 +9,7 @@ const citationModalityLabels: Record<CitationRef["modality"], string> = {
   weather: "气象证据",
   field: "地块记录",
   atlas: "病虫害图鉴",
+  web: "联网检索",
 };
 
 export type EvidenceSelection = {
@@ -27,7 +28,8 @@ export function CopilotEvidenceDrawer({ open, evidence, onClose }: CopilotEviden
     <Drawer
       title="证据溯源"
       placement="right"
-      width={420}
+      size={420}
+      zIndex={1250}
       open={open}
       onClose={onClose}
       closeIcon={<CloseOutlined />}
@@ -37,13 +39,24 @@ export function CopilotEvidenceDrawer({ open, evidence, onClose }: CopilotEviden
         <article className="farmap-evidence-detail" data-evidence-id={evidence.evidenceId}>
           <header>
             <span className="farmap-evidence-detail__index">[{evidence.evidenceId}]</span>
-            <Tag color="green">{citationModalityLabels[evidence.modality]}</Tag>
+            <Tag color={evidence.modality === "web" ? "blue" : "green"}>{citationModalityLabels[evidence.modality]}</Tag>
             {evidence.stageLabel && <Tag>{evidence.stageLabel}</Tag>}
           </header>
           <h2>{evidence.title}</h2>
           <dl className="farmap-evidence-detail__meta">
             <div><dt>来源</dt><dd>{evidence.sourceName}</dd></div>
-            {evidence.documentName && <div><dt>文档</dt><dd>{evidence.documentName}</dd></div>}
+            {evidence.documentName && (
+              <div>
+                <dt>{/^https?:\/\//i.test(evidence.documentName) ? "原文链接" : "文档"}</dt>
+                <dd>
+                  {/^https?:\/\//i.test(evidence.documentName) ? (
+                    <a href={evidence.documentName} target="_blank" rel="noreferrer noopener">
+                      {evidence.documentName}
+                    </a>
+                  ) : evidence.documentName}
+                </dd>
+              </div>
+            )}
             {evidence.score !== undefined && <div><dt>匹配度</dt><dd>{Math.round(evidence.score * 100)}%</dd></div>}
             {evidence.expertStatus && <div><dt>审核状态</dt><dd>{evidence.expertStatus}</dd></div>}
           </dl>

@@ -2,7 +2,7 @@ import { parseUiBlock, type AgentUiBlock } from "./uiBlocks";
 
 export type MessageToolStatus = "running" | "done" | "failed";
 export type MessageThinkingStatus = "running" | "done";
-export type CitationModality = "knowledge" | "camera" | "historical_case" | "weather" | "field" | "atlas";
+export type CitationModality = "knowledge" | "camera" | "historical_case" | "weather" | "field" | "atlas" | "web";
 
 export type CitationRef = {
   index: number;
@@ -71,7 +71,7 @@ const privatePartTypes = new Set([
   "reasoning", "reasoning_delta", "reasoning.delta", "private_reasoning", "thought", "thoughts",
   "chain_of_thought", "chain-of-thought", "cot", "analysis", "analysis_delta",
 ]);
-const citationModalities = new Set<CitationModality>(["knowledge", "camera", "historical_case", "weather", "field", "atlas"]);
+const citationModalities = new Set<CitationModality>(["knowledge", "camera", "historical_case", "weather", "field", "atlas", "web"]);
 const legacyTypeMap: Record<string, MessagePart["type"] | "evidence" | "spatial_map"> = {
   tool: "tool_call",
   activity: "thinking",

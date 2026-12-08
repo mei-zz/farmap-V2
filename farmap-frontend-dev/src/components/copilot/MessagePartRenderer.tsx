@@ -1,4 +1,4 @@
-import { useState,  useMemo, type ComponentProps } from "react";
+import { useEffect, useState, useMemo, type ComponentProps } from "react";
 import { Check, LoaderCircle, Wrench } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -38,6 +38,8 @@ type MessagePartRendererProps = MessageBlockActions & {
   answering: boolean;
   preparing?: string;
   error?: string;
+  /** Suppresses legacy/secondary process strip when the unified AgentExecutionTelemetryBar timeline is rendered above. */
+  hideProcessStrip?: boolean;
 };
 
 type RemarkPluginList = NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>;
@@ -135,13 +137,11 @@ export function MarkdownMessage({
       <ReactMarkdown
         remarkPlugins={plugins}
         components={{
-          p: ({ children }) => <p style={{ margin: "0 0 8px" }}>{children}</p>,
-          ul: ({ children }) => <ul style={{ margin: "0 0 8px", paddingLeft: 22 }}>{children}</ul>,
-          ol: ({ children }) => <ol style={{ margin: "0 0 8px", paddingLeft: 22 }}>{children}</ol>,
+          p: ({ children }) => <p>{children}</p>,
+          ul: ({ children }) => <ul>{children}</ul>,
+          ol: ({ children }) => <ol>{children}</ol>,
           strong: ({ children }) => <strong>{children}</strong>,
-          code: ({ children, ...props }) => (
-            <code {...props} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{children}</code>
-          ),
+          code: ({ children, ...props }) => <code {...props}>{children}</code>,
           a: ({ children, href, title }) => {
             const match = href?.match(citationHref);
             if (match && lookup.has(match[1])) {
@@ -161,7 +161,7 @@ export function MarkdownMessage({
             return <a href={href} title={title} target="_blank" rel="noreferrer noopener">{children}</a>;
           },
           table: ({ children }) => (
-            <div style={{ maxWidth: "100%", overflowX: "auto", marginBottom: 8 }}>
+            <div className="farmap-copilot__markdown-table-wrap">
               <table>{children}</table>
             </div>
           ),
@@ -207,7 +207,7 @@ function CollapsibleProcessStrip({
   if (!thinkingParts.length && !toolParts.length) return null;
   const runningTools = toolParts.filter((t) => t.status === "running");
   const doneTools = toolParts.filter((t) => t.status === "done");
-  const failedTools = toolParts.filter((t) => t.status === "error");
+  const failedTools = toolParts.filter((t) => t.status === "failed");
   const isRunning = pending && (runningTools.length > 0 || thinkingParts.some((t) => t.status === "running"));
   const activeLabel = runningTools[0]
     ? (runningTools[0].label || chatToolLabel(runningTools[0].toolName))
@@ -309,6 +309,7 @@ function LegacyMessage({
   answering,
   preparing,
   error,
+  hideProcessStrip,
   ...actions
 }: Omit<MessagePartRendererProps, "parts">) {
   const visibleBlocks = uniqueBlocks(uiBlocks);
@@ -316,7 +317,7 @@ function LegacyMessage({
   const contentBlocks = visibleBlocks.filter((block) => !isExecutionBlock(block));
   return (
     <>
-      <CopilotTurnActivity activity={activity} pending={pending} answering={answering} preparing={preparing} />
+      {!hideProcessStrip && <CopilotTurnActivity activity={activity} pending={pending} answering={answering} preparing={preparing} />}
       {executionBlocks.length > 0 && <AgentUiBlocks blocks={executionBlocks} {...blockActionProps(actions)} busy={actions.busy} />}
       {content && (
         <div className={presentation?.summary ? "farmap-response__summary" : undefined}>
@@ -360,8 +361,8 @@ export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProp
 
   return (
     <div className="farmap-message-parts" data-presentation="three-stage">
-      {hasTraceParts && <CollapsibleProcessStrip thinkingParts={thinkingParts} toolParts={toolParts} pending={props.pending} />}
-      {(!hasTraceParts || hasLegacyActivity) && <CopilotTurnActivity activity={props.activity} pending={props.pending} answering={props.answering} preparing={props.preparing} showTools={!hasTraceParts} />}
+      {!props.hideProcessStrip && hasTraceParts && <CollapsibleProcessStrip thinkingParts={thinkingParts} toolParts={toolParts} pending={props.pending} />}
+      {!props.hideProcessStrip && (!hasTraceParts || hasLegacyActivity) && <CopilotTurnActivity activity={props.activity} pending={props.pending} answering={props.answering} preparing={props.preparing} showTools={!hasTraceParts} />}
 
       {summary && !summaryPart && (
         <div className="farmap-response__summary" data-part-kind="summary">

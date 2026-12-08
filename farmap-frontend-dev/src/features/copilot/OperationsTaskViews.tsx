@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { Plus } from "lucide-react";
 import { OperationTaskFeedback } from "./OperationsChatArtifacts";
+import { PlanTaskEditorModal } from "./PlanTaskEditorModal";
 import { permanence } from "@/utils/permanence";
 import {
   getOperationsTaskView,
@@ -341,26 +343,47 @@ type CalendarDayProps = {
   today?: boolean;
   compact?: boolean;
   events: CalendarEvent[];
-  onOpen: (taskId: string) => void;
+  onEditTask: (task: OperationsTaskViewItem) => void;
+  onAddDate: (dateKey: string) => void;
 };
 
-function CalendarDay({ dateKey, outside = false, today = false, compact = false, events, onOpen }: CalendarDayProps) {
+function CalendarDay({ dateKey, outside = false, today = false, compact = false, events, onEditTask, onAddDate }: CalendarDayProps) {
   return <div
-    className={`farmap-ops-view__day${outside ? " is-outside" : ""}${today ? " is-today" : ""}${compact ? " is-week" : ""}`}
+    className={`farmap-ops-view__day${outside ? " is-outside" : " is-clickable"}${today ? " is-today" : ""}${compact ? " is-week" : ""}`}
     role="group"
-    aria-label={`${formatDateLabel(dateKey)}的任务`}
+    aria-label={`${formatDateLabel(dateKey)}的任务，点击新增计划`}
+    onClick={outside ? undefined : () => onAddDate(dateKey)}
   >
     <div className="farmap-ops-view__day-head">
       <span>{compact ? shortDateLabel(dateKey) : Number(dateKey.slice(8, 10))}</span>
-      {today && <small>今天</small>}
+      <span className="farmap-ops-view__day-head-right">
+        {today && <small>今天</small>}
+        {!outside && (
+          <button
+            type="button"
+            className="farmap-ops-view__day-add"
+            title={`在 ${formatDateLabel(dateKey)} 新增农事计划`}
+            aria-label={`在 ${formatDateLabel(dateKey)} 新增农事计划`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onAddDate(dateKey);
+            }}
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+        )}
+      </span>
     </div>
     <div className="farmap-ops-view__day-events">
       {events.map((event) => <button
         type="button"
         key={event.key}
         data-kind={event.kind}
-        aria-label={`${event.label}：${event.task.title}，${formatDateLabel(event.date)}`}
-        onClick={() => onOpen(event.task.taskId)}
+        aria-label={`${event.label}：${event.task.title}，${formatDateLabel(event.date)}，点击编辑`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onEditTask(event.task);
+        }}
       >
         <span>{event.label}</span>
         {event.task.title}
@@ -376,10 +399,11 @@ type TaskCalendarProps = {
   onModeChange: (mode: CalendarMode) => void;
   onNavigate: (anchor: string) => void;
   onToday: () => void;
-  onOpen: (taskId: string) => void;
+  onEditTask: (task: OperationsTaskViewItem) => void;
+  onAddDate: (dateKey: string) => void;
 };
 
-function TaskCalendar({ tasks, anchor, mode, onModeChange, onNavigate, onToday, onOpen }: TaskCalendarProps) {
+function TaskCalendar({ tasks, anchor, mode, onModeChange, onNavigate, onToday, onEditTask, onAddDate }: TaskCalendarProps) {
   const today = todayDateKey();
   const events = useMemo(() => calendarEvents(tasks), [tasks]);
   const eventsByDate = useMemo(() => {
@@ -409,7 +433,7 @@ function TaskCalendar({ tasks, anchor, mode, onModeChange, onNavigate, onToday, 
     <header className="farmap-ops-view__calendar-head">
       <div>
         <h4>{title}</h4>
-        <p>计划、开始和完成日期均按北京时间显示。</p>
+        <p>计划、开始和完成日期均按北京时间显示；点击任意日期框即可新建计划，点击已有计划可直接编辑。</p>
       </div>
       <div className="farmap-ops-view__calendar-controls">
         <div className="farmap-ops-view__segmented" role="group" aria-label="日历显示方式">
@@ -437,20 +461,21 @@ function TaskCalendar({ tasks, anchor, mode, onModeChange, onNavigate, onToday, 
             today={day === today}
             compact={mode === "week"}
             events={dayEvents}
-            onOpen={onOpen}
+            onEditTask={onEditTask}
+            onAddDate={onAddDate}
           />;
         })}
       </div>
     </div>
 
     {events.length === 0 && <p className="farmap-ops-view__calendar-empty" role="status">
-      当前筛选范围内暂无排期或执行日期。
+      当前筛选范围内暂无排期或执行日期，点击任意日期框即可新增计划。
     </p>}
 
     <section className="farmap-ops-view__unscheduled" aria-label="未排期任务">
       <h4>未排期任务 <small>{unscheduled.length}</small></h4>
       {unscheduled.length ? <div>
-        {unscheduled.map((task) => <button type="button" key={task.taskId} onClick={() => onOpen(task.taskId)}>
+        {unscheduled.map((task) => <button type="button" key={task.taskId} onClick={() => onEditTask(task)}>
           {task.title}
         </button>)}
       </div> : <p>没有未排期任务。</p>}
@@ -486,6 +511,9 @@ export function OperationsTaskView({
   const [notice, setNotice] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorDate, setEditorDate] = useState<string>();
+  const [editingTask, setEditingTask] = useState<OperationsTaskViewItem>();
   const [showAllEmbedded, setShowAllEmbedded] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [batchDate, setBatchDate] = useState("");
@@ -683,9 +711,25 @@ export function OperationsTaskView({
         <h3 id={headingId}>{VIEW_TITLES[view]}</h3>
         <p>{VIEW_DESCRIPTIONS[view]}{professional ? " 可按日期、状态和关键词筛选。" : ""}</p>
       </div>}
-      <button type="button" onClick={refresh} disabled={loading}>
-        {loading ? "正在读取…" : "刷新"}
-      </button>
+      <div className="farmap-ops-view__header-actions">
+        {view !== "records" && (
+          <button
+            type="button"
+            className="farmap-ops-view__new-plan-btn"
+            onClick={() => {
+              setEditingTask(undefined);
+              setEditorDate(todayDateKey());
+              setEditorOpen(true);
+            }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            新增计划
+          </button>
+        )}
+        <button type="button" onClick={refresh} disabled={loading}>
+          {loading ? "正在读取…" : "刷新"}
+        </button>
+      </div>
     </header>
 
     {professional && <div className="farmap-ops-view__filters" role="search" aria-label="任务筛选">
@@ -790,7 +834,16 @@ export function OperationsTaskView({
       onModeChange={(mode) => navigateCalendar(calendarAnchor, mode)}
       onNavigate={(anchor) => navigateCalendar(anchor, calendarMode)}
       onToday={() => navigateCalendar(todayDateKey(), calendarMode)}
-      onOpen={openTask}
+      onEditTask={(task) => {
+        setEditingTask(task);
+        setEditorDate(task.scheduledFor?.slice(0, 10));
+        setEditorOpen(true);
+      }}
+      onAddDate={(dateKey) => {
+        setEditingTask(undefined);
+        setEditorDate(dateKey);
+        setEditorOpen(true);
+      }}
     /> : <section className="farmap-ops-view__list-section" aria-label={view === "records" ? "执行记录列表" : "任务列表"}>
       <div className="farmap-ops-view__list-head">
         <h4>{view === "records" ? "执行记录" : "任务列表"} <small>{listTasks.length}</small></h4>
@@ -853,5 +906,19 @@ export function OperationsTaskView({
         onScheduled={(scheduledFor) => handleTaskScheduled(selectedTask, scheduledFor)}
       />
     </section>}
+
+    <PlanTaskEditorModal
+      open={editorOpen}
+      farmId={farmId}
+      defaultFieldId={fieldId}
+      initialDate={editorDate}
+      editingTask={editingTask}
+      onClose={() => setEditorOpen(false)}
+      onSaved={(msg) => {
+        setNotice(msg);
+        refresh();
+      }}
+      onOpenAuditDetail={(taskId) => openTask(taskId)}
+    />
   </section>;
 }

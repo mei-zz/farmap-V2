@@ -3,7 +3,6 @@ import { Button, Card, Empty, Flex, Image, Tag, Typography } from "antd";
 import type { CopilotResponseMetadata, CopilotResponseMode } from "@/features/copilot/contract";
 import type { DraftTaskPayload } from "@/features/copilot/uiBlocks";
 import type { CopilotMessage } from "@/store/copilot";
-import { CopilotTurnActivity } from "./CopilotTurnActivity";
 import { MessagePartRenderer } from "./MessagePartRenderer";
 import { AgentExecutionTelemetryBar } from "@/features/copilot/AgentExecutionTelemetryBar";
 
@@ -92,6 +91,16 @@ function MessageItem({
   actions: CopilotMessageStreamActions;
 }) {
   const uiBlocks = message.uiBlocks?.map((block) => block.summary === message.content ? { ...block, summary: undefined } : block);
+  const hasUnifiedTimeline = message.role === "assistant" && message.id !== "welcome" && Boolean(
+    message.telemetry?.toolCalls?.length
+    || message.activity?.tools?.length
+    || message.activity?.thinking
+    || message.activity?.modelStarted
+    || message.runtimeEvents?.length
+    || message.parts?.some((part) => part.type === "tool_call")
+    || (pending && preparationLabel),
+  );
+  const hasAnswerText = Boolean(message.content || message.streamError);
   return (
     <div className={`farmap-copilot__message farmap-copilot__message--${message.role} ${responseClassName(message)}`}>
       {message.role === "assistant" && message.responseLabel && (
@@ -104,7 +113,10 @@ function MessageItem({
         <AgentExecutionTelemetryBar
           activity={message.activity}
           telemetry={message.telemetry}
+          runtimeEvents={message.runtimeEvents}
+          parts={message.parts}
           pending={pending}
+          answering={hasAnswerText}
           statusMessage={pending ? preparationLabel : undefined}
           startedAt={message.startedAt}
           finishedAt={message.finishedAt}
@@ -123,6 +135,7 @@ function MessageItem({
           answering={Boolean(message.content || message.parts?.length || message.streamError)}
           preparing={pending ? preparationLabel : undefined}
           error={message.streamError}
+          hideProcessStrip={hasUnifiedTimeline}
           busy={busy}
           onPrompt={actions.onPrompt}
           onDraftTask={actions.onDraftTask}
@@ -236,7 +249,12 @@ export function CopilotMessageStream({
       )}
       {sending && !messages.some((message) => message.id === activeAssistantId) && (
         <div className="farmap-copilot__message farmap-copilot__message--assistant">
-          <CopilotTurnActivity pending answering={false} preparing={preparationLabel} />
+          <AgentExecutionTelemetryBar
+            pending
+            statusMessage={preparationLabel || "正在连接农业 Agent 并读取果园上下文…"}
+            showTimeline
+            showPillBar={false}
+          />
         </div>
       )}
     </Flex>

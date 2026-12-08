@@ -50,7 +50,7 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
     public List<CopilotConversationSnapshot> list(Long userId, int limit) {
         ensureSchema();
         int safeLimit = Math.max(1, Math.min(limit, 50));
-        return jdbc.query("SELECT conversation_id,user_id,status,custom_title,pinned,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE user_id=? ORDER BY pinned DESC, updated_at DESC LIMIT " + safeLimit,
+        return jdbc.query("SELECT conversation_id,user_id,status,custom_title,pinned,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE user_id=? ORDER BY CASE WHEN conversation_id LIKE 'proactive-reminders-%' THEN 0 ELSE 1 END, pinned DESC, updated_at DESC LIMIT " + safeLimit,
                 (rs, row) -> row(rs), userId);
     }
 

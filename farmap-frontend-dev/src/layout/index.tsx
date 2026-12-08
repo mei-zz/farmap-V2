@@ -13,6 +13,7 @@ import { clearDemoSession } from "@/utils/demoSession";
 import { permanence } from "@/utils/permanence";
 import { req } from "@/utils/reqeust";
 import AccountLogin from "@/views/login";
+import { ProactiveReminderHost } from "@/components/copilot/ProactiveReminderHost";
 import type { WorkspaceSession } from "./session";
 import "./shell.css";
 import "./design-system.css";
@@ -190,6 +191,7 @@ export default function Layout() {
           </label> : <span className="agent-shell__date"><CalendarOutlined /> {formatCurrentLocalDate(date)}</span>}
           {signedIn && !inWorkspace && <Button className="agent-shell__takeover" aria-label="让 Agent 接管当前上下文" icon={<MessageOutlined />}
             onClick={() => useCopilotStore.getState().open()}><span className="agent-shell__takeover-text">询问 Agent</span></Button>}
+          <ProactiveReminderHost signedIn={signedIn} />
           {signedIn ? <Dropdown trigger={["click"]} menu={{ items: [
             { key: "user", label: username, disabled: true },
             { key: "logout", icon: <LogoutOutlined />, label: "退出登录", onClick: signOut },

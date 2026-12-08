@@ -101,7 +101,21 @@ public final class CopilotPresentationEmitter {
                     default -> "running";
                 };
                 String callId = runId + "-tool-" + id;
-                emit(stream, callId, Map.of("type", "tool_call", "callId", callId, "toolName", name, "label", safeToolLabel(name), "status", status));
+                var part = new LinkedHashMap<String, Object>();
+                part.put("type", "tool_call");
+                part.put("callId", callId);
+                part.put("toolName", name);
+                part.put("label", safeToolLabel(name));
+                part.put("status", status);
+                if (data.get("summary") instanceof String summary && !summary.isBlank()) {
+                    part.put("summary", summary.trim());
+                } else {
+                    Map<String, Object> prev = transcript.get(callId);
+                    if (prev != null && prev.get("summary") instanceof String prevSummary && !prevSummary.isBlank()) {
+                        part.put("summary", prevSummary);
+                    }
+                }
+                emit(stream, callId, part);
             }
             case "ui.block.created", "ui.block.updated" -> {
                 if (data.get("blockId") instanceof String blockId) {
@@ -132,7 +146,7 @@ public final class CopilotPresentationEmitter {
         reference.put("title", data.get("title") instanceof String title && !title.isBlank() ? title : "当前证据");
         reference.put("sourceName", data.get("source") instanceof String source && !source.isBlank() ? source : "FarMap");
         reference.put("modality", data.get("modality") instanceof String modality
-                && java.util.Set.of("knowledge", "camera", "historical_case", "weather", "field", "atlas").contains(modality)
+                && java.util.Set.of("knowledge", "camera", "historical_case", "weather", "field", "atlas", "web").contains(modality)
                 ? modality : "knowledge");
         if (data.get("summary") instanceof String snippet && !snippet.isBlank()) reference.put("snippet", snippet);
         for (String key : List.of("stageLabel", "imageUrl", "documentName", "expertStatus")) {
@@ -200,6 +214,14 @@ public final class CopilotPresentationEmitter {
             case "inspect_camera_maturity" -> "巡检摄像头画面";
             case "monitor_farm_maturity" -> "持续观测农场成熟度";
             case "propose_memory_update" -> "准备果园资料提案";
+            case "query_agronomy_ontology" -> "查询农艺本体知识图谱";
+            case "search_multimodal_knowledge" -> "多模态知识检索与安全冲突校验";
+            case "evaluate_agronomy_policy" -> "评估农情预警规则与打药窗口";
+            case "web_search" -> "联网检索公开资料";
+            case "view_farm_cameras" -> "调取田间实时摄像头";
+            case "create_operations_task" -> "新增农事日历计划";
+            case "update_operations_task" -> "更新农事计划与状态";
+            case "delete_operations_task" -> "删除农事计划";
             default -> name;
         };
     }

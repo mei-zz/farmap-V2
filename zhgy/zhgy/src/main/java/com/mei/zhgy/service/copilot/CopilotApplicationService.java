@@ -2301,11 +2301,14 @@ public class CopilotApplicationService {
             }
             Map<String, Object> ui = observation.reply().uiBlock();
             if (data instanceof Map<?, ?> value && turn != null && "READY".equals(value.get("status"))) {
-                if (Set.of("query_operations_tasks", "analyze_uploaded_images", "read_current_weather", "read_previous_analysis").contains(observation.name())
+                if (Set.of("query_operations_tasks", "create_operations_task", "update_operations_task", "delete_operations_task",
+                        "view_farm_cameras", "evaluate_agronomy_policy", "analyze_uploaded_images", "read_current_weather", "read_previous_analysis").contains(observation.name())
                         || "OWNER_EXPERT_REVIEW".equals(value.get("source"))) turn.privateFacts = true;
                 if ("read_farm_directory".equals(observation.name()) || "manage_user_preference".equals(observation.name())) turn.privateFacts = true;
                 if ("navigate_workspace".equals(observation.name())) turn.publicFacts = true;
-                if ("lookup_reference_atlas".equals(observation.name()) || "search_historical_cases".equals(observation.name())) turn.publicFacts = true;
+                if ("lookup_reference_atlas".equals(observation.name()) || "search_historical_cases".equals(observation.name())
+                        || "query_agronomy_ontology".equals(observation.name()) || "search_multimodal_knowledge".equals(observation.name())
+                        || "web_search".equals(observation.name())) turn.publicFacts = true;
             }
             if ("manage_user_preference".equals(observation.name()) && data instanceof Map<?, ?> mutation
                     && mutation.get("memoryId") instanceof String memoryId

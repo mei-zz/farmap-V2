@@ -1,0 +1,286 @@
+.fm-proactive-root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.fm-proactive-bell {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid #d5e4dc;
+  background: #ffffff;
+  color: #295240;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.fm-proactive-bell:hover {
+  background: #eef7f2;
+  border-color: #9dc5b0;
+}
+.fm-proactive-bell.has-unread {
+  border-color: #176b4d;
+  color: #176b4d;
+  background: #effaf4;
+}
+.fm-proactive-bell__badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(220, 38, 38, 0.35);
+}
+
+.fm-proactive-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 380px;
+  max-width: calc(100vw - 28px);
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #d6e4dc;
+  box-shadow: 0 18px 42px rgba(17, 45, 34, 0.16);
+  z-index: 1280;
+  overflow: hidden;
+  line-height: 1.45;
+}
+.fm-proactive-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #f5faf7;
+  border-bottom: 1px solid #e1ece5;
+}
+.fm-proactive-popover__head > div:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #153327;
+  font-size: 13.5px;
+}
+.fm-proactive-popover__pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #b91c1c;
+  font-size: 11px;
+  font-weight: 700;
+}
+.fm-proactive-popover__head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.fm-proactive-popover__head-actions button,
+.fm-proactive-item__actions button,
+.fm-proactive-toast__actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid #cdded4;
+  background: #ffffff;
+  color: #274a3b;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fm-proactive-popover__head-actions button.is-primary,
+.fm-proactive-item__actions button.is-primary,
+.fm-proactive-toast__actions button.is-primary {
+  border-color: #176b4d;
+  background: #176b4d;
+  color: #ffffff;
+  font-weight: 600;
+}
+.fm-proactive-popover__head-actions button:hover,
+.fm-proactive-item__actions button:hover,
+.fm-proactive-toast__actions button:hover {
+  opacity: 0.92;
+}
+.fm-proactive-popover__list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+.fm-proactive-popover__empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: #5b7467;
+}
+.fm-proactive-popover__empty p {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #214033;
+}
+.fm-proactive-popover__empty span {
+  font-size: 12px;
+}
+.fm-proactive-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e1ece5;
+  background: #fafdfb;
+  display: grid;
+  gap: 6px;
+}
+.fm-proactive-item.is-unread {
+  border-color: #9fd1b8;
+  background: #effaf4;
+}
+.fm-proactive-item__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fm-proactive-item__top strong {
+  font-size: 13px;
+  color: #153327;
+}
+.fm-proactive-item__top small {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: #567365;
+  white-space: nowrap;
+}
+.fm-proactive-item p {
+  margin: 0;
+  font-size: 12px;
+  color: #3b574a;
+  line-height: 1.5;
+}
+.fm-proactive-item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.fm-proactive-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: 372px;
+  max-width: calc(100vw - 32px);
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #96cfb3;
+  box-shadow: 0 18px 44px rgba(16, 48, 35, 0.2);
+  z-index: 1320;
+  display: grid;
+  gap: 8px;
+  line-height: 1.45;
+}
+.fm-proactive-toast__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.fm-proactive-toast__tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e6f6ee;
+  color: #156246;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.fm-proactive-toast__close {
+  border: none;
+  background: transparent;
+  color: #6b8175;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+}
+.fm-proactive-toast h4 {
+  margin: 0;
+  font-size: 14px;
+  color: #143226;
+}
+.fm-proactive-toast p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #395547;
+}
+.fm-proactive-toast__hint {
+  color: #176b4d;
+  font-weight: 600;
+  font-size: 12px;
+}
+.fm-proactive-toast__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+[data-theme="dark"] .fm-proactive-bell {
+  background: #172721;
+  border-color: #294338;
+  color: #cce3d6;
+}
+[data-theme="dark"] .fm-proactive-bell.has-unread {
+  background: #18362a;
+  border-color: #3ea075;
+  color: #8ee6bc;
+}
+[data-theme="dark"] .fm-proactive-popover,
+[data-theme="dark"] .fm-proactive-toast {
+  background: #13211b;
+  border-color: #2b473b;
+  color: #e6f2ec;
+}
+[data-theme="dark"] .fm-proactive-popover__head {
+  background: #182a22;
+  border-bottom-color: #264035;
+}
+[data-theme="dark"] .fm-proactive-popover__head > div:first-child,
+[data-theme="dark"] .fm-proactive-item__top strong,
+[data-theme="dark"] .fm-proactive-toast h4 {
+  color: #eef7f2;
+}
+[data-theme="dark"] .fm-proactive-item {
+  background: #162620;
+  border-color: #284237;
+}
+[data-theme="dark"] .fm-proactive-item.is-unread {
+  background: #183227;
+  border-color: #3b8d69;
+}
+[data-theme="dark"] .fm-proactive-item p,
+[data-theme="dark"] .fm-proactive-toast p {
+  color: #b7cfc1;
+}
+[data-theme="dark"] .fm-proactive-popover__head-actions button:not(.is-primary),
+[data-theme="dark"] .fm-proactive-item__actions button:not(.is-primary),
+[data-theme="dark"] .fm-proactive-toast__actions button:not(.is-primary) {
+  background: #1b2f27;
+  border-color: #2f4e41;
+  color: #d6eae0;
+}

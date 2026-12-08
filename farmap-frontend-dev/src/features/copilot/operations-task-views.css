@@ -713,29 +713,507 @@
   overflow-y: auto;
 }
 [data-theme="dark"] .farmap-ops-view {
-  --fov-bg: #111815;
-  --fov-surface: #17211c;
-  --fov-surface-soft: #1b2721;
-  --fov-border: rgba(148, 179, 162, 0.18);
-  --fov-text: #e6f0ea;
-  --fov-muted: #9eb3a8;
-  color: #e6f0ea;
+  --fov-green: #3ea075;
+  --fov-green-dark: #88e6b8;
+  --fov-ink: #e8f1ec;
+  --fov-muted: #98b1a3;
+  --fov-border: #263e34;
+  --fov-soft: #15231e;
+  color: #e8f1ec;
+}
+[data-theme="dark"] .farmap-ops-view button,
+[data-theme="dark"] .farmap-ops-view .farmap-ops-view__open {
+  background: #192b24;
+  border-color: #2c463b;
+  color: #d9eae0;
+}
+[data-theme="dark"] .farmap-ops-view button:hover:not(:disabled),
+[data-theme="dark"] .farmap-ops-view .farmap-ops-view__open:hover:not(:disabled),
+[data-theme="dark"] .farmap-ops-view .farmap-ops-view__open[aria-expanded="true"] {
+  background: #22392f;
+  border-color: #3f9972;
+  color: #f0faf4;
+}
+[data-theme="dark"] .farmap-ops-view button.farmap-ops-view__primary {
+  background: #277353;
+  border-color: #2f8a64;
+  color: #ffffff;
+}
+[data-theme="dark"] .farmap-ops-view input,
+[data-theme="dark"] .farmap-ops-view select {
+  background: #14221c;
+  border-color: #2c463b;
+  color: #e8f1ec;
+}
+[data-theme="dark"] .farmap-ops-view__filters,
+[data-theme="dark"] .farmap-ops-view__batch,
+[data-theme="dark"] .farmap-ops-view__calendar,
+[data-theme="dark"] .farmap-ops-view__totals > div,
+[data-theme="dark"] .farmap-ops-view__empty,
+[data-theme="dark"] .farmap-ops-view__loading {
+  background: #14221c;
+  border-color: #263e34;
+}
+[data-theme="dark"] .farmap-ops-view__filters label,
+[data-theme="dark"] .farmap-ops-view__batch-date {
+  color: #bfd5c8;
 }
 [data-theme="dark"] .farmap-ops-view__task {
-  background: #17211c;
-  border-color: rgba(148, 179, 162, 0.18);
-  color: #e6f0ea;
+  background: #15241e;
+  border-color: #263e34;
+  color: #e8f1ec;
+}
+[data-theme="dark"] .farmap-ops-view__task:hover {
+  border-color: #3a6853;
+}
+[data-theme="dark"] .farmap-ops-view__task.is-selected,
+[data-theme="dark"] .farmap-ops-view__task.is-batch-selected {
+  background: #192f26;
+  border-color: #3f9972;
+}
+[data-theme="dark"] .farmap-ops-view__task-title-row h4 {
+  color: #eef7f2;
+}
+[data-theme="dark"] .farmap-ops-view__task-date {
+  background: #1b2e26;
+  color: #cde0d5;
+}
+[data-theme="dark"] .farmap-ops-view__task-date-label {
+  color: #7ee0b2;
+}
+[data-theme="dark"] .farmap-ops-view__task-date time {
+  color: #e8f3ed;
+}
+[data-theme="dark"] .farmap-ops-view__task-date.is-empty {
+  background: #182721;
+  color: #93ada0;
+}
+[data-theme="dark"] .farmap-ops-view__status {
+  background: #352813;
+  color: #f4cb7c;
+}
+[data-theme="dark"] .farmap-ops-view__status[data-status="IN_PROGRESS"] {
+  background: #18382a;
+  color: #84dfb3;
+}
+[data-theme="dark"] .farmap-ops-view__status[data-status="COMPLETED"] {
+  background: #162e40;
+  color: #8cc9f5;
+}
+[data-theme="dark"] .farmap-ops-view__status[data-status="CANCELLED"],
+[data-theme="dark"] .farmap-ops-view__status[data-status="UNKNOWN"] {
+  background: #1e2d27;
+  color: #a6beb1;
 }
 [data-theme="dark"] .farmap-ops-view__task[data-status="BLOCKED"] {
-  background: rgba(180, 83, 9, 0.14);
-  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(180, 83, 9, 0.16);
+  border-color: rgba(251, 191, 36, 0.42);
 }
 [data-theme="dark"] .farmap-ops-view__status[data-status="BLOCKED"] {
-  background: rgba(217, 119, 6, 0.22);
+  background: rgba(217, 119, 6, 0.24);
   color: #fcd34d;
 }
+[data-theme="dark"] .farmap-ops-view__segmented,
+[data-theme="dark"] .farmap-ops-view__calendar-nav,
+[data-theme="dark"] .farmap-ops-view__weekday,
+[data-theme="dark"] .farmap-ops-view__calendar-empty {
+  background: #182a23;
+  border-color: #284237;
+}
+[data-theme="dark"] .farmap-ops-view__day.is-outside {
+  background: #101b16;
+  color: #6f897b;
+}
+[data-theme="dark"] .farmap-ops-view__day.is-today {
+  background: #193026;
+  box-shadow: inset 0 0 0 2px #3ea075;
+}
+[data-theme="dark"] .farmap-ops-view__day-head {
+  color: #d6e7de;
+}
+[data-theme="dark"] .farmap-ops-view__day-events button {
+  background: #1a3529;
+  color: #9be8c2;
+}
+[data-theme="dark"] .farmap-ops-view__detail {
+  background: #14221c;
+  border-color: #2d4c3f;
+}
 [data-theme="dark"] .farmap-ops-view__more-btn {
-  background: rgba(46, 125, 91, 0.14);
-  border-color: rgba(110, 231, 183, 0.28);
+  background: rgba(46, 125, 91, 0.16);
+  border-color: rgba(110, 231, 183, 0.3);
   color: #86efac;
+}
+[data-theme="dark"] .farmap-ops-view__more-btn:hover {
+  background: rgba(46, 125, 91, 0.26);
+}
+
+
+/* Interactive calendar click-to-edit & AI plan formatter modal */
+.farmap-ops-view__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.farmap-ops-view__new-plan-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #176b4d !important;
+  background: #176b4d !important;
+  color: #ffffff !important;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.farmap-ops-view__new-plan-btn:hover {
+  background: #12563d !important;
+}
+.farmap-ops-view__day.is-clickable {
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.farmap-ops-view__day.is-clickable:hover {
+  background: #f2faf5;
+}
+.farmap-ops-view__day-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.farmap-ops-view__day-add {
+  width: 20px;
+  height: 20px;
+  padding: 0 !important;
+  border-radius: 6px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: #5b7869 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.45;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.farmap-ops-view__day.is-clickable:hover .farmap-ops-view__day-add,
+.farmap-ops-view__day-add:focus-visible {
+  opacity: 1;
+  background: #e3f3eb !important;
+  color: #176b4d !important;
+}
+
+.farmap-plan-modal__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #153327;
+  font-weight: 700;
+}
+.farmap-plan-modal__body {
+  display: grid;
+  gap: 14px;
+  padding-top: 6px;
+}
+.farmap-plan-modal__nl-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f5faf7;
+  border: 1px solid #d5e6dc;
+}
+.farmap-plan-modal__nl-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.farmap-plan-modal__nl-head label {
+  display: grid;
+  gap: 2px;
+}
+.farmap-plan-modal__nl-head strong {
+  font-size: 13.5px;
+  color: #153327;
+}
+.farmap-plan-modal__nl-head span {
+  font-size: 12px;
+  color: #557063;
+}
+.farmap-plan-modal__nl-box textarea,
+.farmap-plan-modal__grid input[type="text"],
+.farmap-plan-modal__grid input[type="date"],
+.farmap-plan-modal__grid input[type="time"],
+.farmap-plan-modal__grid select,
+.farmap-plan-modal__grid textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbdcd2;
+  background: #ffffff;
+  color: #163024;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  outline: none;
+  box-sizing: border-box;
+}
+.farmap-plan-modal__nl-box textarea:focus,
+.farmap-plan-modal__grid input:focus,
+.farmap-plan-modal__grid select:focus,
+.farmap-plan-modal__grid textarea:focus {
+  border-color: #176b4d;
+  box-shadow: 0 0 0 2px rgba(23, 107, 77, 0.14);
+}
+.farmap-plan-modal__voice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid #c6ddd0;
+  background: #ffffff;
+  color: #176b4d;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.farmap-plan-modal__voice-btn.is-listening {
+  border-color: #dc2626;
+  background: #fef2f2;
+  color: #dc2626;
+}
+.farmap-plan-modal__nl-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.farmap-plan-modal__ai-btn,
+.farmap-plan-modal__primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid #176b4d;
+  background: #176b4d;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.farmap-plan-modal__ai-btn:hover:not(:disabled),
+.farmap-plan-modal__primary-btn:hover:not(:disabled) {
+  background: #12563d;
+}
+.farmap-plan-modal__ai-btn:disabled,
+.farmap-plan-modal__primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.farmap-plan-modal__ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #d1dfd7;
+  background: #ffffff;
+  color: #2f4b3e;
+  font-size: 13px;
+  cursor: pointer;
+}
+.farmap-plan-modal__ghost-btn:hover:not(:disabled) {
+  background: #f3f8f5;
+  border-color: #9ec4b1;
+}
+.farmap-plan-modal__ghost-btn.is-danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.farmap-plan-modal__danger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #dc2626;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.farmap-plan-modal__preview {
+  display: grid;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #d5e6dc;
+}
+.farmap-plan-modal__preview-head {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed #d8e7de;
+}
+.farmap-plan-modal__preview-head > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.farmap-plan-modal__pill-label {
+  font-size: 12px;
+  color: #5b7467;
+  font-weight: 600;
+}
+.farmap-plan-modal__calendar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #e7f4ed;
+  color: #14533c;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.farmap-plan-modal__calendar-pill span {
+  font-size: 11px;
+  color: #2f7d5e;
+  font-weight: 600;
+}
+.farmap-plan-modal__summary-note {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #176b4d;
+}
+.farmap-plan-modal__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.farmap-plan-modal__grid label {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #2b473a;
+}
+.farmap-plan-modal__grid label.is-full {
+  grid-column: 1 / -1;
+}
+.farmap-plan-modal__remind-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.farmap-plan-modal__remind-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.farmap-plan-modal__remind-row input[type="time"] {
+  flex: 1;
+}
+.farmap-plan-modal__switch {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-weight: 500 !important;
+  cursor: pointer;
+}
+.farmap-plan-modal__hint.is-error,
+.farmap-plan-modal__error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 12.5px;
+}
+.farmap-plan-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e3ece7;
+}
+.farmap-plan-modal__footer-left,
+.farmap-plan-modal__footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.farmap-plan-modal .is-spin {
+  animation: farmap-plan-spin 1s linear infinite;
+}
+@keyframes farmap-plan-spin {
+  to { transform: rotate(360deg); }
+}
+
+[data-theme="dark"] .farmap-ops-view__day.is-clickable:hover {
+  background: #1b3127;
+}
+[data-theme="dark"] .farmap-ops-view__day.is-clickable:hover .farmap-ops-view__day-add {
+  background: #224436 !important;
+  color: #8ee6bc !important;
+}
+[data-theme="dark"] .farmap-plan-modal .ant-modal-content,
+[data-theme="dark"] .farmap-plan-modal .ant-modal-header {
+  background: #13211b;
+  color: #e6f2ec;
+}
+[data-theme="dark"] .farmap-plan-modal__title,
+[data-theme="dark"] .farmap-plan-modal__nl-head strong {
+  color: #ebf7f1;
+}
+[data-theme="dark"] .farmap-plan-modal__nl-head span,
+[data-theme="dark"] .farmap-plan-modal__pill-label {
+  color: #93afa0;
+}
+[data-theme="dark"] .farmap-plan-modal__nl-box,
+[data-theme="dark"] .farmap-plan-modal__preview {
+  background: #162720;
+  border-color: #294438;
+}
+[data-theme="dark"] .farmap-plan-modal__nl-box textarea,
+[data-theme="dark"] .farmap-plan-modal__grid input[type="text"],
+[data-theme="dark"] .farmap-plan-modal__grid input[type="date"],
+[data-theme="dark"] .farmap-plan-modal__grid input[type="time"],
+[data-theme="dark"] .farmap-plan-modal__grid select,
+[data-theme="dark"] .farmap-plan-modal__grid textarea {
+  background: #101c17;
+  border-color: #2d4b3e;
+  color: #e8f3ed;
+}
+[data-theme="dark"] .farmap-plan-modal__grid label {
+  color: #c2d9cc;
+}
+[data-theme="dark"] .farmap-plan-modal__calendar-pill {
+  background: #1b3b2d;
+  color: #9be8c2;
+}
+[data-theme="dark"] .farmap-plan-modal__ghost-btn,
+[data-theme="dark"] .farmap-plan-modal__voice-btn {
+  background: #192c24;
+  border-color: #2e4c3f;
+  color: #d6eae0;
+}
+[data-theme="dark"] .farmap-plan-modal__footer {
+  border-top-color: #253d33;
 }

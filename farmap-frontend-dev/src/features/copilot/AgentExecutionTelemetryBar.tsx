@@ -1,10 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
   CircleAlert,
   Clock,
-  Cpu,
   DatabaseZap,
   Globe,
   Layers,
@@ -13,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { ChatActivity } from "./chatActivity";
+import type { MessagePart, MessageToolCallPart } from "./messageParts";
 import "./agent-telemetry-approval.css";
 
 export type TelemetryStepStatus = "running" | "completed" | "failed" | "skipped" | "pending";
@@ -36,6 +36,7 @@ export type AgentTelemetryToolCall = {
   status?: string;
   toolCallId?: string;
   startedAt?: number;
+  summary?: string;
 };
 
 /**
@@ -64,6 +65,9 @@ export type RuntimeActivityEventLike = {
   toolCallId?: string;
   isError?: boolean;
   status?: string;
+  latencyMs?: number;
+  durationMs?: number;
+  summary?: string;
   at?: string;
 };
 
@@ -106,10 +110,14 @@ export const AGRONOMY_TOOL_META: Readonly<Record<string, AgronomyToolMeta>> = {
 
   // 15-17. 农事工单与工作流协同
   query_operations_tasks: { label: "查询农事任务排期与反馈", category: "任务协同" },
+  create_operations_task: { label: "新增农事日历计划", category: "任务协同" },
+  update_operations_task: { label: "更新农事计划与状态", category: "任务协同" },
+  delete_operations_task: { label: "删除农事计划", category: "任务协同" },
   read_workflow_status: { label: "查询农事工作流与审批进度", category: "任务协同" },
   propose_task_draft: { label: "起草待确认农事工单", category: "任务协同" },
 
-  // 18-19. 工作台导航与交互卡片
+  // 18-19. 工作台导航与摄像头视图
+  view_farm_cameras: { label: "调取田间实时监控摄像头", category: "视频监控" },
   navigate_workspace: { label: "生成工作台页面入口", category: "工作台" },
   render_ui_block: { label: "整理可交互农事分析卡片", category: "交互呈现" },
 
@@ -128,7 +136,7 @@ const WEB_SEARCH_PATTERN = /^(web[_./-]?search|search[_./-]?(the[_./-]?)?web|int
 export function resolveAgronomyToolMeta(toolName?: string, isWeb?: boolean): AgronomyToolMeta {
   const normalized = (toolName ?? "").trim();
   if (isWeb || (normalized && WEB_SEARCH_PATTERN.test(normalized))) {
-    return { label: "联网检索农技资料", category: "联网检索" };
+    return { label: "联网检索公开资料", category: "联网搜索" };
   }
   if (normalized && AGRONOMY_TOOL_META[normalized]) {
     return AGRONOMY_TOOL_META[normalized];
@@ -155,19 +163,123 @@ function asNonNegativeNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-function mapStatus(raw?: string, isError?: boolean): TelemetryStepStatus {
+function mapStatus(
+  raw?: string,
+  isError?: boolean,
+  defaultStatus: TelemetryStepStatus = "running",
+): TelemetryStepStatus {
   if (isError) return "failed";
-  const upper = (raw ?? "").toUpperCase();
-  if (upper === "FAILED" || upper === "ERROR") return "failed";
-  if (upper === "COMPLETED" || upper === "DONE" || upper === "SUCCESS") return "completed";
-  if (upper === "SKIPPED" || upper === "CANCELLED") return "skipped";
-  if (upper === "PENDING") return "pending";
-  return "running";
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "FAILED" || upper === "ERROR" || upper === "TIMEOUT") return "failed";
+  if (
+    upper === "COMPLETED"
+    || upper === "DONE"
+    || upper === "SUCCESS"
+    || upper === "SUCCEEDED"
+    || upper === "OK"
+    || upper === "FINISHED"
+  ) {
+    return "completed";
+  }
+  if (
+    upper === "SKIPPED"
+    || upper === "CANCELLED"
+    || upper === "CANCELED"
+    || upper === "ABORTED"
+    || upper === "INCOMPLETE"
+    || upper === "INTERRUPTED"
+  ) {
+    return "skipped";
+  }
+  if (upper === "PENDING" || upper === "QUEUED") return "pending";
+  if (upper === "RUNNING" || upper === "IN_PROGRESS" || upper === "STARTED") return "running";
+  return defaultStatus;
+}
+
+const TOOL_START_TYPES = new Set(["tool_execution_start", "tool.started", "web.search.started"]);
+const TOOL_END_TYPES = new Set([
+  "tool_execution_end",
+  "tool.completed",
+  "tool.failed",
+  "web.search.completed",
+  "web.search.failed",
+]);
+const RUN_TERMINAL_TYPES = new Set([
+  "run.completed",
+  "run.failed",
+  "run.aborted",
+  "run.cancelled",
+  "run.canceled",
+  "done",
+  "error",
+]);
+
+function upsertTelemetryToolCall(
+  previous: AgentTurnTelemetry | undefined,
+  eventType: string,
+  payload: Record<string, unknown>,
+  nowMs: number,
+): AgentTurnTelemetry | undefined {
+  const toolName = typeof payload.toolName === "string"
+    ? payload.toolName
+    : typeof payload.name === "string" ? payload.name : undefined;
+  if (!toolName) return previous;
+  const toolCallId = typeof payload.toolCallId === "string" && payload.toolCallId.trim()
+    ? payload.toolCallId.trim()
+    : undefined;
+  const list = [...(previous?.toolCalls ?? [])];
+  const idx = list.findIndex((item) =>
+    toolCallId
+      ? (item.toolCallId === toolCallId || (!item.toolCallId && item.name === toolName && item.status === "running"))
+      : (item.name === toolName && (TOOL_START_TYPES.has(eventType) ? true : item.status === "running")),
+  );
+  const fallbackIdx = idx === -1 && !toolCallId
+    ? list.findIndex((item) => item.name === toolName)
+    : idx;
+
+  const summary = typeof payload.summary === "string" && payload.summary.trim()
+    ? payload.summary.trim()
+    : undefined;
+
+  if (TOOL_START_TYPES.has(eventType)) {
+    if (fallbackIdx === -1) {
+      list.push({ name: toolName, toolCallId: toolCallId ?? toolName, status: "running", startedAt: nowMs, summary });
+    } else {
+      list[fallbackIdx] = {
+        ...list[fallbackIdx],
+        toolCallId: toolCallId ?? list[fallbackIdx].toolCallId,
+        summary: summary ?? list[fallbackIdx].summary,
+      };
+    }
+    return { ...previous, toolCalls: list };
+  }
+
+  const isFailed = payload.isError === true
+    || eventType === "tool.failed"
+    || eventType === "web.search.failed"
+    || /^(FAILED|ERROR)$/i.test(String(payload.status ?? ""));
+  const status: TelemetryStepStatus = isFailed ? "failed" : "completed";
+  const explicitLatency = asNonNegativeNumber(payload.latencyMs) ?? asNonNegativeNumber(payload.durationMs);
+  if (fallbackIdx === -1) {
+    list.push({ name: toolName, toolCallId: toolCallId ?? toolName, status, latencyMs: explicitLatency, summary });
+  } else {
+    const existing = list[fallbackIdx];
+    const latencyMs = explicitLatency
+      ?? (existing.startedAt !== undefined ? Math.max(0, nowMs - existing.startedAt) : existing.latencyMs);
+    list[fallbackIdx] = {
+      ...existing,
+      toolCallId: toolCallId ?? existing.toolCallId,
+      status,
+      latencyMs,
+      summary: summary ?? existing.summary,
+    };
+  }
+  return { ...previous, toolCalls: list };
 }
 
 /**
  * Pure reducer helper for `useCopilotStream.ts` / `CopilotDrawer.tsx`:
- * extracts live telemetry from `agent.runtime`, `telemetry`, `answer.source`,
+ * extracts live telemetry from `agent.runtime`, `tool.*`, `telemetry`, `answer.source`,
  * and `done` SSE events without mutating previous state.
  */
 export function applyTelemetrySseEvent(
@@ -186,8 +298,10 @@ export function applyTelemetrySseEvent(
           if (!row || typeof row.name !== "string") return [];
           return [{
             name: row.name,
+            toolCallId: typeof row.toolCallId === "string" ? row.toolCallId : undefined,
             latencyMs: asNonNegativeNumber(row.latencyMs),
             status: typeof row.status === "string" ? row.status : undefined,
+            summary: typeof row.summary === "string" && row.summary.trim() ? row.summary.trim() : undefined,
           }];
         })
       : undefined;
@@ -211,6 +325,10 @@ export function applyTelemetrySseEvent(
     return { ...previous, groundingLayer: payload.layer };
   }
 
+  if (TOOL_START_TYPES.has(eventName) || TOOL_END_TYPES.has(eventName)) {
+    return upsertTelemetryToolCall(previous, eventName, payload, nowMs);
+  }
+
   if (eventName === "agent.runtime") {
     const type = typeof payload.type === "string" ? payload.type : "";
     if (type === "message_end") {
@@ -230,36 +348,61 @@ export function applyTelemetrySseEvent(
       };
     }
 
-    if (type === "tool_execution_start" || type === "tool_execution_end") {
-      const toolName = typeof payload.toolName === "string"
-        ? payload.toolName
-        : typeof payload.name === "string" ? payload.name : undefined;
-      if (!toolName) return previous;
-      const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : toolName;
-      const list = [...(previous?.toolCalls ?? [])];
-      const idx = list.findIndex((item) => (item.toolCallId ?? item.name) === toolCallId);
-
-      if (type === "tool_execution_start") {
-        if (idx === -1) {
-          list.push({ name: toolName, toolCallId, status: "running", startedAt: nowMs });
-        }
-        return { ...previous, toolCalls: list };
-      }
-
-      const status = payload.isError === true ? "failed" : "completed";
-      const explicitLatency = asNonNegativeNumber(payload.latencyMs) ?? asNonNegativeNumber(payload.durationMs);
-      if (idx === -1) {
-        list.push({ name: toolName, toolCallId, status, latencyMs: explicitLatency });
-      } else {
-        const existing = list[idx];
-        const latencyMs = explicitLatency ?? (existing.startedAt !== undefined ? Math.max(0, nowMs - existing.startedAt) : existing.latencyMs);
-        list[idx] = { ...existing, status, latencyMs };
-      }
-      return { ...previous, toolCalls: list };
+    if (TOOL_START_TYPES.has(type) || TOOL_END_TYPES.has(type)) {
+      return upsertTelemetryToolCall(previous, type, payload, nowMs);
     }
   }
 
   return previous;
+}
+
+function scopeLatestRunEvents(runtimeEvents: RuntimeActivityEventLike[]): {
+  events: RuntimeActivityEventLike[];
+  runEnded: boolean;
+  runFailed: boolean;
+} {
+  if (!runtimeEvents.length) return { events: [], runEnded: false, runFailed: false };
+  let latestRunId: string | undefined;
+  for (let i = runtimeEvents.length - 1; i >= 0; i -= 1) {
+    const rid = runtimeEvents[i].runId;
+    if (rid && rid.trim()) {
+      latestRunId = rid.trim();
+      break;
+    }
+  }
+  const scoped = latestRunId
+    ? runtimeEvents.filter((evt) => !evt.runId || evt.runId.trim() === latestRunId)
+    : runtimeEvents;
+  const terminalEvent = [...scoped].reverse().find((evt) => RUN_TERMINAL_TYPES.has(evt.type));
+  const runEnded = Boolean(terminalEvent);
+  const runFailed = Boolean(
+    terminalEvent
+    && (terminalEvent.type === "run.failed"
+      || terminalEvent.type === "error"
+      || /^(FAILED|ERROR)$/i.test(String(terminalEvent.status ?? ""))),
+  );
+  return { events: scoped, runEnded, runFailed };
+}
+
+function canonicalToolCallId(id?: string): string | undefined {
+  const trimmed = (id ?? "").trim();
+  if (!trimmed) return undefined;
+  const marker = trimmed.indexOf("-tool-");
+  return marker >= 0 ? trimmed.slice(marker + "-tool-".length) : trimmed;
+}
+
+function humanFriendlyStepLabel(toolName: string | undefined, rawLabel: string | undefined, isWeb?: boolean): string {
+  const normalizedName = (toolName ?? "").trim();
+  const meta = resolveAgronomyToolMeta(normalizedName, isWeb);
+  if (normalizedName && AGRONOMY_TOOL_META[normalizedName]) {
+    return AGRONOMY_TOOL_META[normalizedName].label;
+  }
+  const candidate = (rawLabel ?? "").trim();
+  // Prefer localized Chinese label when rawLabel is empty or just an internal ASCII identifier (e.g. query_agronomy_ontology).
+  if (!candidate || candidate === normalizedName || /^[a-z0-9_.:-]+$/i.test(candidate)) {
+    return meta.label;
+  }
+  return candidate;
 }
 
 export function normalizeExecutionSteps(params: {
@@ -267,117 +410,269 @@ export function normalizeExecutionSteps(params: {
   activity?: ChatActivity;
   telemetry?: AgentTurnTelemetry;
   runtimeEvents?: RuntimeActivityEventLike[];
+  parts?: MessagePart[];
   pending?: boolean;
 }): AgentExecutionStep[] {
-  const { steps, activity, telemetry, runtimeEvents, pending = false } = params;
-  if (steps && steps.length > 0) {
-    return steps.map((step) => {
-      const meta = step.toolName ? resolveAgronomyToolMeta(step.toolName, step.isWeb) : undefined;
+  const { steps, activity, telemetry, runtimeEvents, parts, pending = false } = params;
+  const scopedRuntime = scopeLatestRunEvents(runtimeEvents ?? []);
+  const settled = !pending || scopedRuntime.runEnded;
+
+  const finalizeSteps = (items: AgentExecutionStep[]): AgentExecutionStep[] => {
+    if (!settled) return items;
+    return items.map((step) => {
+      if (step.status !== "running" && step.status !== "pending") return step;
+      const finishedCleanly =
+        step.durationMs !== undefined
+        || step.finishedAt !== undefined
+        || (scopedRuntime.runEnded && !scopedRuntime.runFailed)
+        || !pending;
       return {
         ...step,
-        label: step.label || meta?.label || "执行步骤",
-        category: step.category || meta?.category,
+        status: finishedCleanly ? "completed" : "skipped",
       };
     });
+  };
+
+  const isWebTool = (toolName?: string, explicit?: boolean): boolean =>
+    Boolean(explicit || (toolName && WEB_SEARCH_PATTERN.test(toolName.trim())));
+
+  if (steps && steps.length > 0) {
+    return finalizeSteps(
+      steps.map((step) => {
+        const isWeb = isWebTool(step.toolName, step.isWeb);
+        const meta = step.toolName ? resolveAgronomyToolMeta(step.toolName, isWeb) : undefined;
+        return {
+          ...step,
+          isWeb,
+          label: step.label || meta?.label || "执行步骤",
+          category: step.category || meta?.category,
+        };
+      }),
+    );
   }
 
   const merged: AgentExecutionStep[] = [];
-  const byKey = new Map<string, number>();
+  const byCallId = new Map<string, number>();
+  // Legacy fallback: tracks indices registered without a distinct toolCallId, per toolName.
+  const unboundByToolName = new Map<string, number[]>();
 
-  if (activity?.thinking || activity?.modelStarted) {
-    merged.push({
-      id: "agent-thinking",
-      label: activity.thinking ? "农艺推理与方案组织" : "模型上下文处理",
-      category: "推理",
-      status: activity.thinking === "done" ? "completed" : pending ? "running" : "completed",
-    });
-  }
+  const registerStep = (
+    key: string,
+    callId: string | undefined,
+    toolName: string | undefined,
+    step: AgentExecutionStep,
+  ) => {
+    const idx = merged.length;
+    merged.push(step);
+    byCallId.set(key, idx);
+    if (callId && callId !== toolName) {
+      byCallId.set(callId, idx);
+    } else if (toolName) {
+      const bucket = unboundByToolName.get(toolName) ?? [];
+      bucket.push(idx);
+      unboundByToolName.set(toolName, bucket);
+    }
+  };
+
+  const findExistingStepIndex = (
+    canonicalId: string | undefined,
+    rawId: string | undefined,
+    toolName: string | undefined,
+  ): number | undefined => {
+    const hasDistinctId = Boolean(canonicalId && canonicalId !== toolName);
+    if (canonicalId && byCallId.has(canonicalId)) return byCallId.get(canonicalId);
+    if (rawId && rawId !== toolName && byCallId.has(rawId)) return byCallId.get(rawId);
+    if (toolName) {
+      const unbound = unboundByToolName.get(toolName);
+      if (unbound && unbound.length > 0) {
+        // Bind the first unbound legacy entry (from telemetry without toolCallId) to this callId.
+        const idx = hasDistinctId ? unbound.shift()! : unbound[0];
+        if (hasDistinctId && canonicalId) {
+          byCallId.set(canonicalId, idx);
+        }
+        return idx;
+      }
+      // Only fall back to matching any existing step of the same toolName when the incoming event has NO distinct callId.
+      if (!hasDistinctId) {
+        const idx = merged.findIndex((item) => item.toolName === toolName);
+        if (idx >= 0) return idx;
+      }
+    }
+    return undefined;
+  };
 
   if (telemetry?.toolCalls?.length) {
     telemetry.toolCalls.forEach((call, index) => {
-      const key = call.toolCallId ?? `${call.name}#${index}`;
-      const meta = resolveAgronomyToolMeta(call.name);
-      byKey.set(call.toolCallId ?? call.name, merged.length);
-      merged.push({
+      const canonicalId = canonicalToolCallId(call.toolCallId);
+      const distinctId = canonicalId && canonicalId !== call.name ? canonicalId : undefined;
+      const key = distinctId ?? `${call.name}#${index}`;
+      const isWeb = isWebTool(call.name);
+      const meta = resolveAgronomyToolMeta(call.name, isWeb);
+      const defaultSt: TelemetryStepStatus =
+        call.latencyMs !== undefined || settled ? "completed" : "running";
+      registerStep(key, distinctId, call.name, {
         id: key,
         toolName: call.name,
         label: meta.label,
         category: meta.category,
-        status: mapStatus(call.status),
+        detail: call.summary,
+        status: mapStatus(call.status, false, defaultSt),
         durationMs: call.latencyMs,
         startedAt: call.startedAt,
+        isWeb,
       });
     });
   }
 
-  if (activity?.tools?.length) {
-    for (const tool of activity.tools) {
-      const existingIdx = byKey.get(tool.key) ?? byKey.get(tool.name);
-      const status = tool.status === "done" ? "completed" : tool.status === "failed" ? "failed" : pending ? "running" : "completed";
+  const toolParts = (parts ?? []).filter((part): part is MessageToolCallPart => part.type === "tool_call");
+  if (toolParts.length) {
+    for (const part of toolParts) {
+      const canonicalId = canonicalToolCallId(part.callId) ?? part.callId;
+      const distinctId = canonicalId && canonicalId !== part.toolName ? canonicalId : undefined;
+      const existingIdx = findExistingStepIndex(canonicalId, part.callId, part.toolName);
+      const partStatus: TelemetryStepStatus =
+        part.status === "done" ? "completed" : part.status === "failed" ? "failed" : settled ? "completed" : "running";
+      const isWeb = isWebTool(part.toolName);
+      const meta = resolveAgronomyToolMeta(part.toolName, isWeb);
+      const label = humanFriendlyStepLabel(part.toolName, part.label, isWeb);
       if (existingIdx !== undefined) {
+        const existing = merged[existingIdx];
+        const nextIsWeb = existing.isWeb || isWeb;
         merged[existingIdx] = {
-          ...merged[existingIdx],
-          status: merged[existingIdx].status === "failed" ? "failed" : status,
-          isWeb: tool.web,
+          ...existing,
+          isWeb: nextIsWeb,
+          label: humanFriendlyStepLabel(existing.toolName ?? part.toolName, existing.label || part.label, nextIsWeb),
+          detail: existing.detail || part.summary,
+          status: existing.status === "failed" || partStatus === "failed"
+            ? "failed"
+            : existing.status === "completed" || partStatus === "completed"
+              ? "completed"
+              : partStatus,
         };
+        if (distinctId) byCallId.set(distinctId, existingIdx);
+        if (part.callId && part.callId !== part.toolName) byCallId.set(part.callId, existingIdx);
       } else {
-        const meta = resolveAgronomyToolMeta(tool.name, tool.web);
-        byKey.set(tool.key, merged.length);
-        merged.push({
-          id: tool.key,
-          toolName: tool.name,
-          label: meta.label,
+        registerStep(canonicalId, distinctId, part.toolName, {
+          id: canonicalId,
+          toolName: part.toolName,
+          label,
           category: meta.category,
-          status,
-          isWeb: tool.web,
+          detail: part.summary,
+          status: partStatus,
+          isWeb,
         });
       }
     }
   }
 
-  if (merged.length === 0 && runtimeEvents?.length) {
+  if (activity?.tools?.length) {
+    for (const tool of activity.tools) {
+      const canonicalId = canonicalToolCallId(tool.key) ?? tool.key;
+      const distinctId = canonicalId && canonicalId !== tool.name ? canonicalId : undefined;
+      const existingIdx = findExistingStepIndex(canonicalId, tool.key, tool.name);
+      const status: TelemetryStepStatus =
+        tool.status === "done" ? "completed" : tool.status === "failed" ? "failed" : settled ? "completed" : "running";
+      const isWeb = isWebTool(tool.name, tool.web);
+      if (existingIdx !== undefined) {
+        const existing = merged[existingIdx];
+        merged[existingIdx] = {
+          ...existing,
+          status: existing.status === "failed" || status === "failed"
+            ? "failed"
+            : existing.status === "completed" || status === "completed"
+              ? "completed"
+              : status,
+          isWeb: existing.isWeb || isWeb,
+        };
+      } else {
+        const meta = resolveAgronomyToolMeta(tool.name, isWeb);
+        registerStep(canonicalId, distinctId, tool.name, {
+          id: canonicalId,
+          toolName: tool.name,
+          label: meta.label,
+          category: meta.category,
+          status,
+          isWeb,
+        });
+      }
+    }
+  }
+
+  if (scopedRuntime.events.length) {
     const startMap = new Map<string, number>();
-    for (const evt of runtimeEvents) {
+    for (const evt of scopedRuntime.events) {
       if (!evt.toolName) continue;
-      const key = evt.toolCallId ?? evt.toolName;
+      const canonicalId = canonicalToolCallId(evt.toolCallId);
+      const distinctId = canonicalId && canonicalId !== evt.toolName ? canonicalId : undefined;
+      const key = distinctId ?? evt.toolName;
+      const isWeb = isWebTool(evt.toolName, evt.type.startsWith("web."));
       const ts = evt.at ? Date.parse(evt.at) : Number.NaN;
-      if (evt.type === "tool.started" || evt.type === "tool_execution_start") {
+      if (TOOL_START_TYPES.has(evt.type)) {
         if (!Number.isNaN(ts)) startMap.set(key, ts);
-        if (!byKey.has(key)) {
-          const meta = resolveAgronomyToolMeta(evt.toolName);
-          byKey.set(key, merged.length);
-          merged.push({
+        const existingIdx = findExistingStepIndex(canonicalId, evt.toolCallId, evt.toolName);
+        if (existingIdx === undefined) {
+          const meta = resolveAgronomyToolMeta(evt.toolName, isWeb);
+          registerStep(key, distinctId, evt.toolName, {
             id: key,
             toolName: evt.toolName,
             label: meta.label,
             category: meta.category,
-            status: pending ? "running" : "completed",
+            detail: evt.summary,
+            status: settled ? "completed" : "running",
+            startedAt: Number.isNaN(ts) ? undefined : ts,
+            isWeb,
           });
+        } else if (evt.summary && !merged[existingIdx].detail) {
+          merged[existingIdx] = { ...merged[existingIdx], detail: evt.summary };
         }
-      } else if (evt.type === "tool.completed" || evt.type === "tool_execution_end" || evt.type === "tool.failed") {
+      } else if (TOOL_END_TYPES.has(evt.type)) {
         const startTs = startMap.get(key);
-        const durationMs = startTs !== undefined && !Number.isNaN(ts) ? Math.max(0, ts - startTs) : undefined;
-        const status = mapStatus(evt.status, evt.isError || evt.type === "tool.failed");
-        const existingIdx = byKey.get(key);
+        const explicitDuration = asNonNegativeNumber(evt.durationMs) ?? asNonNegativeNumber(evt.latencyMs);
+        const durationMs = explicitDuration
+          ?? (startTs !== undefined && !Number.isNaN(ts) ? Math.max(0, ts - startTs) : undefined);
+        const isErr = evt.isError === true || evt.type === "tool.failed" || evt.type === "web.search.failed";
+        const status = mapStatus(evt.status, isErr, "completed");
+        const existingIdx = findExistingStepIndex(canonicalId, evt.toolCallId, evt.toolName);
         if (existingIdx !== undefined) {
-          merged[existingIdx] = { ...merged[existingIdx], status, durationMs };
+          const existing = merged[existingIdx];
+          merged[existingIdx] = {
+            ...existing,
+            isWeb: existing.isWeb || isWeb,
+            detail: evt.summary || existing.detail,
+            status: existing.status === "failed" || status === "failed" ? "failed" : status,
+            durationMs: existing.durationMs ?? durationMs,
+            finishedAt: Number.isNaN(ts) ? existing.finishedAt : ts,
+          };
         } else {
-          const meta = resolveAgronomyToolMeta(evt.toolName);
-          byKey.set(key, merged.length);
-          merged.push({
+          const meta = resolveAgronomyToolMeta(evt.toolName, isWeb);
+          registerStep(key, distinctId, evt.toolName, {
             id: key,
             toolName: evt.toolName,
             label: meta.label,
             category: meta.category,
+            detail: evt.summary,
             status,
             durationMs,
+            finishedAt: Number.isNaN(ts) ? undefined : ts,
+            isWeb,
           });
         }
       }
     }
   }
 
-  return merged;
+  // Only include a standalone thinking row when there are no concrete tool steps
+  // (avoids cluttering a 4-tool timeline with an extra generic "模型上下文处理" row).
+  if (merged.length === 0 && (activity?.thinking || activity?.modelStarted)) {
+    merged.push({
+      id: "agent-thinking",
+      label: activity.thinking ? "农艺推理与方案组织" : "模型上下文处理",
+      category: "推理",
+      status: activity.thinking === "done" || settled ? "completed" : "running",
+    });
+  }
+
+  return finalizeSteps(merged);
 }
 
 export function formatDurationMs(ms?: number | null): string | undefined {
@@ -435,17 +730,26 @@ function statusText(status: TelemetryStepStatus): string {
 export type AgentExecutionTimelineProps = {
   steps: AgentExecutionStep[];
   pending?: boolean;
+  answering?: boolean;
   statusMessage?: string;
+  startedAt?: number;
+  finishedAt?: number;
   defaultExpanded?: boolean;
 };
 
 export function AgentExecutionTimeline({
   steps,
   pending = false,
+  answering = false,
   statusMessage,
+  startedAt,
+  finishedAt,
   defaultExpanded = false,
 }: AgentExecutionTimelineProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [expanded, setExpanded] = useState(defaultExpanded || pending);
+  const userToggledRef = useRef(false);
+  const prevPendingRef = useRef(pending);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const runningStep = useMemo(
     () => [...steps].reverse().find((step) => step.status === "running"),
@@ -459,32 +763,104 @@ export function AgentExecutionTimeline({
     () => steps.filter((step) => step.status === "failed").length,
     [steps],
   );
+  const skippedCount = useMemo(
+    () => steps.filter((step) => step.status === "skipped").length,
+    [steps],
+  );
+
+  const isRunning = pending || Boolean(runningStep);
+  const settledCount = completedCount + failedCount + skippedCount;
+  const allStepsSettled = steps.length > 0 && settledCount >= steps.length;
+  const isSynthesizing = pending && allStepsSettled && !runningStep;
+
+  useEffect(() => {
+    const wasPending = prevPendingRef.current;
+    prevPendingRef.current = pending;
+    if (!wasPending && pending) {
+      userToggledRef.current = false;
+      setExpanded(true);
+    } else if (wasPending && !pending && !userToggledRef.current) {
+      setExpanded(false);
+    }
+  }, [pending]);
+
+  useEffect(() => {
+    if (!isRunning || startedAt === undefined) return undefined;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [isRunning, startedAt]);
+
+  const totalToolDurationLabel = useMemo(() => {
+    const timedSteps = steps.filter((s) => typeof s.durationMs === "number" && Number.isFinite(s.durationMs));
+    if (!timedSteps.length) {
+      if (startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt) {
+        return formatLatencySeconds(finishedAt - startedAt);
+      }
+      return undefined;
+    }
+    const starts = timedSteps.map((s) => s.startedAt).filter((v): v is number => typeof v === "number");
+    const ends = timedSteps.map((s) => s.finishedAt).filter((v): v is number => typeof v === "number");
+    if (starts.length === timedSteps.length && ends.length === timedSteps.length) {
+      const span = Math.max(...ends) - Math.min(...starts);
+      if (span >= 0) return formatDurationMs(span);
+    }
+    // Parallel tools often overlap; max duration reflects wall time when timestamps aren't recorded.
+    const maxSingle = Math.max(...timedSteps.map((s) => s.durationMs ?? 0));
+    return formatDurationMs(maxSingle);
+  }, [steps, startedAt, finishedAt]);
 
   if (steps.length === 0 && !statusMessage) return null;
 
-  const isRunning = pending || Boolean(runningStep);
   const hasFailure = failedCount > 0;
+  const liveElapsedLabel = isRunning && startedAt !== undefined
+    ? formatLatencySeconds(Math.max(0, nowMs - startedAt))
+    : undefined;
+  const progressPct = steps.length > 0
+    ? Math.max(8, Math.min(100, Math.round((settledCount / steps.length) * 100)))
+    : 18;
+
   const headerTitle = isRunning
     ? runningStep
-      ? `正在${runningStep.label ?? "执行工具"}…`
-      : statusMessage || "农业 Agent 正在执行…"
+      ? `正在${runningStep.label ?? "核验农情"}…`
+      : isSynthesizing
+        ? answering
+          ? "农情核验完成，正在输出回答…"
+          : "农情核验完成，正在综合生成方案…"
+        : statusMessage || "农业 Agent 正在核验农情…"
     : hasFailure
-      ? `执行完成（${failedCount} 项工具调用异常）`
-      : "执行与工具调用时间线";
+      ? `已完成 ${completedCount}/${steps.length} 项农情核验（${failedCount} 项异常）`
+      : steps.length > 0
+        ? `已完成 ${completedCount} 项农情核验${totalToolDurationLabel ? ` · 工具耗时 ${totalToolDurationLabel}` : ""}`
+        : "农情核验完成";
 
   return (
     <div
       className={[
         "farmap-telemetry-timeline",
-        isRunning ? "farmap-telemetry-timeline--running" : "",
+        isRunning ? "farmap-telemetry-timeline--running" : "farmap-telemetry-timeline--done",
         !isRunning && hasFailure ? "farmap-telemetry-timeline--failed" : "",
       ].filter(Boolean).join(" ")}
     >
+      {isRunning && (
+        <div className="farmap-telemetry-timeline__progress" aria-hidden="true">
+          <div
+            className={[
+              "farmap-telemetry-timeline__progress-fill",
+              isSynthesizing ? "farmap-telemetry-timeline__progress-fill--synthesizing" : "",
+            ].filter(Boolean).join(" ")}
+            style={{ width: `${isSynthesizing ? 100 : progressPct}%` }}
+          />
+        </div>
+      )}
       <button
         type="button"
         className="farmap-telemetry-timeline__toggle"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          userToggledRef.current = true;
+          setExpanded((prev) => !prev);
+        }}
       >
         <span className="farmap-telemetry-timeline__toggle-main">
           <span
@@ -506,6 +882,9 @@ export function AgentExecutionTimeline({
           <span className="farmap-telemetry-timeline__title">{headerTitle}</span>
         </span>
         <span className="farmap-telemetry-timeline__meta">
+          {liveElapsedLabel && (
+            <span className="farmap-telemetry-timeline__elapsed">已用时 {liveElapsedLabel}</span>
+          )}
           {steps.length > 0 && (
             <span className="farmap-telemetry-timeline__count">
               {completedCount}/{steps.length} 步
@@ -525,10 +904,14 @@ export function AgentExecutionTimeline({
 
       {expanded && (
         <div className="farmap-telemetry-timeline__body">
-          {statusMessage && isRunning && (
+          {(statusMessage || isSynthesizing) && isRunning && (
             <div className="farmap-telemetry-timeline__status-note" role="status">
               <Sparkles size={12} aria-hidden="true" />
-              <span>{statusMessage}</span>
+              <span>
+                {isSynthesizing
+                  ? (answering ? "所有农情工具已完成调用，正在实时生成农艺建议…" : "所有农情工具已完成调用，模型正在综合分析证据…")
+                  : statusMessage}
+              </span>
             </div>
           )}
           <ol className="farmap-telemetry-timeline__list">
@@ -587,9 +970,7 @@ export function AgentTelemetryPillBar({
   telemetry,
   startedAt,
   finishedAt,
-  fallbackModel,
 }: AgentTelemetryPillBarProps) {
-  const modelName = telemetry?.selectedModel || telemetry?.modelsUsed?.[0] || fallbackModel;
   const totalLatencyMs = telemetry?.totalLatencyMs
     ?? (startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt
       ? finishedAt - startedAt
@@ -606,7 +987,7 @@ export function AgentTelemetryPillBar({
   const cacheHitRate = computePromptCacheHitRate(inputTokens, cacheReadTokens);
   const grounding = groundingLabel(telemetry?.groundingLayer);
 
-  if (!modelName && !latencyLabel && totalTokens === undefined && cacheHitRate === undefined && !grounding) {
+  if (!latencyLabel && totalTokens === undefined && cacheHitRate === undefined && !grounding) {
     return null;
   }
 
@@ -615,20 +996,6 @@ export function AgentTelemetryPillBar({
     : undefined;
 
   const segments: Array<{ key: string; node: React.ReactNode }> = [];
-
-  if (modelName) {
-    segments.push({
-      key: "model",
-      node: (
-        <span className="farmap-telemetry-pill" title={`模型：${modelName}`}>
-          <span className="farmap-telemetry-pill__icon" aria-hidden="true">
-            <Cpu size={12} />
-          </span>
-          <span className="farmap-telemetry-pill__value">{modelName}</span>
-        </span>
-      ),
-    });
-  }
 
   if (latencyLabel) {
     segments.push({
@@ -705,7 +1072,7 @@ export function AgentTelemetryPillBar({
 }
 
 export type AgentExecutionTelemetryBarProps = {
-  /** Structured steps (optional; auto-derived from `activity`, `telemetry.toolCalls`, or `runtimeEvents` when omitted). */
+  /** Structured steps (optional; auto-derived from `activity`, `telemetry.toolCalls`, `parts`, or `runtimeEvents` when omitted). */
   steps?: AgentExecutionStep[];
   /** Existing `ChatActivity` from `useCopilotStream` / `CopilotMessage`. */
   activity?: ChatActivity;
@@ -713,8 +1080,12 @@ export type AgentExecutionTelemetryBarProps = {
   telemetry?: AgentTurnTelemetry;
   /** Optional saved `runtimeActivity.events` from `CopilotConversationView`. */
   runtimeEvents?: RuntimeActivityEventLike[];
+  /** Ordered message parts (merges `tool_call` parts into the unified timeline). */
+  parts?: MessagePart[];
   /** Whether the current turn is still streaming. */
   pending?: boolean;
+  /** Whether text answer content has started streaming. */
+  answering?: boolean;
   /** Live status message from SSE `status` event. */
   statusMessage?: string;
   /** Client-side stream start/end timestamps (ms) as latency fallback. */
@@ -735,11 +1106,12 @@ export function AgentExecutionTelemetryBar({
   activity,
   telemetry,
   runtimeEvents,
+  parts,
   pending = false,
+  answering = false,
   statusMessage,
   startedAt,
   finishedAt,
-  fallbackModel,
   showTimeline = true,
   showPillBar = true,
   defaultExpanded = false,
@@ -747,20 +1119,17 @@ export function AgentExecutionTelemetryBar({
   className,
 }: AgentExecutionTelemetryBarProps) {
   const normalizedSteps = useMemo(
-    () => normalizeExecutionSteps({ steps, activity, telemetry, runtimeEvents, pending }),
-    [steps, activity, telemetry, runtimeEvents, pending],
+    () => normalizeExecutionSteps({ steps, activity, telemetry, runtimeEvents, parts, pending }),
+    [steps, activity, telemetry, runtimeEvents, parts, pending],
   );
 
   const hasTimeline = showTimeline && (normalizedSteps.length > 0 || Boolean(statusMessage));
   const hasTelemetry = showPillBar && Boolean(
-    telemetry?.selectedModel
-    || telemetry?.modelsUsed?.length
-    || telemetry?.totalLatencyMs !== undefined
+    telemetry?.totalLatencyMs !== undefined
     || telemetry?.inputTokens !== undefined
     || telemetry?.outputTokens !== undefined
     || telemetry?.cacheReadTokens !== undefined
     || telemetry?.groundingLayer
-    || fallbackModel
     || (startedAt !== undefined && finishedAt !== undefined),
   );
 
@@ -778,7 +1147,10 @@ export function AgentExecutionTelemetryBar({
         <AgentExecutionTimeline
           steps={normalizedSteps}
           pending={pending}
+          answering={answering}
           statusMessage={statusMessage}
+          startedAt={startedAt}
+          finishedAt={finishedAt}
           defaultExpanded={defaultExpanded}
         />
       )}
@@ -787,7 +1159,6 @@ export function AgentExecutionTelemetryBar({
           telemetry={telemetry}
           startedAt={startedAt}
           finishedAt={finishedAt}
-          fallbackModel={fallbackModel}
         />
       )}
     </div>

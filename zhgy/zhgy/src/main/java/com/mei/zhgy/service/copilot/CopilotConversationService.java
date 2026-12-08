@@ -19,6 +19,8 @@ import java.util.UUID;
 public class CopilotConversationService {
     /** Conversation context is durable; expiry is a renewable inactivity window, not deletion. */
     private static final Duration TTL = Duration.ofDays(30);
+    public static final String PROACTIVE_REMINDER_PREFIX = "proactive-reminders-user-";
+    public static final String PROACTIVE_REMINDER_TITLE = "农事日程提醒";
     private final CopilotConversationRepository repository;
     private final CopilotContextAssembler assembler;
     private final ObjectMapper mapper;
@@ -102,14 +104,30 @@ public class CopilotConversationService {
                 .runtimeActivity(includeHistory && activityJournal != null ? activityJournal.read(conversationId, userId) : null).build();
     }
 
-    /** Returns only rows owned by this user. No cross-user conversation lookup is possible. */
+    /** Returns only rows owned by this user. Always pins the dedicated proactive reminder thread at top. */
     public List<CopilotConversationListItem> list(Long userId, int limit) {
+        if (userId != null) {
+            try { ensureProactiveReminderConversation(userId); } catch (Exception ignored) {}
+        }
         int safeLimit = Math.max(1, Math.min(limit, 50));
-        return repository.list(userId, safeLimit).stream()
+        List<CopilotConversationSnapshot> snapshots = new ArrayList<>(repository.list(userId, safeLimit));
+        snapshots.sort((a, b) -> {
+            boolean aRem = isProactiveReminderConversation(a.getConversationId());
+            boolean bRem = isProactiveReminderConversation(b.getConversationId());
+            if (aRem != bRem) return aRem ? -1 : 1;
+            if (a.isPinned() != b.isPinned()) return a.isPinned() ? -1 : 1;
+            Instant au = a.getUpdatedAt() == null ? Instant.EPOCH : a.getUpdatedAt();
+            Instant bu = b.getUpdatedAt() == null ? Instant.EPOCH : b.getUpdatedAt();
+            return bu.compareTo(au);
+        });
+        return snapshots.stream()
                 .map(snapshot -> CopilotConversationListItem.builder()
                         .conversationId(snapshot.getConversationId())
-                        .title(snapshot.getCustomTitle() != null && !snapshot.getCustomTitle().isBlank() ? snapshot.getCustomTitle().trim() : historyTitle(snapshot, userId))
-                        .pinned(snapshot.isPinned())
+                        .title(isProactiveReminderConversation(snapshot.getConversationId())
+                                ? PROACTIVE_REMINDER_TITLE
+                                : (snapshot.getCustomTitle() != null && !snapshot.getCustomTitle().isBlank()
+                                ? snapshot.getCustomTitle().trim() : historyTitle(snapshot, userId)))
+                        .pinned(snapshot.isPinned() || isProactiveReminderConversation(snapshot.getConversationId()))
                         .status(expired(snapshot) ? "INACTIVE" : snapshot.getStatus())
                         .lastIntent(snapshot.getLastIntent())
                         .turnCount(snapshot.getTurnCount())
@@ -117,6 +135,98 @@ public class CopilotConversationService {
                         .activeContext(snapshot.getActiveContext() == null ? null : snapshot.getActiveContext().copy())
                         .build())
                 .toList();
+    }
+
+    public static boolean isProactiveReminderConversation(String conversationId) {
+        return conversationId != null && conversationId.startsWith(PROACTIVE_REMINDER_PREFIX);
+    }
+
+    public static String proactiveReminderConversationId(Long userId) {
+        return PROACTIVE_REMINDER_PREFIX + userId;
+    }
+
+    public synchronized String ensureProactiveReminderConversation(Long userId) {
+        String convId = proactiveReminderConversationId(userId);
+        Optional<CopilotConversationSnapshot> existing = repository.find(convId, userId);
+        if (existing.isPresent()) {
+            CopilotConversationSnapshot snap = existing.get();
+            if (!PROACTIVE_REMINDER_TITLE.equals(snap.getCustomTitle())) {
+                repository.rename(convId, userId, PROACTIVE_REMINDER_TITLE);
+            }
+            if (!snap.isPinned()) {
+                repository.setPinned(convId, userId, true);
+            }
+            return convId;
+        }
+        Instant now = Instant.now();
+        CopilotConversationSnapshot snapshot = CopilotConversationSnapshot.builder()
+                .conversationId(convId)
+                .userId(userId)
+                .status("ACTIVE")
+                .customTitle(PROACTIVE_REMINDER_TITLE)
+                .pinned(true)
+                .activeContext(new CopilotStableContext())
+                .lastIntent(CopilotIntent.OPERATIONS_STATUS_QUERY)
+                .summary("{}")
+                .summaryVersion(0)
+                .turnCount(0)
+                .version(0)
+                .createdAt(now)
+                .updatedAt(now)
+                .expiresAt(now.plus(Duration.ofDays(3650)))
+                .recentTurns(new ArrayList<>())
+                .build();
+        try {
+            repository.create(snapshot);
+        } catch (Exception ignored) {
+            // Concurrent creation race: proceed to enforce title & pin
+        }
+        repository.rename(convId, userId, PROACTIVE_REMINDER_TITLE);
+        repository.setPinned(convId, userId, true);
+        // Seed a concise welcome assistant turn if empty so opening the thread immediately explains its purpose.
+        if (repository.allTurns(convId, userId).isEmpty()) {
+            String welcome = "您好！这里是您的专属 **「农事日程提醒」** 对话窗口。\n\n"
+                    + "- 当您或 Agent 设定的未来农事计划临近提醒时间（默认计划当天 **08:00**）时，我会主动在这里给您发送带实时气象核验的执行提醒。\n"
+                    + "- 您可以直接在这里用自然语言告诉我：**查看排期、新增计划、修改时间、标记开始/完成，或删除计划**。";
+            Map<String, Object> part = new LinkedHashMap<>();
+            part.put("type", "text");
+            part.put("id", "proactive-welcome-1");
+            part.put("markdown", welcome);
+            part.put("citations", List.of());
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("schemaVersion", 1);
+            metadata.put("messageParts", List.of(part));
+            appendAssistantAnswer(convId, userId, CopilotIntent.OPERATIONS_STATUS_QUERY, "proactive-welcome", welcome, metadata);
+        }
+        return convId;
+    }
+
+    public String appendProactiveReminderTurn(Long userId, String traceId, String markdown, Map<String, Object> uiBlock) {
+        String convId = ensureProactiveReminderConversation(userId);
+        List<Map<String, Object>> parts = new ArrayList<>();
+        Map<String, Object> textPart = new LinkedHashMap<>();
+        textPart.put("type", "text");
+        textPart.put("id", "proactive-text-" + UUID.randomUUID());
+        textPart.put("markdown", markdown);
+        textPart.put("citations", List.of());
+        parts.add(textPart);
+
+        List<Map<String, Object>> blocks = new ArrayList<>();
+        if (uiBlock != null && !uiBlock.isEmpty()) {
+            blocks.add(uiBlock);
+            Map<String, Object> blockPart = new LinkedHashMap<>();
+            blockPart.put("type", "ui_block");
+            blockPart.put("blockKey", String.valueOf(uiBlock.getOrDefault("blockKey", "proactive-block")));
+            blockPart.put("block", uiBlock);
+            blockPart.put("citations", List.of());
+            parts.add(blockPart);
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("schemaVersion", 1);
+        metadata.put("messageParts", parts);
+        if (!blocks.isEmpty()) metadata.put("uiBlocks", blocks);
+        appendAssistantAnswer(convId, userId, CopilotIntent.OPERATIONS_STATUS_QUERY, traceId, markdown, metadata);
+        return convId;
     }
 
     /** Explicit history selection renews the activity window and returns its bounded context. */
@@ -135,12 +245,18 @@ public class CopilotConversationService {
     }
 
     public void setPinned(String conversationId, Long userId, boolean pinned) {
+        if (isProactiveReminderConversation(conversationId) && !pinned) {
+            return;
+        }
         if (!repository.setPinned(conversationId, userId, pinned)) {
             throw new CopilotConversationException("CONVERSATION_NOT_FOUND", "未找到该历史会话。", 404);
         }
     }
 
     public void delete(String conversationId, Long userId) {
+        if (isProactiveReminderConversation(conversationId)) {
+            throw new CopilotConversationException("PROTECTED_CONVERSATION", "专属「农事日程提醒」会话已固定，不支持删除。", 400);
+        }
         if (!repository.delete(conversationId, userId)) {
             throw new CopilotConversationException("CONVERSATION_NOT_FOUND", "未找到该历史会话。", 404);
         }

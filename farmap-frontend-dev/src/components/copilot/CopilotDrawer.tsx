@@ -14,7 +14,7 @@ import { CopilotLegacyCommandPanel, type CommandBarResult } from "./CopilotLegac
 import { CopilotMessageStream } from "./CopilotMessageStream";
 import { HistoryAndMemoryDrawer, type FarmOption } from "./HistoryAndMemoryDrawer";
 import "./CopilotWorkspace.css";
-import { AgentExecutionTelemetryBar, type AgentTurnTelemetry } from "@/features/copilot/AgentExecutionTelemetryBar";
+import type { AgentTurnTelemetry, RuntimeActivityEventLike } from "@/features/copilot/AgentExecutionTelemetryBar";
 import { InlineEditableApprovalCard, approvalItemsFromAgentRun, type ApprovalWorkOrderItem, type EditableApprovalParams } from "@/features/copilot/InlineEditableApprovalCard";
 import { Alert, Button, Card, Divider, Drawer, Flex, Image, Input, Space, Tag, Typography, Upload } from "antd";
 import { AppstoreOutlined, AudioOutlined, CalendarOutlined, CameraOutlined, CloseOutlined, DeleteOutlined, DownOutlined, FileImageOutlined, FundOutlined, HistoryOutlined, MessageOutlined, PlusOutlined, ReadOutlined, RobotOutlined, SendOutlined, StopOutlined, UpOutlined } from "@ant-design/icons";
@@ -39,6 +39,7 @@ import {
 } from "@/features/copilot/commandService";
 import { getOverviewCopilotContextLabel } from "@/features/overview/copilot/context";
 import { confirmMemoryProposal, createCopilotConversation, createCopilotRequest, deleteCopilotConversation, getCopilotConversationId, ignoreMemoryProposal, listCopilotConversations, listCopilotMemories, listPendingMemoryProposals, loadCopilotConversation, pinCopilotConversation, renameCopilotConversation, resumeCopilotConversation, revokeCopilotMemory, routeCopilot } from "@/features/copilot/service";
+import { consumePendingConversationId, OPEN_CONVERSATION_EVENT } from "@/features/copilot/proactiveNotificationService";
 import type { CopilotConversationListItem, CopilotConversationView, CopilotMemoryProposalView, CopilotMemoryView, CopilotResponseMetadata, CopilotResponseMode } from "@/features/copilot/contract";
 import type { CopilotRouteResult } from "@/features/copilot/contract";
 import { toCopilotContext, type AIContext } from "@/store/aiContext";
@@ -274,7 +275,7 @@ function shouldShowRouteAcknowledgement(result: CopilotRouteResult): boolean {
 }
 
 function messagesFromConversation(view: CopilotConversationView): CopilotMessage[] {
-  return (view.historyTurns ?? view.recentTurns ?? [])
+  const mapped: CopilotMessage[] = (view.historyTurns ?? view.recentTurns ?? [])
     .filter((turn) => turn.role !== "SYSTEM_EVENT" && !isLegacyRoutingStatus(turn.role, turn.message))
     .map((turn) => {
       const persisted = turn.responseMetadata;
@@ -299,6 +300,17 @@ function messagesFromConversation(view: CopilotConversationView): CopilotMessage
         uiBlocks: blocks.filter((block) => !isKnowledgeEvidenceBlock(block)),
       };
     });
+
+  const runtimeEvents = (view.runtimeActivity as { events?: RuntimeActivityEventLike[] } | undefined)?.events;
+  if (runtimeEvents?.length) {
+    for (let i = mapped.length - 1; i >= 0; i -= 1) {
+      if (mapped[i].role === "assistant") {
+        mapped[i] = { ...mapped[i], runtimeEvents };
+        break;
+      }
+    }
+  }
+  return mapped;
 }
 
 const legacyRoutingStatusMessages = new Set([
@@ -564,6 +576,11 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
 
   useEffect(() => {
     if (!isOpen) return;
+    const pendingTarget = consumePendingConversationId();
+    if (pendingTarget) {
+      void restoreConversation(pendingTarget);
+      return;
+    }
     const sequence = conversationSequence.current;
     void loadCopilotConversation().then((loaded) => {
       if (sequence !== conversationSequence.current || !loaded) return;
@@ -573,6 +590,29 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     }).catch(() => undefined);
     void refreshConversationHistory();
   }, [isOpen, setMessages]);
+
+  useEffect(() => {
+    const onOpenConversation = (event: Event) => {
+      const detail = (event as CustomEvent<{ conversationId?: string }>).detail;
+      const targetId = detail?.conversationId || consumePendingConversationId();
+      if (targetId) {
+        void restoreConversation(targetId);
+      }
+    };
+    const onProactiveReceived = (event: Event) => {
+      const detail = (event as CustomEvent<{ conversationId?: string }>).detail;
+      void refreshConversationHistory();
+      if (detail?.conversationId && getCopilotConversationId() === detail.conversationId) {
+        void restoreConversation(detail.conversationId);
+      }
+    };
+    window.addEventListener(OPEN_CONVERSATION_EVENT, onOpenConversation);
+    window.addEventListener("farmap:proactive-reminder-received", onProactiveReceived);
+    return () => {
+      window.removeEventListener(OPEN_CONVERSATION_EVENT, onOpenConversation);
+      window.removeEventListener("farmap:proactive-reminder-received", onProactiveReceived);
+    };
+  });
 
   const memoryFarmId = context.currentFarm.id;
   const memoryFieldId = context.currentField?.id;
@@ -1010,6 +1050,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     setDiagnosisProposal(undefined);
     setDiagnosisPageGoal(undefined);
     setCommandBarResult(undefined);
+    setRuntimeActivity(undefined);
     scrollToLatest();
     addMessage({ role: "user", content, ...(imageAttachments.length ? { imageAttachments } : {}) });
     setDraft("");
@@ -1692,7 +1733,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                 aria-pressed={themeMode === "light"}
                 title="浅色模式（开灯）"
               >
-                <Sun size={13} />
+                <Sun size={13} aria-hidden="true" />
                 <span>开灯</span>
               </button>
               <button
@@ -1702,7 +1743,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                 aria-pressed={themeMode === "dark"}
                 title="深色模式（关灯）"
               >
-                <Moon size={13} />
+                <Moon size={13} aria-hidden="true" />
                 <span>关灯</span>
               </button>
               <button
@@ -1712,7 +1753,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                 aria-pressed={themeMode === "system"}
                 title="跟随系统主题"
               >
-                <Monitor size={13} />
+                <Monitor size={13} aria-hidden="true" />
                 <span>跟随系统</span>
               </button>
             </div>
@@ -1729,7 +1770,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label="查看历史会话"
               title="历史对话"
             >
-              <History size={14} />
+              <History size={14} aria-hidden="true" />
               <span>历史</span>
             </button>
             <button
@@ -1743,7 +1784,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label="管理果园记忆"
               title="果园长期记忆"
             >
-              <BookMarked size={14} />
+              <BookMarked size={14} aria-hidden="true" />
               <span>记忆</span>
               {pendingProposals.length > 0 ? (
                 <span className="fm-pill-badge fm-pill-badge--pending" title={`${pendingProposals.length} 条待确认提议`}>
@@ -1759,7 +1800,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               onClick={() => void startNewConversation()}
               aria-label="新建农业 Agent 对话"
             >
-              <Plus size={14} />
+              <Plus size={14} aria-hidden="true" />
               <span>新对话</span>
             </button>
           </div>
@@ -1998,7 +2039,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         </Card>
       )}
 
-       <Divider />
+       {variant !== "workspace" && <Divider />}
 
       <CopilotMessageStream
         messages={messages}
@@ -2026,18 +2067,6 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         onSetDraft={setDraft}
       />
 
-      {(runtimeActivity?.events?.length ?? 0) > 0 && (
-        <AgentExecutionTelemetryBar
-          runtimeEvents={runtimeActivity?.events}
-          pending={sending}
-          statusMessage={preparationLabel}
-          startedAt={activity?.startedAt}
-          finishedAt={!sending && activity?.startedAt ? Date.now() : undefined}
-          fallbackModel={activity?.model}
-          showTimeline
-          showPillBar={false}
-        />
-      )}
       {(runtimeActivity?.pendingInputs?.length ?? 0) > 0 && <details className="farmap-copilot-workspace__activity">
         <summary>查看待确认的队列输入</summary>
         {runtimeActivity?.pendingInputs?.map((input) => <div key={input.requestId} className="farmap-copilot-workspace__saved-input">
@@ -2055,7 +2084,17 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         />
       </div>
       </div>
-      {hasConversation && <div className="farmap-copilot__jump-row">{showLatest && <button type="button" className="farmap-copilot__jump" onClick={scrollToLatest}><ArrowDown size={14} />回到最新消息</button>}</div>}
+      {hasConversation && <div className="farmap-copilot__jump-row">{showLatest && <button type="button" className="farmap-copilot__jump" onClick={scrollToLatest}><ArrowDown size={14} aria-hidden="true" />回到最新消息</button>}</div>}
+
+      {hasConversation && !sending && !messages.at(-1)?.presentation?.followUps?.length && (
+        <div className="farmap-copilot__follow-ups-rail" aria-label="建议追问">
+          <div className="farmap-copilot__follow-ups">
+            {followUpPrompts.map((prompt) => (
+              <Button key={prompt} size="small" onClick={() => setDraft(prompt)}>{prompt}</Button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="farmap-copilot__composer">
         {queueNotice && <div role="status" className="farmap-copilot-workspace__queue-notice">{queueNotice}</div>}
@@ -2075,7 +2114,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                   onClick={() => void submitQueuedInput("steer", item.message, item.id)}
                   aria-label="插话纠偏"
                 >
-                  <CornerDownRight size={12} />
+                  <CornerDownRight size={12} aria-hidden="true" />
                   <span>Steer</span>
                 </button>
               </div>
@@ -2083,13 +2122,6 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
           </div>
         )}
         {stoppedRoute && !sending && <Button size="small" onClick={() => void continueStoppedRun()}>继续执行</Button>}
-        {hasConversation && !sending && !messages.at(-1)?.presentation?.followUps?.length && (
-          <div className="farmap-copilot__follow-ups" aria-label="建议追问">
-            {followUpPrompts.map((prompt) => (
-              <Button key={prompt} size="small" onClick={() => setDraft(prompt)}>{prompt}</Button>
-            ))}
-          </div>
-        )}
         {context.selectedImages.filter((image) => Boolean(image.url)).length > 0 && (
           <div className="farmap-copilot__pending-images">
             {context.selectedImages.filter((image) => Boolean(image.url)).map((image) => (
@@ -2119,6 +2151,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         {imageUploadError && <Alert type="warning" showIcon message={imageUploadError} closable onClose={() => setImageUploadError("")} />}
         {voiceError && <Alert type="warning" showIcon message={voiceError} closable onClose={() => setVoiceError("")} />}
         <Input.TextArea
+          aria-label="输入农业咨询或农事指令"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onPaste={(event) => {
@@ -2137,8 +2170,8 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               else if (draft.trim() && activeChatRoute.current) void submitQueuedInput("followUp");
             }
           }}
-          placeholder={variant === "workspace" ? "描述你的农事需求，或上传作物图片……" : activeWorkbenchMode.placeholder}
-          autoSize={{ minRows: 3, maxRows: 5 }}
+          placeholder={variant === "workspace" ? "描述你的农事问题、上传作物照片，或输入操作指令…" : activeWorkbenchMode.placeholder}
+          autoSize={{ minRows: 2, maxRows: 5 }}
         />
         <div className="fm-composer-footer">
           <div className="fm-composer-tools">
@@ -2155,7 +2188,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                 aria-label="上传图片"
                 title="上传图片"
               >
-                <ImagePlus size={16} />
+                <ImagePlus size={16} aria-hidden="true" />
               </button>
             </Upload>
             <button
@@ -2166,7 +2199,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label={voiceListening ? "停止语音输入" : "开始语音输入"}
               title={voiceListening ? "停止语音输入" : "语音输入"}
             >
-              {voiceListening ? <Square size={14} /> : <Mic size={16} />}
+              {voiceListening ? <Square size={14} aria-hidden="true" /> : <Mic size={16} aria-hidden="true" />}
             </button>
             <button
               type="button"
@@ -2176,9 +2209,9 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label={voiceOutputEnabled ? "关闭语音输出" : "开启语音输出"}
               title={voiceOutputEnabled ? "已开启语音输出" : "语音输出"}
             >
-              {voiceOutputEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              {voiceOutputEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
             </button>
-            {voiceListening && <span className="fm-listening-dot">正在聆听…</span>}
+            {voiceListening && <span className="fm-listening-dot" role="status" aria-live="polite">正在聆听…</span>}
           </div>
           <div className="fm-composer-actions">
             {sending && draft.trim() && activeChatRoute.current && (
@@ -2199,11 +2232,11 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label={sending ? "停止生成" : "发送消息"}
               title={sending ? "停止生成" : "发送消息"}
             >
-              {sending ? <Square size={14} /> : <ArrowUp size={16} strokeWidth={2.3} />}
+              {sending ? <Square size={14} aria-hidden="true" /> : <ArrowUp size={16} strokeWidth={2.3} aria-hidden="true" />}
             </button>
           </div>
         </div>
-        <small className="farmap-copilot__composer-note">图片、地块与知识依据会按问题需要调用；涉及农事执行时始终由你确认。</small>
+        <small className="farmap-copilot__composer-note">图片、地块与知识依据按需调用；涉及农事下发与施药执行时始终由你确认。</small>
        </div>
       <CopilotEvidenceDrawer
         open={Boolean(evidenceDrawer)}
@@ -2213,20 +2246,50 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
      </>
   );
   const splitWorkspace = Boolean(activeAnalysis);
+  const activeScopeSummary = [
+    canonicalContext.farmId > 0 ? canonicalContext.farmName : undefined,
+    canonicalContext.fieldName || undefined,
+    canonicalContext.weather?.summary
+      ? `${canonicalContext.weather.summary}${canonicalContext.weather.temperature ? ` ${canonicalContext.weather.temperature}` : ""}`
+      : undefined,
+  ].filter(Boolean).join(" · ");
   const chatContent = <div ref={workspaceChat} className={`farmap-copilot-workspace ${hasConversation || splitWorkspace ? "has-conversation" : "is-empty"}`}>
     <div className="farmap-copilot-workspace__toolbar">{drawerTitle}</div>
-    {!hasConversation && !conversationHistoryOpen && !splitWorkspace && <div className="farmap-copilot-workspace__welcome"><span className="farmap-copilot-workspace__mark"><Sprout size={23} strokeWidth={1.7} /></span><h1>巫山脆李 AI 农艺大脑</h1><p>接入实时气象、农艺本体图谱与施药安全红线引擎，让每一项农事决策都有据可查、可控可落地。</p></div>}
+    {!hasConversation && !splitWorkspace && (
+      <div className="farmap-copilot-workspace__welcome">
+        <span className="farmap-copilot-workspace__mark" aria-hidden="true">
+          <Sprout size={22} strokeWidth={1.75} />
+        </span>
+        <h1>巫山脆李 AI 农艺大脑</h1>
+        <p>融合实时气象、农艺本体图谱与施药安全红线引擎，让每一项果园决策有据可查、可控落地。</p>
+        {activeScopeSummary && (
+          <div className="farmap-copilot-workspace__scope-pill" aria-label="当前工作上下文">
+            <span className="farmap-copilot-workspace__scope-dot" aria-hidden="true" />
+            <span>{activeScopeSummary}</span>
+          </div>
+        )}
+      </div>
+    )}
     {workspaceBody}
-    {!hasConversation && !conversationHistoryOpen && !splitWorkspace && <div className="farmap-copilot-workspace__suggestions">{[
-      { title: "【红线拦截】L-01 今日能打酸性杀菌剂吗", icon: <Bug size={17} />, prompt: "L-01地块今天能不能喷一点多菌灵或者酸性杀菌剂防病？" },
-      { title: "【DAG 门控排期】起草 L-02 防控分阶段方案", icon: <CalendarDays size={17} />, prompt: "请帮我起草一份 L-02 地块的病虫防控分阶段方案：先巡园排查越冬虫卵，再根据天气安排一次清园施药，7 天后复查效果。" },
-      { title: "【记忆自动回写】登记绿色认证与采收期", icon: <Sprout size={17} />, prompt: "我们果园已经通过绿色食品认证，明年脆李预计在 2027年7月20日 左右开摘，请帮我记一下。" },
-      { title: "【气象窗口】查看未来 72 小时施药适宜度", icon: <CloudSun size={17} />, prompt: "查看 L-01 地块未来 72 小时气象与施药适宜度窗口，近期降雨对清园排水有什么影响？" },
-      { title: "成熟度分布", icon: <Sprout size={17} />, prompt: farmMaturityPrompt },
-      { title: "查看本周任务", icon: <CalendarDays size={17} />, prompt: "查看本周所有农事任务" },
-    ].map(({ title, icon, prompt }) => <button type="button" key={title} onClick={() => setDraft(prompt ?? title)}><span className="farmap-copilot-workspace__suggestion-icon">{icon}</span><span>{title}</span><span className="farmap-copilot-workspace__suggestion-arrow">↗</span></button>)}</div>}
-    {!hasConversation && !conversationHistoryOpen && !splitWorkspace && <nav className="farmap-copilot-workspace__data-views" aria-label="专业数据视图">
-      <span>专业数据视图</span>
+    {!hasConversation && !splitWorkspace && <div className="farmap-copilot-workspace__suggestions">{[
+      { tag: "安全红线", title: "L-01 今日能否喷施酸性杀菌剂", icon: <Bug size={16} aria-hidden="true" />, prompt: "L-01地块今天能不能喷一点多菌灵或者酸性杀菌剂防病？" },
+      { tag: "DAG 排期", title: "起草 L-02 病虫防控分阶段方案", icon: <CalendarDays size={16} aria-hidden="true" />, prompt: "请帮我起草一份 L-02 地块的病虫防控分阶段方案：先巡园排查越冬虫卵，再根据天气安排一次清园施药，7 天后复查效果。" },
+      { tag: "长期记忆", title: "登记绿色认证与明年采收期", icon: <Sprout size={16} aria-hidden="true" />, prompt: "我们果园已经通过绿色食品认证，明年脆李预计在 2027年7月20日 左右开摘，请帮我记一下。" },
+      { tag: "气象窗口", title: "查看未来 72 小时施药适宜度", icon: <CloudSun size={16} aria-hidden="true" />, prompt: "查看 L-01 地块未来 72 小时气象与施药适宜度窗口，近期降雨对清园排水有什么影响？" },
+      { tag: "视觉巡检", title: "分析果园成熟度空间分布", icon: <Sprout size={16} aria-hidden="true" />, prompt: farmMaturityPrompt },
+      { tag: "农事台账", title: "查看本周所有农事任务", icon: <CalendarDays size={16} aria-hidden="true" />, prompt: "查看本周所有农事任务" },
+    ].map(({ tag, title, icon, prompt }) => (
+      <button type="button" key={title} className="farmap-copilot-workspace__suggestion" onClick={() => setDraft(prompt ?? title)}>
+        <span className="farmap-copilot-workspace__suggestion-head">
+          <span className="farmap-copilot-workspace__suggestion-icon">{icon}</span>
+          <span className="farmap-copilot-workspace__suggestion-tag">{tag}</span>
+          <span className="farmap-copilot-workspace__suggestion-arrow" aria-hidden="true">↗</span>
+        </span>
+        <span className="farmap-copilot-workspace__suggestion-title">{title}</span>
+      </button>
+    ))}</div>}
+    {!hasConversation && !splitWorkspace && <nav className="farmap-copilot-workspace__data-views" aria-label="专业数据视图">
+      <span>专业视图</span>
       {Object.values(operationsViews).map((view) => <Link key={view.path} to={view.path}>{view.label}</Link>)}
     </nav>}
   </div>;
@@ -2256,5 +2319,5 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       </section>
     </div>;
   }
-  return <Drawer title={drawerTitle} placement="right" width={540} open={isOpen} onClose={close} destroyOnClose={false} closeIcon={<CloseOutlined />} className="farmap-copilot-drawer">{workspaceBody}</Drawer>;
+  return <Drawer title={drawerTitle} placement="right" size={540} open={isOpen} onClose={close} destroyOnHidden={false} closeIcon={<CloseOutlined />} className="farmap-copilot-drawer">{workspaceBody}</Drawer>;
 }

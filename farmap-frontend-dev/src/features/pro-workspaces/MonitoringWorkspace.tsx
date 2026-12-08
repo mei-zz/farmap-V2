@@ -142,7 +142,6 @@ export default function MonitoringWorkspace() {
   const farm = useAIContextStore((s) => s.context.currentFarm);
   const fieldId = useAIContextStore((s) => s.context.currentField?.id);
   const contextWeather = useAIContextStore((s) => s.context.currentWeather);
-  const referenceDate = useAIContextStore((s) => s.context.referenceDate)?.slice(0, 10);
   const setContext = useAIContextStore((s) => s.setContext);
   const openCopilot = useCopilotStore((s) => s.open);
   const setDraft = useCopilotStore((s) => s.setDraft);
@@ -181,7 +180,7 @@ export default function MonitoringWorkspace() {
     setLoading(true);
     try {
       const [agRes, mcRes, matRes] = await Promise.allSettled([
-        loadAgriculturalContext(effectiveFarmId, referenceDate),
+        loadAgriculturalContext(effectiveFarmId),
         fetchMonitoringCenter(effectiveFarmId),
         getMaturityRuns(effectiveFarmId),
       ]);
@@ -191,7 +190,7 @@ export default function MonitoringWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [effectiveFarmId, referenceDate]);
+  }, [effectiveFarmId]);
 
   useEffect(() => {
     setContext({ currentPage: "/monitoring", pageKey: "/monitoring" });

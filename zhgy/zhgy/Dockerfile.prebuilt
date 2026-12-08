@@ -1,0 +1,31 @@
+FROM eclipse-temurin:17-jre-jammy
+WORKDIR /app
+
+# Switch Ubuntu Jammy apt sources to Tencent Cloud mirror for fast Tencent CVM builds
+RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list \
+    && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils \
+    && curl -fsSL https://npmmirror.com/mirrors/node/v22.14.0/node-v22.14.0-linux-x64.tar.xz \
+       | tar -xJ -C /usr/local --strip-components=1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /app/logs /app/uploads /app/knowledge-storage /app/pi-runtime
+
+COPY pi-runtime/package.json pi-runtime/package-lock.json /app/pi-runtime/
+RUN cd /app/pi-runtime \
+    && npm ci --omit=dev --ignore-scripts --registry=https://registry.npmmirror.com
+
+COPY pi-runtime/worker.mjs pi-runtime/capture-preview.mjs /app/pi-runtime/
+COPY zhgy-0.0.1-SNAPSHOT.jar /app/app.jar
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright \
+    FARMAP_PI_NODE=/usr/local/bin/node \
+    FARMAP_PI_WORKER=/app/pi-runtime/worker.mjs \
+    FARMAP_CAMERA_PREVIEW_NODE=/usr/local/bin/node \
+    FARMAP_CAMERA_PREVIEW_WORKER=/app/pi-runtime/capture-preview.mjs
+
+RUN node /app/pi-runtime/node_modules/playwright/cli.js install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

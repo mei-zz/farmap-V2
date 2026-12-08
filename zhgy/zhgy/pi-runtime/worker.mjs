@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-const MAX_SESSIONS = 64, MAX_TURNS = 8, MAX_CALLS = 16, MAX_REGISTERED_TOOLS = 24, MAX_INPUT = 262144, MAX_RUN_MS = 120000, TTL = 30 * 60 * 1000;
+const MAX_SESSIONS = 64, MAX_TURNS = 8, MAX_CALLS = 16, MAX_REGISTERED_TOOLS = 40, MAX_INPUT = 262144, MAX_RUN_MS = 120000, TTL = 30 * 60 * 1000;
 const MAX_ENVIRONMENT = 30000, MAX_SCHEMA = 30000, MAX_TOOL_TEXT = 30000;
 export const CONTEXT_BUDGET_RATIO = 0.72;
 export const DEFAULT_CONTEXT_WINDOW = 32768;
@@ -312,7 +312,47 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
         if (event.type.startsWith('tool_execution_')) {
           safe.toolName = event.toolName;
           safe.toolCallId = event.toolCallId;
-          if (event.type === 'tool_execution_end') safe.isError = !!event.isError;
+          if (event.type === 'tool_execution_start') {
+            const args = event.args && typeof event.args === 'object' ? event.args : null;
+            if (event.toolName === 'web_search' && typeof args?.query === 'string' && args.query.trim()) {
+              safe.summary = `检索词：“${args.query.trim().slice(0, 80)}”`;
+            } else if (event.toolName === 'query_agronomy_ontology' && typeof args?.entity === 'string' && args.entity.trim()) {
+              safe.summary = `检索图谱实体：“${args.entity.trim().slice(0, 60)}”`;
+            } else if (event.toolName === 'view_farm_cameras') {
+              safe.summary = '正在读取果园摄像头与实时画面入口';
+            }
+          }
+          if (event.type === 'tool_execution_end') {
+            safe.isError = !!event.isError;
+            try {
+              const rawText = event.result?.content?.[0]?.text;
+              if (typeof rawText === 'string' && rawText.startsWith('{')) {
+                const parsed = JSON.parse(rawText);
+                if (event.toolName === 'web_search') {
+                  const q = typeof parsed.query === 'string' ? parsed.query.trim().slice(0, 68) : '';
+                  const results = Array.isArray(parsed.results) ? parsed.results : [];
+                  const domains = [...new Set(results.map(r => typeof r?.domain === 'string' ? r.domain.trim() : '').filter(Boolean))];
+                  const shown = domains.slice(0, 3).join(' · ');
+                  const extra = domains.length > 3 ? ` +${domains.length - 3}` : '';
+                  const count = typeof parsed.count === 'number' ? parsed.count : results.length;
+                  if (q) {
+                    safe.summary = count > 0
+                      ? `检索词：“${q}” · 命中 ${count} 条网页${shown ? `（${shown}${extra}）` : ''}`
+                      : `检索词：“${q}” · 未命中外部网页结果`;
+                  }
+                } else if (event.toolName === 'query_agronomy_ontology' && parsed.status === 'READY') {
+                  const nCount = Array.isArray(parsed.graphNodes) ? parsed.graphNodes.length : (Array.isArray(parsed.matchedEntities) ? parsed.matchedEntities.length : 0);
+                  const rCount = Array.isArray(parsed.relations) ? parsed.relations.length : 0;
+                  safe.summary = `命中 ${nCount} 个本体节点 · ${rCount} 条因果关联`;
+                } else if (event.toolName === 'view_farm_cameras' && parsed.status === 'READY') {
+                  const cCount = typeof parsed.cameraCount === 'number' ? parsed.cameraCount : 0;
+                  safe.summary = `已调取 ${cCount} 路授权摄像头视图`;
+                } else if ((event.toolName === 'create_operations_task' || event.toolName === 'update_operations_task' || event.toolName === 'delete_operations_task') && typeof parsed.summary === 'string' && parsed.summary.trim()) {
+                  safe.summary = parsed.summary.trim().slice(0, 120);
+                }
+              }
+            } catch { /* keep summary optional */ }
+          }
         }
         send({ id: activeId, type: 'event', event: safe });
       });

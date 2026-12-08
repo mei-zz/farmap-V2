@@ -1,6 +1,6 @@
 param(
     [string]$Profile = "",
-    [string]$JavaTempDir = "D:\farmap-runtime-temp",
+    [string]$JavaTempDir = "",
     [ValidateSet("qwen", "template")]
     [string]$GenerationMode = "qwen",
     [switch]$PackagedJar
@@ -8,6 +8,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($JavaTempDir)) {
+    $JavaTempDir = Join-Path $repoRoot ".runtime\temp"
+}
+if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -and (Test-Path -LiteralPath "E:\jdk21\bin\java.exe" -PathType Leaf)) {
+    $env:JAVA_HOME = "E:\jdk21"
+}
 $envFile = Join-Path $repoRoot ".env"
 $fallbackEnvFile = Join-Path $repoRoot "deployment\.env"
 $backendRoot = Join-Path $repoRoot "zhgy\zhgy"
@@ -52,6 +58,17 @@ if ($env:BASEURL) {
 if (-not $env:FARMAP_OPENCODE_ENABLED -and -not [string]::IsNullOrWhiteSpace($env:opencode_apikey)) {
     $env:FARMAP_OPENCODE_ENABLED = 'true'
 }
+if ([string]::IsNullOrWhiteSpace($env:TAVILY_API_KEY) -and -not [string]::IsNullOrWhiteSpace($env:tavily_apikey)) {
+    $env:TAVILY_API_KEY = $env:tavily_apikey
+}
+if ([string]::IsNullOrWhiteSpace($env:TAVILY_PROXY_URL)) {
+    try {
+        $inet = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+        if ($inet -and $inet.ProxyEnable -eq 1 -and -not [string]::IsNullOrWhiteSpace($inet.ProxyServer)) {
+            $env:TAVILY_PROXY_URL = $inet.ProxyServer.Trim()
+        }
+    } catch { }
+}
 $env:RAG_GENERATION_MODE = $GenerationMode
 New-Item -ItemType Directory -Force -Path $JavaTempDir | Out-Null
 $env:TEMP = $JavaTempDir
@@ -80,7 +97,21 @@ if (-not $env:SPRING_DATA_MONGODB_HOST) { $env:SPRING_DATA_MONGODB_HOST = "127.0
 if (-not $env:SPRING_DATASOURCE_URL) { $env:SPRING_DATASOURCE_URL = "jdbc:mysql://127.0.0.1:3306/zhgy?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true" }
 if (-not $env:ZHGY_UPLOAD_DIR) { $env:ZHGY_UPLOAD_DIR = (Join-Path $repoRoot ".runtime\uploads") }
 if (-not $env:ZHGY_UPLOAD_BASE_URL) { $env:ZHGY_UPLOAD_BASE_URL = "http://127.0.0.1:8080/uploads" }
+if (-not $env:FARMAP_KNOWLEDGE_STORAGE_DIR) {
+    if (Test-Path -LiteralPath "E:\FarMapRuntime\knowledge-storage" -PathType Container) {
+        $env:FARMAP_KNOWLEDGE_STORAGE_DIR = "E:\FarMapRuntime\knowledge-storage"
+    } else {
+        $env:FARMAP_KNOWLEDGE_STORAGE_DIR = (Join-Path $repoRoot ".runtime\knowledge-storage")
+    }
+}
+if (-not $env:PLAYWRIGHT_BROWSERS_PATH -and (Test-Path -LiteralPath "E:\FarMapTools\playwright-browsers" -PathType Container)) {
+    $env:PLAYWRIGHT_BROWSERS_PATH = "E:\FarMapTools\playwright-browsers"
+}
+if (-not $env:FARMAP_CAMERA_PREVIEW_CHROMIUM -and (Test-Path -LiteralPath "C:\Program Files\Google\Chrome\Application\chrome.exe" -PathType Leaf)) {
+    $env:FARMAP_CAMERA_PREVIEW_CHROMIUM = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+}
 New-Item -ItemType Directory -Force -Path $env:ZHGY_UPLOAD_DIR | Out-Null
+New-Item -ItemType Directory -Force -Path $env:FARMAP_KNOWLEDGE_STORAGE_DIR | Out-Null
 
 # Resolve the existing local MySQL credential file in-process. Never echo the
 # values: this keeps the reproducible local launcher compatible with the

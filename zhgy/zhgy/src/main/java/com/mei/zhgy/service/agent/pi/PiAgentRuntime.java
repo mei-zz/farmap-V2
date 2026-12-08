@@ -287,7 +287,10 @@ public class PiAgentRuntime {
         ScheduledFuture<?> timeout = null;
         try {
             long timeoutMillis = "inspect_camera_maturity".equals(tool.name())
-                    ? Math.max(multimodalTimeoutMs, 100_000) : tool.multimodal() ? multimodalTimeoutMs : queryTimeoutMs;
+                    ? Math.max(multimodalTimeoutMs, 100_000)
+                    : "web_search".equals(tool.name())
+                    ? Math.max(queryTimeoutMs, 18_000)
+                    : tool.multimodal() ? multimodalTimeoutMs : queryTimeoutMs;
             timeout = toolTimers.schedule(() -> {
                 if (!completed.compareAndSet(false, true)) return;
                 query.cancel(true);
@@ -342,6 +345,13 @@ public class PiAgentRuntime {
         }
         JsonNode isError = source.get("isError");
         if (isError != null && isError.isBoolean()) safe.put("isError", isError.booleanValue());
+        JsonNode summaryNode = source.get("summary");
+        if (summaryNode != null && summaryNode.isTextual()) {
+            String cleaned = summaryNode.asText("").replaceAll("[<>\\r\\n\\u0000]", " ").replaceAll("\\s+", " ").trim();
+            if (!cleaned.isEmpty()) {
+                safe.put("summary", cleaned.length() > 220 ? cleaned.substring(0, 220) + "…" : cleaned);
+            }
+        }
         if ("message_end".equals(safe.get("type"))) {
             String selectedModel = source.path("selectedModel").asText("");
             if (selectedModel.matches("[A-Za-z0-9_.:/-]{1,180}")) safe.put("selectedModel", selectedModel);

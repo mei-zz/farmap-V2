@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, BookMarked, Check, Clock, History, Pencil, Pin, PinOff, Plus, Quote, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowRight, Bell, BookMarked, Check, Clock, History, Pencil, Pin, PinOff, Plus, Quote, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
 import type { CopilotConversationListItem, CopilotIntent, CopilotMemoryProposalView, CopilotMemoryView } from "@/features/copilot/contract";
 import "./history-memory-drawer.css";
 
@@ -147,12 +148,24 @@ export function HistoryAndMemoryDrawer({
   const [editingTitle, setEditingTitle] = useState<string>("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>("");
   const [busyId, setBusyId] = useState<string>("");
+  const panelRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
       setEditingId("");
       setConfirmDeleteId("");
+      if (typeof document !== "undefined") {
+        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        requestAnimationFrame(() => panelRef.current?.focus());
+      }
+      return;
+    }
+    const prev = previousFocusRef.current;
+    if (prev && prev.isConnected) {
+      previousFocusRef.current = null;
+      requestAnimationFrame(() => prev.focus());
     }
   }, [open, initialTab]);
 
@@ -269,9 +282,11 @@ export function HistoryAndMemoryDrawer({
 
   if (!open) return null;
 
-  return (
+  const drawerNode = (
     <div className="fm-drawer-backdrop" role="presentation" onClick={onClose}>
       <aside
+        ref={panelRef}
+        tabIndex={-1}
         className="fm-drawer-panel"
         role="dialog"
         aria-modal="true"
@@ -287,7 +302,7 @@ export function HistoryAndMemoryDrawer({
               className={`fm-drawer-tab${activeTab === "history" ? " is-active" : ""}`}
               onClick={() => setActiveTab("history")}
             >
-              <History size={14} />
+              <History size={14} aria-hidden="true" />
               <span>历史对话</span>
               <span className="fm-drawer-tab__count">{conversations.length}</span>
             </button>
@@ -298,7 +313,7 @@ export function HistoryAndMemoryDrawer({
               className={`fm-drawer-tab${activeTab === "memory" ? " is-active" : ""}`}
               onClick={() => setActiveTab("memory")}
             >
-              <BookMarked size={14} />
+              <BookMarked size={14} aria-hidden="true" />
               <span>果园记忆</span>
               <span className="fm-drawer-tab__count">{memories.length}</span>
               {visiblePendingProposals.length > 0 && (
@@ -318,7 +333,7 @@ export function HistoryAndMemoryDrawer({
                 aria-label="刷新历史对话"
                 title="刷新"
               >
-                <RefreshCw size={14} className={conversationsLoading ? "fm-spin" : ""} />
+                <RefreshCw size={14} aria-hidden="true" className={conversationsLoading ? "fm-spin" : ""} />
               </button>
             )}
             <button
@@ -328,16 +343,17 @@ export function HistoryAndMemoryDrawer({
               aria-label="关闭抽屉"
               title="关闭 (Esc)"
             >
-              <X size={16} />
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
 
         <div className="fm-drawer-search-wrap">
           <div className="fm-drawer-search">
-            <Search size={14} className="fm-drawer-search__icon" />
+            <Search size={14} aria-hidden="true" className="fm-drawer-search__icon" />
             <input
-              type="text"
+              type="search"
+              autoComplete="off"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder={activeTab === "history" ? "搜索历史对话标题或园区…" : "搜索果园偏好、认证或作业约束…"}
@@ -350,7 +366,7 @@ export function HistoryAndMemoryDrawer({
                 onClick={() => setSearchQuery("")}
                 aria-label="清空搜索"
               >
-                <X size={12} />
+                <X size={12} aria-hidden="true" />
               </button>
             )}
           </div>
@@ -377,7 +393,7 @@ export function HistoryAndMemoryDrawer({
                   onClose();
                 }}
               >
-                <Plus size={13} />
+                <Plus size={13} aria-hidden="true" />
                 <span>新对话</span>
               </button>
             </div>
@@ -420,6 +436,7 @@ export function HistoryAndMemoryDrawer({
                         const isEditing = editingId === item.conversationId;
                         const isConfirmingDelete = confirmDeleteId === item.conversationId;
                         const isBusy = busyId === item.conversationId;
+                        const isProactiveThread = item.conversationId.startsWith("proactive-reminders-");
                         const farmName = resolveFarmName(item.activeContext?.farmId, farms);
                         const fieldLabel = formatFieldShort(item.activeContext?.fieldId);
                         const intentLabel = item.lastIntent ? INTENT_LABELS[item.lastIntent] : undefined;
@@ -465,14 +482,14 @@ export function HistoryAndMemoryDrawer({
                             ) : isConfirmingDelete ? (
                               <div className="fm-history-confirm-delete">
                                 <span>确定删除这条会话记录？</span>
-                                <div style={{ display: "flex", gap: 6 }}>
+                                <div className="fm-history-confirm-delete__actions">
                                   <button
                                     type="button"
                                     className="fm-history-inline-btn fm-history-inline-btn--danger"
                                     disabled={isBusy}
                                     onClick={() => void confirmDelete(item.conversationId)}
                                   >
-                                    {isBusy ? "删除中" : "确认删除"}
+                                    {isBusy ? "删除中…" : "确认删除"}
                                   </button>
                                   <button
                                     type="button"
@@ -495,10 +512,16 @@ export function HistoryAndMemoryDrawer({
                                   }}
                                 >
                                   <div className="fm-history-card__top">
-                                    <span className="fm-history-card__title">{item.title || "未命名农事对话"}</span>
+                                    <span className="fm-history-card__title">
+                                      {isProactiveThread && <Bell size={13} aria-hidden="true" style={{ marginRight: 5, color: "#176b4d", verticalAlign: "-2px" }} />}
+                                      {item.title || "未命名农事对话"}
+                                    </span>
+                                    {isProactiveThread && !isCurrent && (
+                                      <span className="fm-history-tag fm-history-tag--farm">专属固定</span>
+                                    )}
                                     {isCurrent && (
                                       <span className="fm-history-card__current">
-                                        <Check size={11} /> 当前
+                                        <Check size={11} aria-hidden="true" /> 当前
                                       </span>
                                     )}
                                     {isSwitching && <span className="fm-history-card__current">恢复中…</span>}
@@ -512,6 +535,7 @@ export function HistoryAndMemoryDrawer({
                                     </span>
                                   </div>
                                 </button>
+                                {!isProactiveThread && (
                                 <div className="fm-history-card__actions">
                                   <button
                                     type="button"
@@ -521,7 +545,7 @@ export function HistoryAndMemoryDrawer({
                                     title={item.pinned ? "取消置顶" : "置顶"}
                                     onClick={() => void togglePin(item)}
                                   >
-                                    {item.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                                    {item.pinned ? <PinOff size={13} aria-hidden="true" /> : <Pin size={13} aria-hidden="true" />}
                                   </button>
                                   <button
                                     type="button"
@@ -535,7 +559,7 @@ export function HistoryAndMemoryDrawer({
                                       setEditingTitle(item.title || "");
                                     }}
                                   >
-                                    <Pencil size={13} />
+                                    <Pencil size={13} aria-hidden="true" />
                                   </button>
                                   <button
                                     type="button"
@@ -548,9 +572,10 @@ export function HistoryAndMemoryDrawer({
                                       setConfirmDeleteId(item.conversationId);
                                     }}
                                   >
-                                    <Trash2 size={13} />
+                                    <Trash2 size={13} aria-hidden="true" />
                                   </button>
                                 </div>
+                                )}
                               </>
                             )}
                           </div>
@@ -588,7 +613,7 @@ export function HistoryAndMemoryDrawer({
                             </span>
                             {expiryLabel && (
                               <span className="fm-memory-card__expiry">
-                                <Clock size={11} />
+                                <Clock size={11} aria-hidden="true" />
                                 <span>有效期至 {expiryLabel}</span>
                               </span>
                             )}
@@ -614,7 +639,7 @@ export function HistoryAndMemoryDrawer({
                               disabled={Boolean(proposalBusyId)}
                               onClick={() => void handleProposalAction(proposal.proposalId, "confirm")}
                             >
-                              <Check size={12} />
+                              <Check size={12} aria-hidden="true" />
                               <span>{isBusy ? "处理中…" : "确认保存"}</span>
                             </button>
                             <button
@@ -623,7 +648,7 @@ export function HistoryAndMemoryDrawer({
                               disabled={Boolean(proposalBusyId)}
                               onClick={() => void handleProposalAction(proposal.proposalId, "ignore")}
                             >
-                              <X size={12} />
+                              <X size={12} aria-hidden="true" />
                               <span>忽略</span>
                             </button>
                           </div>
@@ -636,7 +661,7 @@ export function HistoryAndMemoryDrawer({
 
               <div className="fm-memory-quick">
                 <div className="fm-memory-quick__title">
-                  <Sparkles size={13} />
+                  <Sparkles size={13} aria-hidden="true" />
                   <span>快捷录入果园前提（点一下自动填入对话框）</span>
                 </div>
                 <div className="fm-memory-quick__chips">
@@ -680,7 +705,7 @@ export function HistoryAndMemoryDrawer({
                             </span>
                             {expiryLabel && (
                               <span className="fm-memory-card__expiry" title={`有效期至 ${expiryLabel}`}>
-                                <Clock size={11} />
+                                <Clock size={11} aria-hidden="true" />
                                 <span>有效期至 {expiryLabel}</span>
                               </span>
                             )}
@@ -699,8 +724,8 @@ export function HistoryAndMemoryDrawer({
                             }}
                             title="撤销这条记忆"
                           >
-                            <Trash2 size={12} />
-                            <span>{revokingId === memory.memoryId ? "撤销中" : "撤销"}</span>
+                            <Trash2 size={12} aria-hidden="true" />
+                            <span>{revokingId === memory.memoryId ? "撤销中…" : "撤销"}</span>
                           </button>
                         </div>
                         <p className="fm-memory-card__text">
@@ -722,4 +747,6 @@ export function HistoryAndMemoryDrawer({
       </aside>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(drawerNode, document.body) : drawerNode;
 }

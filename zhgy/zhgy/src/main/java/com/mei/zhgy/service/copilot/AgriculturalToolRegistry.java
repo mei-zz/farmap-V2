@@ -49,6 +49,12 @@ public class AgriculturalToolRegistry {
     private MultimodalKnowledgeSearchService multimodalKnowledge;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgronomyPolicyEngineService agronomyPolicyEngine;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TavilyWebSearchService tavilyWebSearch;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.mei.zhgy.service.operations.OperationsTaskService operationsTaskService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.mei.zhgy.service.camera.FarmCameraService farmCameraService;
     private final VisualEvidenceRetriever visual;
     private final FarmMaturityService maturity;
     private final CropResolver crops;
@@ -496,7 +502,7 @@ public class AgriculturalToolRegistry {
         if (agronomyOntology != null) {
             tools.add(tool(
                     "query_agronomy_ontology",
-                    "查询巫山脆李农艺本体知识图谱（物候期↔病虫害↔农事措施↔肥药配方），获取因果关系与原文依据。",
+                    "查询巫山脆李农艺本体知识图谱（物候期↔病虫害↔农事措施↔肥药配方），获取因果关系与原文依据，并在对话框中以交互式动态知识图谱卡片展示。",
                     args -> {
                         String entity = args.text("entity");
                         Map<String, Object> graph = agronomyOntology.buildOntologyGraph(null);
@@ -508,38 +514,318 @@ public class AgriculturalToolRegistry {
                         for (Map<String, Object> n : nodes) byId.put(String.valueOf(n.get("id")), n);
 
                         String q = entity == null ? "" : entity.trim();
+                        boolean showOverview = q.isEmpty() || q.contains("知识图谱") || q.contains("全部") || q.equals("脆李") || q.equals("巫山脆李");
                         List<Map<String, Object>> matchedNodes = new ArrayList<>();
                         java.util.Set<String> matchedIds = new java.util.LinkedHashSet<>();
                         for (Map<String, Object> n : nodes) {
                             String label = String.valueOf(n.getOrDefault("label", ""));
-                            if (q.isEmpty() || label.contains(q) || q.contains(label)) {
+                            String cat = String.valueOf(n.getOrDefault("category", ""));
+                            if (showOverview || label.contains(q) || q.contains(label) || cat.equalsIgnoreCase(q)) {
                                 matchedNodes.add(n);
                                 matchedIds.add(String.valueOf(n.get("id")));
                             }
                         }
+                        // Fallback to top connected nodes if specific entity had no exact match so user still gets a helpful overview graph
+                        if (matchedNodes.isEmpty() && !nodes.isEmpty()) {
+                            for (int i = 0; i < Math.min(8, nodes.size()); i++) {
+                                Map<String, Object> n = nodes.get(i);
+                                matchedNodes.add(n);
+                                matchedIds.add(String.valueOf(n.get("id")));
+                            }
+                        }
+
+                        // Build 1-hop interactive subgraph (up to 14 nodes, 24 edges) for crisp visual layout
+                        java.util.Set<String> subgraphIds = new java.util.LinkedHashSet<>();
+                        for (String id : matchedIds) {
+                            subgraphIds.add(id);
+                            if (subgraphIds.size() >= 8) break;
+                        }
+                        List<Map<String, Object>> graphEdges = new ArrayList<>();
                         List<Map<String, Object>> relations = new ArrayList<>();
                         for (Map<String, Object> e : edges) {
                             String s = String.valueOf(e.get("source"));
                             String t = String.valueOf(e.get("target"));
                             if (matchedIds.contains(s) || matchedIds.contains(t)) {
-                                Map<String, Object> sn = byId.get(s);
-                                Map<String, Object> tn = byId.get(t);
-                                relations.add(data(
-                                        "from", sn == null ? s : sn.get("label"),
-                                        "relation", e.get("label"),
-                                        "to", tn == null ? t : tn.get("label")
-                                ));
-                                if (relations.size() >= 12) break;
+                                if (subgraphIds.size() < 14) {
+                                    subgraphIds.add(s);
+                                    subgraphIds.add(t);
+                                }
+                                if (subgraphIds.contains(s) && subgraphIds.contains(t)) {
+                                    Map<String, Object> sn = byId.get(s);
+                                    Map<String, Object> tn = byId.get(t);
+                                    if (graphEdges.size() < 24) {
+                                        graphEdges.add(data(
+                                                "id", String.valueOf(e.getOrDefault("id", "e-" + graphEdges.size())),
+                                                "source", s,
+                                                "target", t,
+                                                "label", e.get("label"),
+                                                "weight", e.get("weight")
+                                        ));
+                                    }
+                                    if (relations.size() < 14) {
+                                        relations.add(data(
+                                                "from", sn == null ? s : sn.get("label"),
+                                                "relation", e.get("label"),
+                                                "to", tn == null ? t : tn.get("label")
+                                        ));
+                                    }
+                                }
                             }
                         }
-                        return ToolReply.result(data(
-                                "status", matchedNodes.isEmpty() ? "EMPTY" : "READY",
+
+                        List<Map<String, Object>> graphNodes = new ArrayList<>();
+                        for (String id : subgraphIds) {
+                            Map<String, Object> n = byId.get(id);
+                            if (n == null) continue;
+                            Map<?, ?> meta = n.get("metadata") instanceof Map<?, ?> m ? m : Map.of();
+                            graphNodes.add(data(
+                                    "id", id,
+                                    "label", n.get("label"),
+                                    "category", n.get("category"),
+                                    "summary", n.get("summary"),
+                                    "chunkCount", n.get("chunkCount"),
+                                    "excerpt", meta.get("excerpt"),
+                                    "sourceDocuments", meta.get("sourceDocuments"),
+                                    "matched", matchedIds.contains(id)
+                            ));
+                        }
+
+                        boolean emitGraph = presentationEnabled && !graphNodes.isEmpty();
+                        Map<String, Object> uiBlock = emitGraph ? data(
+                                "componentType", "AgronomyOntologyGraphCard",
+                                "title", showOverview ? "巫山脆李农艺本体知识图谱" : "农艺知识图谱 · " + q,
+                                "summary", "已关联 " + graphNodes.size() + " 个农艺实体与 " + graphEdges.size() + " 条因果关系，点击节点可查看原文依据",
+                                "blockKey", "ontology-graph:" + (showOverview ? "overview" : q),
+                                "status", "ready",
+                                "data", data(
+                                        "queryEntity", q,
+                                        "ontologyGraph", data(
+                                                "queryEntity", q,
+                                                "nodes", graphNodes,
+                                                "edges", graphEdges
+                                        )
+                                )
+                        ) : null;
+
+                        return new ToolReply(data(
+                                "status", graphNodes.isEmpty() ? "EMPTY" : "READY",
                                 "queryEntity", q,
                                 "matchedEntities", matchedNodes.size() > 6 ? matchedNodes.subList(0, 6) : matchedNodes,
-                                "relations", relations
-                        ));
+                                "graphNodes", graphNodes,
+                                "relations", relations,
+                                "uiBlockEmitted", emitGraph
+                        ), uiBlock, false);
                     },
-                    requiredText("entity", "要查询的脆李病虫害、物候期、农事措施或药剂名称（如：褐腐病、细菌性穿孔病、采后期）", 64)
+                    text("entity", "要查询的脆李病虫害、物候期、农事措施或药剂名称（如：褐腐病、细菌性穿孔病、冬季清园；留空或填“脆李”返回核心总图）", 64)
+            ));
+        }
+        if (farmCameraService != null) {
+            tools.add(tool(
+                    "view_farm_cameras",
+                    "调取授权果园的摄像头列表与实时画面预览卡片（支持全园24路摄像头切换、按地块或名称/编号定位摄像头并查看实时流或抓拍）。当用户要求“打开摄像头”“看看实时画面”“调出某号摄像头”时优先调用本工具。",
+                    args -> {
+                        var scope = guard.authorize(active, args.integer("farmId"), args.text("fieldId"), false, actor);
+                        if (scope.farmId() == null) return ToolReply.error("FARM_REQUIRED");
+                        var allCameras = farmCameraService.list(scope.farmId(), actor);
+                        if (allCameras == null) allCameras = List.of();
+                        String query = args.text("cameraQuery");
+                        String q = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
+                        String selectedFieldId = scope.fieldId();
+
+                        List<com.mei.zhgy.service.camera.FarmCamera> filtered = allCameras.stream().filter(cam -> {
+                            if (selectedFieldId != null && !selectedFieldId.equalsIgnoreCase(cam.fieldId())) return false;
+                            if (q.isEmpty()) return true;
+                            return (cam.name() != null && cam.name().toLowerCase(java.util.Locale.ROOT).contains(q))
+                                    || (cam.serial() != null && cam.serial().toLowerCase(java.util.Locale.ROOT).contains(q))
+                                    || (cam.cameraId() != null && cam.cameraId().toLowerCase(java.util.Locale.ROOT).contains(q))
+                                    || (cam.fieldName() != null && cam.fieldName().toLowerCase(java.util.Locale.ROOT).contains(q));
+                        }).toList();
+                        List<com.mei.zhgy.service.camera.FarmCamera> displayList = filtered.isEmpty() ? allCameras : filtered;
+                        com.mei.zhgy.service.camera.FarmCamera primary = displayList.isEmpty() ? null : displayList.get(0);
+
+                        List<Map<String, Object>> cameraItems = displayList.stream().limit(24).map(cam -> data(
+                                "cameraId", cam.cameraId(),
+                                "serial", cam.serial(),
+                                "name", cam.name(),
+                                "fieldId", cam.fieldId(),
+                                "fieldName", cam.fieldName(),
+                                "longitude", cam.longitude(),
+                                "latitude", cam.latitude(),
+                                "status", cam.status()
+                        )).toList();
+
+                        boolean emitCard = presentationEnabled && !cameraItems.isEmpty();
+                        Map<String, Object> uiBlock = emitCard ? data(
+                                "componentType", "CameraMonitorCard",
+                                "title", "田间实时监控摄像头（" + cameraItems.size() + " 路）",
+                                "summary", "已加载 " + cameraItems.size() + " 路授权监控点位，支持切换镜头、实时视频预览与单帧抓拍",
+                                "blockKey", "camera-monitor:" + scope.farmId() + ":" + (primary == null ? "all" : primary.cameraId()),
+                                "status", "ready",
+                                "data", data(
+                                        "farmId", scope.farmId(),
+                                        "fieldId", selectedFieldId,
+                                        "cameraId", primary == null ? null : primary.cameraId(),
+                                        "cameras", cameraItems
+                                )
+                        ) : null;
+
+                        return new ToolReply(data(
+                                "status", cameraItems.isEmpty() ? "EMPTY" : "READY",
+                                "farmId", scope.farmId(),
+                                "fieldId", selectedFieldId,
+                                "cameraCount", cameraItems.size(),
+                                "activeCamera", primary == null ? null : data("cameraId", primary.cameraId(), "serial", primary.serial(), "name", primary.name(), "fieldName", primary.fieldName()),
+                                "cameras", cameraItems.size() > 8 ? cameraItems.subList(0, 8) : cameraItems,
+                                "uiBlockEmitted", emitCard
+                        ), uiBlock, false);
+                    },
+                    farmId,
+                    fieldId,
+                    text("cameraQuery", "可选的摄像头名称、编号或序列号关键词（如 1号、南坡、L-01）", 64)
+            ));
+        }
+        if (operationsTaskService != null) {
+            tools.add(tool(
+                    "create_operations_task",
+                    "在农事任务日历中新增一项未来农事计划（标题保持 6~16 字统一规范格式；若用户未指定提醒时间则默认计划当天 08:00 到期主动提醒）。适用于用户在主对话或「农事日程提醒」会话中明确要求新建/添加未来农事计划时。",
+                    args -> {
+                        var scope = guard.authorize(active, args.integer("farmId"), args.text("fieldId"), false, actor);
+                        if (scope.farmId() == null) return ToolReply.error("FARM_REQUIRED");
+                        String targetFieldId = scope.fieldId();
+                        if (targetFieldId == null) {
+                            var authorizedFields = fields.list(scope.farmId(), actor);
+                            if (authorizedFields != null && !authorizedFields.isEmpty()) {
+                                targetFieldId = authorizedFields.get(0).getFieldId();
+                            }
+                        }
+                        if (targetFieldId == null) return ToolReply.error("FIELD_REQUIRED");
+                        LocalDate date = args.date("scheduledFor");
+                        String scheduledFor = date == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString() : date.toString();
+                        String title = args.text("title");
+                        String detail = args.text("detail");
+                        String remindAt = args.text("remindAt");
+                        String priority = args.text("priority");
+                        Map<String, Object> created = operationsTaskService.createDirectTask(
+                                new com.mei.zhgy.service.operations.OperationsTaskService.DirectTaskCommand(
+                                        actor, targetFieldId, title, detail, priority, scheduledFor, remindAt, true, "agent"));
+                        var calData = data("farmId", scope.farmId(), "fieldId", targetFieldId,
+                                "from", scheduledFor, "to", scheduledFor, "taskView", "calendar");
+                        Map<String, Object> uiBlock = presentationEnabled ? data(
+                                "componentType", "OperationsQueryCard",
+                                "title", "已新增农事计划 · " + created.get("title"),
+                                "summary", "已加入农事日历（" + scheduledFor + "），提醒时间：" + created.get("remindAt"),
+                                "blockKey", "ops-calendar:created:" + created.get("taskId"),
+                                "status", "ready",
+                                "data", calData
+                        ) : null;
+                        return new ToolReply(data(
+                                "status", "READY",
+                                "summary", "已新增「" + created.get("title") + "」（" + scheduledFor + "，提醒 " + created.get("remindAt") + "）",
+                                "task", created,
+                                "uiBlockEmitted", presentationEnabled
+                        ), uiBlock, false);
+                    },
+                    farmId,
+                    fieldId,
+                    requiredText("title", "简洁规范的日历短标题（6~16字，如：L-01 石硫合剂清园）", 60),
+                    requiredText("detail", "排版清晰的作业内容与要点说明", 1200),
+                    text("scheduledFor", "计划日期 YYYY-MM-DD，默认当天", 10),
+                    text("remindAt", "提醒时间（YYYY-MM-DD HH:mm 或 HH:mm；用户未指定时留空，系统默认当天 08:00）", 20),
+                    enumeration("priority", "优先级", false, "HIGH", "MEDIUM", "LOW")
+            ));
+            tools.add(tool(
+                    "update_operations_task",
+                    "修改农事任务/计划的标题、说明、计划日期、提醒时间、优先级，或推进状态（开始执行 START / 标记完成 COMPLETE / 取消 CANCEL）。可通过 taskId 或 matchTitle 匹配任务。",
+                    args -> {
+                        var scope = guard.authorize(active, args.integer("farmId"), args.text("fieldId"), false, actor);
+                        String taskId = resolveOwnedTaskId(operationsTaskService, actor, args.text("taskId"), args.text("matchTitle"));
+                        if (taskId == null) return ToolReply.error("TASK_NOT_FOUND");
+                        String action = args.text("action");
+                        Map<String, Object> updated;
+                        if (args.text("title") != null || args.text("detail") != null || args.text("scheduledFor") != null
+                                || args.text("remindAt") != null || args.text("priority") != null || args.get("remindEnabled") != null) {
+                            Boolean remindOn = args.get("remindEnabled") == null ? null : args.bool("remindEnabled", true);
+                            updated = operationsTaskService.updateTaskDetails(taskId,
+                                    new com.mei.zhgy.service.operations.OperationsTaskService.UpdateTaskCommand(
+                                            args.text("title"), args.text("detail"), scope.fieldId(), args.text("priority"),
+                                            args.text("scheduledFor"), args.text("remindAt"), remindOn, null), actor);
+                        } else {
+                            updated = operationsTaskService.getTask(taskId, actor);
+                        }
+                        if ("START".equalsIgnoreCase(action)) {
+                            updated = operationsTaskService.startTask(taskId, actor);
+                        } else if ("COMPLETE".equalsIgnoreCase(action)) {
+                            String curStatus = String.valueOf(updated.getOrDefault("status", "OPEN"));
+                            if ("OPEN".equalsIgnoreCase(curStatus) || "ASSIGNED".equalsIgnoreCase(curStatus)) {
+                                operationsTaskService.startTask(taskId, actor);
+                            }
+                            String sum = args.text("completionSummary") != null ? args.text("completionSummary") : "已通过 Agent 对话确认完成";
+                            Map<String, Object> comp = operationsTaskService.completeTask(taskId, sum, null, null, actor);
+                            updated = comp.get("task") instanceof Map<?, ?> t ? (Map<String, Object>) t : updated;
+                        } else if ("CANCEL".equalsIgnoreCase(action)) {
+                            String reason = args.text("cancelReason") != null ? args.text("cancelReason") : "用户通过 Agent 对话取消";
+                            updated = operationsTaskService.cancelTask(taskId, reason, actor);
+                        }
+                        Integer resolvedFarm = scope.farmId() != null ? scope.farmId() : 7;
+                        String sched = updated.get("scheduledFor") == null ? null : String.valueOf(updated.get("scheduledFor"));
+                        var calData = data("farmId", resolvedFarm, "from", sched, "to", sched, "taskView", "calendar");
+                        Map<String, Object> uiBlock = presentationEnabled ? data(
+                                "componentType", "OperationsQueryCard",
+                                "title", "已更新农事计划 · " + updated.get("title"),
+                                "summary", "最新状态：" + updated.get("status") + (sched != null ? " · 排期：" + sched : ""),
+                                "blockKey", "ops-calendar:updated:" + taskId,
+                                "status", "ready",
+                                "data", calData
+                        ) : null;
+                        return new ToolReply(data(
+                                "status", "READY",
+                                "summary", "已更新「" + updated.get("title") + "」（状态 " + updated.get("status") + (sched != null ? "，" + sched : "") + "）",
+                                "task", updated,
+                                "uiBlockEmitted", presentationEnabled
+                        ), uiBlock, false);
+                    },
+                    farmId,
+                    fieldId,
+                    text("taskId", "任务 ID（若已知）", 100),
+                    text("matchTitle", "任务标题关键词（若未知 taskId 时按名称匹配）", 80),
+                    text("title", "新标题", 80),
+                    text("detail", "新的作业说明", 1200),
+                    text("scheduledFor", "新的计划日期 YYYY-MM-DD", 10),
+                    text("remindAt", "新的提醒时间 YYYY-MM-DD HH:mm 或 HH:mm", 20),
+                    bool("remindEnabled", "是否开启到期提醒"),
+                    enumeration("priority", "优先级", false, "HIGH", "MEDIUM", "LOW"),
+                    enumeration("action", "可选状态推进操作", false, "START", "COMPLETE", "CANCEL"),
+                    text("completionSummary", "完成总结（action=COMPLETE 时）", 300),
+                    text("cancelReason", "取消原因（action=CANCEL 时）", 200)
+            ));
+            tools.add(tool(
+                    "delete_operations_task",
+                    "删除一项农事任务/计划日志（支持按 taskId 或标题关键词 matchTitle 定位）。适用于用户明确要求删除某条计划时。",
+                    args -> {
+                        var scope = guard.authorize(active, args.integer("farmId"), null, false, actor);
+                        String taskId = resolveOwnedTaskId(operationsTaskService, actor, args.text("taskId"), args.text("matchTitle"));
+                        if (taskId == null) return ToolReply.error("TASK_NOT_FOUND");
+                        Map<String, Object> deleted = operationsTaskService.deleteTask(taskId, actor);
+                        Integer resolvedFarm = scope.farmId() != null ? scope.farmId() : 7;
+                        var calData = data("farmId", resolvedFarm, "taskView", "calendar");
+                        Map<String, Object> uiBlock = presentationEnabled ? data(
+                                "componentType", "OperationsQueryCard",
+                                "title", "已删除农事计划 · " + deleted.get("title"),
+                                "summary", "该计划已从农事日历与台账中移除",
+                                "blockKey", "ops-calendar:deleted:" + taskId,
+                                "status", "ready",
+                                "data", calData
+                        ) : null;
+                        return new ToolReply(data(
+                                "status", "READY",
+                                "summary", "已删除计划「" + deleted.get("title") + "」",
+                                "deleted", deleted,
+                                "uiBlockEmitted", presentationEnabled
+                        ), uiBlock, false);
+                    },
+                    farmId,
+                    text("taskId", "待删除任务 ID", 100),
+                    text("matchTitle", "待删除任务标题关键词", 80)
             ));
         }
         if (multimodalKnowledge != null) {
@@ -579,6 +865,25 @@ public class AgriculturalToolRegistry {
                     farmId,
                     fieldId,
                     text("crop", "作物名称（如 脆李）", 32)
+            ));
+        }
+        if (tavilyWebSearch != null && tavilyWebSearch.isConfigured()) {
+            tools.add(tool(
+                    "web_search",
+                    "按需联网检索最新公开网页信息（Tavily）。适用两种场景：(1) 用户明确要求搜索/上网查/查最新资料；(2) 用户未明说搜索，但你在推理或检索本地知识库后发现信息不足、存在不确定性，或问题涉及最新农业政策/补贴、市场价格行情、农药最新国家登记标准、近期区域病虫预警或本地未收录的外部通用农技时，应主动调用以补齐依据。查本园私有地块、天气、摄像头与已排任务时优先用本地工具，无需无故联网。",
+                    args -> {
+                        Map<String, Object> searchResult = tavilyWebSearch.search(
+                                args.text("query"),
+                                args.text("topic"),
+                                args.integer("maxResults"),
+                                args.integer("days")
+                        );
+                        return ToolReply.result(searchResult);
+                    },
+                    requiredText("query", "精确的中文或中英文检索关键词", 400),
+                    enumeration("topic", "搜索类型：常规政策/技术用 general，近期新闻/最新行情/突发预警用 news", false, "general", "news"),
+                    integer("maxResults", "返回网页结果条数，默认 4（最多 6 条，超出自动截断）", 1, 10),
+                    integer("days", "仅在 topic=news 时有效，限定最近几天内的资讯（1-365）", 1, 365)
             ));
         }
         if (presentationEnabled) {
@@ -693,6 +998,20 @@ public class AgriculturalToolRegistry {
                 "title", "农场巡检进度", "status", status, "data", data("total", progress.total(),
                         "processed", progress.processed(), "captured", progress.captured(), "valid", progress.valid(),
                         "samples", progress.samples())), false);
+    }
+
+    private static String resolveOwnedTaskId(com.mei.zhgy.service.operations.OperationsTaskService svc, Long actor,
+                                             String explicitId, String matchTitle) {
+        if (explicitId != null && !explicitId.isBlank()) return explicitId.trim();
+        if (matchTitle == null || matchTitle.isBlank()) return null;
+        String needle = matchTitle.trim().toLowerCase(java.util.Locale.ROOT);
+        for (Map<String, Object> task : svc.listTasks(actor)) {
+            String title = task.get("title") == null ? "" : String.valueOf(task.get("title")).toLowerCase(java.util.Locale.ROOT);
+            if (title.contains(needle) || needle.contains(title)) {
+                return task.get("taskId") == null ? null : String.valueOf(task.get("taskId"));
+            }
+        }
+        return null;
     }
 
     private static Map<String, Object> data(Object... entries) {

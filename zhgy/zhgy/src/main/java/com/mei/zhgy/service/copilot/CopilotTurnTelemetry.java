@@ -50,12 +50,16 @@ final class CopilotTurnTelemetry {
         if (!(event.get("toolName") instanceof String name)) return;
         String id = event.get("toolCallId") instanceof String callId ? callId : name;
         if ("tool_execution_start".equals(kind) && toolCalls.size() < 100) {
-            toolCalls.putIfAbsent(id, new ToolTiming(name));
+            ToolTiming created = toolCalls.computeIfAbsent(id, k -> new ToolTiming(id, name));
+            if (event.get("summary") instanceof String s && !s.isBlank()) created.summary = s.trim();
         } else if ("tool_execution_end".equals(kind)) {
             ToolTiming call = toolCalls.get(id);
-            if (call != null && call.duration == null) {
-                call.duration = elapsed(call.started);
-                call.status = Boolean.TRUE.equals(event.get("isError")) ? "failed" : "completed";
+            if (call != null) {
+                if (call.duration == null) {
+                    call.duration = elapsed(call.started);
+                    call.status = Boolean.TRUE.equals(event.get("isError")) ? "failed" : "completed";
+                }
+                if (event.get("summary") instanceof String s && !s.isBlank()) call.summary = s.trim();
             }
         }
     }
@@ -87,14 +91,25 @@ final class CopilotTurnTelemetry {
 
     private static final class ToolTiming {
         final long started = System.nanoTime();
+        final String toolCallId;
         final String name;
         Long duration;
         String status = "incomplete";
+        String summary;
 
-        private ToolTiming(String name) { this.name = name; }
+        private ToolTiming(String toolCallId, String name) {
+            this.toolCallId = toolCallId;
+            this.name = name;
+        }
 
         Map<String, Object> snapshot() {
-            return Map.of("name", name, "latencyMs", duration == null ? elapsed(started) : duration, "status", status);
+            var map = new LinkedHashMap<String, Object>();
+            map.put("toolCallId", toolCallId);
+            map.put("name", name);
+            map.put("latencyMs", duration == null ? elapsed(started) : duration);
+            map.put("status", status);
+            if (summary != null && !summary.isBlank()) map.put("summary", summary);
+            return map;
         }
     }
 }

@@ -20,15 +20,40 @@ export type OperationsTaskOutcome = {
 export type OperationsTaskViewItem = {
   taskId: string;
   title: string;
+  goal?: string;
+  priority?: string;
+  source?: string;
   fieldId?: string;
   fieldName?: string;
   status: OperationsTaskStatus;
   scheduledFor?: string;
+  remindAt?: string;
+  remindEnabled?: boolean;
   createdAt?: string;
   startedAt?: string;
   completedAt?: string;
   version: number;
   outcome?: OperationsTaskOutcome;
+};
+
+export type FormattedPlanDraft = {
+  title: string;
+  fieldId?: string;
+  fieldName?: string;
+  scheduledFor: string;
+  remindAt?: string;
+  remindEnabled: boolean;
+  priority: "HIGH" | "MEDIUM" | "LOW";
+  detail: string;
+  originalText: string;
+  summaryNote?: string;
+  formattedBy?: "LLM" | "RULE_FALLBACK";
+};
+
+export type PlanFieldOption = {
+  fieldId: string;
+  name: string;
+  crop?: string;
 };
 
 export type OperationsTaskViewCounts = {
@@ -150,10 +175,15 @@ function normalizeItem(value: unknown, index: number): OperationsTaskViewItem {
   return {
     taskId,
     title: text(raw.title) || "未命名农事任务",
+    goal: text(raw.goal),
+    priority: text(raw.priority),
+    source: text(raw.source),
     fieldId: text(raw.fieldId),
     fieldName: text(raw.fieldName),
     status: normalizeStatus(raw.status),
     scheduledFor: text(raw.scheduledFor),
+    remindAt: text(raw.remindAt),
+    remindEnabled: raw.remindEnabled !== false,
     createdAt: text(raw.createdAt),
     startedAt: text(raw.startedAt),
     completedAt: text(raw.completedAt),
@@ -265,4 +295,89 @@ export async function scheduleOperationsTasksBatch(
     { Authorization: `Bearer ${token}` },
   );
   assertMutationSuccess(response, "批量调整计划日期失败");
+}
+
+export async function listFarmFieldsForPlan(farmId: number, token: string): Promise<PlanFieldOption[]> {
+  if (!Number.isSafeInteger(farmId) || farmId <= 0) return [];
+  const response = await req.get<ApiResult<Array<{ fieldId?: string; name?: string; crop?: string }>>>(
+    `/api/farms/${farmId}/fields`,
+    { Authorization: `Bearer ${token}` },
+  );
+  const raw = unwrapResult(response, "读取农场地块失败");
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((f): f is { fieldId: string; name: string; crop?: string } => Boolean(f?.fieldId && f?.name))
+    .map((f) => ({ fieldId: f.fieldId, name: f.name, crop: f.crop }));
+}
+
+export async function formatOperationsPlanDraft(
+  payload: { farmId: number; rawText: string; defaultDate?: string; defaultFieldId?: string },
+  token: string,
+): Promise<FormattedPlanDraft> {
+  const response = await req.post<typeof payload, ApiResult<FormattedPlanDraft>>(
+    "/api/operations/tasks/format-draft",
+    payload,
+    { Authorization: `Bearer ${token}` },
+  );
+  return unwrapResult(response, "AI 整理计划内容失败");
+}
+
+export async function createOperationsPlanTask(
+  payload: {
+    farmId: number;
+    fieldId?: string;
+    title: string;
+    detail?: string;
+    priority?: "HIGH" | "MEDIUM" | "LOW";
+    scheduledFor?: string;
+    remindAt?: string;
+    remindEnabled?: boolean;
+  },
+  token: string,
+): Promise<OperationsTaskViewItem> {
+  const response = await req.post<typeof payload, ApiResult<unknown>>(
+    "/api/operations/tasks",
+    payload,
+    { Authorization: `Bearer ${token}` },
+  );
+  return normalizeItem(unwrapResult(response, "创建农事计划失败"), 0);
+}
+
+export async function updateOperationsPlanTask(
+  taskId: string,
+  payload: {
+    fieldId?: string;
+    title?: string;
+    detail?: string;
+    priority?: "HIGH" | "MEDIUM" | "LOW";
+    scheduledFor?: string;
+    remindAt?: string;
+    remindEnabled?: boolean;
+    version?: number;
+  },
+  token: string,
+): Promise<OperationsTaskViewItem> {
+  const response = await req.patch<typeof payload, ApiResult<unknown>>(
+    `/api/operations/tasks/${encodeURIComponent(taskId)}`,
+    payload,
+    { Authorization: `Bearer ${token}` },
+  );
+  return normalizeItem(unwrapResult(response, "更新农事计划失败"), 0);
+}
+
+export async function deleteOperationsPlanTask(taskId: string, token: string): Promise<void> {
+  const response = await req.delete<ApiResult<unknown>>(
+    `/api/operations/tasks/${encodeURIComponent(taskId)}`,
+    { Authorization: `Bearer ${token}` },
+  );
+  assertMutationSuccess(response, "删除农事计划失败");
+}
+
+export async function startOperationsPlanTask(taskId: string, token: string): Promise<void> {
+  const response = await req.post<Record<string, never>, ApiResult<unknown>>(
+    `/api/operations/tasks/${encodeURIComponent(taskId)}/start`,
+    {},
+    { Authorization: `Bearer ${token}` },
+  );
+  assertMutationSuccess(response, "开始执行任务失败");
 }

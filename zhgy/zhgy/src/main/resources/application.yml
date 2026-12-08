@@ -132,6 +132,14 @@ farmap:
     min-score: ${FARMAP_KNOWLEDGE_MIN_SCORE:0.45}
   ai:
     service-token: ${FARMAP_INTELLIGENCE_SERVICE_TOKEN:}
+    tavily:
+      enabled: ${FARMAP_TAVILY_ENABLED:true}
+      api-key: ${TAVILY_API_KEY:${tavily_apikey:}}
+      base-url: ${TAVILY_API_BASE_URL:https://api.tavily.com/search}
+      proxy-url: ${TAVILY_PROXY_URL:${HTTPS_PROXY:${HTTP_PROXY:}}}
+      connect-timeout-ms: ${TAVILY_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${TAVILY_READ_TIMEOUT_MS:12000}
+      max-results: ${TAVILY_MAX_RESULTS:5}
     retrieval:
       weights:
         camera: ${FARMAP_RETRIEVAL_WEIGHT_CAMERA:1.0}

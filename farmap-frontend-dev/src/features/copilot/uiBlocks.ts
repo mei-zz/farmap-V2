@@ -4,6 +4,7 @@ import type { AtlasFigure, PestComparisonData } from "./blocks/PestComparisonCar
 import type { MemoryProposalData } from "./blocks/MemoryProposalCard";
 import type { ComparisonMatrixData } from "./blocks/ComparisonMatrixCard";
 import type { ActionChecklistData } from "./blocks/ActionChecklistCard";
+import type { OntologyGraphData, OntologyGraphEdge, OntologyGraphNode } from "./blocks/AgronomyOntologyGraphCard";
 
 export const componentTypes = [
   "FarmDirectoryCard", "ParcelOverviewCard", "WeatherCard", "EnvironmentCard", "CropInfoCard", "FarmHistoryCard",
@@ -16,7 +17,7 @@ export const componentTypes = [
   "PlumPhenologyTimeline", "SprayWeatherWindowCard", "PestComparisonCard",
   "EChartsAnalyticsCard", "ComparisonMatrixCard", "ActionChecklistCard",
   "MemoryProposalCard", "WorkspaceNavigationCard", "MemoryPreferenceCard",
-  "FarmOperationChecklist",
+  "FarmOperationChecklist", "AgronomyOntologyGraphCard", "CameraMonitorCard",
 ] as const;
 
 const statuses = ["ready", "loading", "unavailable", "needs-input", "completed", "failed"] as const;
@@ -125,6 +126,7 @@ export type BlockData = {
   comparisonMatrix?: ComparisonMatrixData;
   actionChecklist?: ActionChecklistData;
   memoryProposal?: MemoryProposalData;
+  ontologyGraph?: OntologyGraphData;
   route?: string;
 };
 
@@ -581,10 +583,9 @@ function parseData(raw: unknown): BlockData | undefined {
       const cameraId = uiId(cam?.cameraId ?? cam?.id);
       const serial = string(cam?.serial, 80) ?? cameraId;
       const name = string(cam?.name, 120);
-      const longitude = cam?.longitude;
-      const latitude = cam?.latitude;
-      if (!cameraId || !serial || !name || typeof longitude !== "number" || typeof latitude !== "number"
-        || !Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return undefined;
+      const longitude = typeof cam?.longitude === "number" && Number.isFinite(cam.longitude) && Math.abs(cam.longitude) <= 180 ? cam.longitude : 109.9;
+      const latitude = typeof cam?.latitude === "number" && Number.isFinite(cam.latitude) && Math.abs(cam.latitude) <= 90 ? cam.latitude : 31.1;
+      if (!cameraId || !serial || !name) return undefined;
       return {
         cameraId,
         serial,
@@ -610,8 +611,52 @@ function parseData(raw: unknown): BlockData | undefined {
     comparisonMatrix: parseComparisonMatrix(input.comparisonMatrix ?? input.matrix, fieldId),
     actionChecklist: parseActionChecklist(input.actionChecklist ?? input.checklist, fieldId),
     memoryProposal: parseMemoryProposal(input.memoryProposal),
+    ontologyGraph: parseOntologyGraph(input.ontologyGraph),
     route: workspaceNavigationRoute(input.route),
     atlasFigures: parseAtlasFigures(input.atlasFigures),
+  };
+}
+
+function parseOntologyGraph(value: unknown): OntologyGraphData | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const nodes = list<OntologyGraphNode>(raw.nodes, 24, (entry) => {
+    const n = record(entry);
+    const id = string(n?.id, 120);
+    const label = string(n?.label, 120);
+    if (!id || !label) return undefined;
+    const docs = Array.isArray(n?.sourceDocuments)
+      ? n.sourceDocuments.filter((d): d is string => typeof d === "string" && Boolean(d.trim())).slice(0, 6)
+      : undefined;
+    return {
+      id,
+      label,
+      category: string(n?.category, 40) ?? "ENTITY",
+      summary: string(n?.summary, 400),
+      chunkCount: integerInRange(n?.chunkCount, 0, 10000),
+      excerpt: string(n?.excerpt, 600),
+      sourceDocuments: docs,
+      matched: n?.matched === true,
+    };
+  });
+  if (!nodes.length) return undefined;
+  const edges = list<OntologyGraphEdge>(raw.edges, 48, (entry, index) => {
+    const e = record(entry);
+    const source = string(e?.source, 120);
+    const target = string(e?.target, 120);
+    if (!source || !target) return undefined;
+    return {
+      id: string(e?.id, 120) ?? `onto-e-${index}`,
+      source,
+      target,
+      label: string(e?.label, 40),
+      weight: numberInRange(e?.weight, 0, 10000),
+    };
+  });
+  return {
+    queryEntity: string(raw.queryEntity, 80),
+    nodes,
+    edges,
   };
 }
 

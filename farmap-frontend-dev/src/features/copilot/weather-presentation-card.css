@@ -425,3 +425,47 @@
   }
 }
 .farmap-weather__temperature-unit { margin-left: 4px; font-size: .49em; font-weight: 600; }
+
+[data-theme="dark"] .farmap-weather {
+  --fw-green: #6ad1a2;
+  --fw-ink: #e8f1ec;
+  --fw-muted: #98b1a3;
+  --fw-line: rgba(148, 179, 162, 0.2);
+  border-color: #284237;
+  background:
+    radial-gradient(120% 95% at 95% -10%, rgba(226, 177, 80, 0.14), transparent 46%),
+    linear-gradient(145deg, #162620 0%, #121f1a 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+[data-theme="dark"] .farmap-weather__farm,
+[data-theme="dark"] .farmap-weather__temperature,
+[data-theme="dark"] .farmap-weather__condition--lead,
+[data-theme="dark"] .farmap-weather__detail dd,
+[data-theme="dark"] .farmap-weather__legacy dd,
+[data-theme="dark"] .farmap-weather__forecast-date time,
+[data-theme="dark"] .farmap-weather__forecast-temperature {
+  color: #eef7f2;
+}
+[data-theme="dark"] .farmap-weather__condition,
+[data-theme="dark"] .farmap-weather__detail dt,
+[data-theme="dark"] .farmap-weather__legacy dt,
+[data-theme="dark"] .farmap-weather__forecast h4,
+[data-theme="dark"] .farmap-weather__forecast-date,
+[data-theme="dark"] .farmap-weather__forecast-condition,
+[data-theme="dark"] .farmap-weather__forecast-temperature > span:last-child,
+[data-theme="dark"] .farmap-weather__source,
+[data-theme="dark"] .farmap-weather--empty,
+[data-theme="dark"] .farmap-weather__metric-status {
+  color: #9cb6a7;
+}
+[data-theme="dark"] .farmap-weather__glyph--current,
+[data-theme="dark"] .farmap-weather__detail,
+[data-theme="dark"] .farmap-weather__forecast-day,
+[data-theme="dark"] .farmap-weather__legacy > div,
+[data-theme="dark"] .farmap-weather__empty-icon {
+  background: rgba(17, 30, 25, 0.72);
+  border-color: rgba(148, 179, 162, 0.2);
+}
+[data-theme="dark"] .farmap-weather__glyph--sun { color: #f4c96b; }
+[data-theme="dark"] .farmap-weather__glyph--rain { color: #82c4ee; }
+[data-theme="dark"] .farmap-weather__forecast-rain { color: #82c4ee; }

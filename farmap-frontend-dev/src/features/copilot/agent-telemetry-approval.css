@@ -14,13 +14,33 @@
   --fm-telemetry-border-strong: #c2d4c9;
   --fm-telemetry-text: #143328;
   --fm-telemetry-text-secondary: #4a6357;
-  --fm-telemetry-text-muted: #70857a;
+  --fm-telemetry-text-muted: #5f756a;
   --fm-telemetry-warn-bg: #fdf6e9;
   --fm-telemetry-warn-border: #edd5a5;
   --fm-telemetry-warn-text: #8c5a12;
   --fm-telemetry-danger-bg: #fdf1f0;
   --fm-telemetry-danger-border: #efc7c3;
   --fm-telemetry-danger-text: #a6342a;
+}
+
+[data-theme="dark"] {
+  --fm-telemetry-forest: #e8f3ed;
+  --fm-telemetry-emerald: #6ad1a2;
+  --fm-telemetry-emerald-soft: #1b382b;
+  --fm-telemetry-surface: #15231e;
+  --fm-telemetry-surface-hover: #1d3129;
+  --fm-telemetry-card-bg: #111d18;
+  --fm-telemetry-border: #263d33;
+  --fm-telemetry-border-strong: #355849;
+  --fm-telemetry-text: #e6f0ea;
+  --fm-telemetry-text-secondary: #b0c7ba;
+  --fm-telemetry-text-muted: #90aa9c;
+  --fm-telemetry-warn-bg: #2e2413;
+  --fm-telemetry-warn-border: #5e471e;
+  --fm-telemetry-warn-text: #f3c46b;
+  --fm-telemetry-danger-bg: #321a1a;
+  --fm-telemetry-danger-border: #633130;
+  --fm-telemetry-danger-text: #f4a29d;
 }
 
 /* ---------- Root Wrapper ---------- */
@@ -55,11 +75,46 @@
 }
 
 .farmap-telemetry-timeline--running {
-  border-color: rgba(46, 125, 91, 0.36);
+  border-color: rgba(46, 125, 91, 0.42);
+}
+
+.farmap-telemetry-timeline--done {
+  border-color: var(--fm-telemetry-border);
 }
 
 .farmap-telemetry-timeline--failed {
   border-color: var(--fm-telemetry-danger-border);
+}
+
+.farmap-telemetry-timeline__progress {
+  position: relative;
+  width: 100%;
+  height: 2px;
+  background: rgba(46, 125, 91, 0.12);
+  overflow: hidden;
+}
+
+.farmap-telemetry-timeline__progress-fill {
+  height: 100%;
+  background: var(--fm-telemetry-emerald);
+  transition: width 220ms ease;
+}
+
+.farmap-telemetry-timeline__progress-fill--synthesizing {
+  background: linear-gradient(
+    90deg,
+    var(--fm-telemetry-emerald) 0%,
+    #52b788 50%,
+    var(--fm-telemetry-emerald) 100%
+  );
+  background-size: 200% 100%;
+  animation: farmap-telemetry-shimmer 1.4s ease-in-out infinite;
+}
+
+.farmap-telemetry-timeline__elapsed {
+  color: var(--fm-telemetry-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .farmap-telemetry-timeline__toggle {
@@ -637,6 +692,15 @@
   }
 }
 
+@keyframes farmap-telemetry-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 @media (max-width: 560px) {
   .farmap-telemetry-pill-bar {
     border-radius: 10px;
@@ -650,9 +714,50 @@
 
 @media (prefers-reduced-motion: reduce) {
   .farmap-telemetry-timeline__lead-icon--running svg,
-  .farmap-telemetry-step__badge--running svg {
+  .farmap-telemetry-step__badge--running svg,
+  .farmap-telemetry-timeline__progress-fill--synthesizing {
     animation: none;
   }
+}
+
+[data-theme="dark"] .farmap-telemetry-timeline__body {
+  border-top-color: #243a31;
+}
+
+[data-theme="dark"] .farmap-telemetry-step__badge--completed {
+  background: #1a372a;
+  color: #84dfb3;
+}
+
+[data-theme="dark"] .farmap-telemetry-step__badge--pending,
+[data-theme="dark"] .farmap-telemetry-step__badge--skipped {
+  background: #1b2d26;
+  color: #96b0a2;
+}
+
+[data-theme="dark"] .farmap-telemetry-pill--grounding {
+  background: #192b24;
+  border-color: #2c463b;
+  color: #c6dbd0;
+}
+
+[data-theme="dark"] .farmap-approval-card__input:focus,
+[data-theme="dark"] .farmap-approval-card__select:focus,
+[data-theme="dark"] .farmap-approval-card__textarea:focus {
+  background: #16251f;
+}
+
+[data-theme="dark"] .farmap-approval-card__btn--approve {
+  background: #277353;
+  color: #ffffff;
+}
+
+[data-theme="dark"] .farmap-approval-card__btn--approve:hover:not(:disabled) {
+  background: #318a64;
+}
+
+[data-theme="dark"] .farmap-approval-card__btn--reject {
+  background: #2b1818;
 }
 
 /* ---------- Compatible Hooks for InlineEditableApprovalCard (.at-*) ---------- */
@@ -1224,4 +1329,18 @@
   background: #16304a !important;
   border-color: #29527a !important;
   color: #8cc4f8 !important;
+}
+
+
+/* Enhanced compact search query & tool summary line inside thinking timeline */
+.farmap-telemetry-step__detail {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #4f6d5e;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+[data-theme="dark"] .farmap-telemetry-step__detail {
+  color: #95b5a5;
 }

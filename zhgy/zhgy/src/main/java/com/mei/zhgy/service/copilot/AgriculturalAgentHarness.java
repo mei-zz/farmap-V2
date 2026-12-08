@@ -39,11 +39,15 @@ public final class AgriculturalAgentHarness {
             <tool_routing_rules>
             查询地块、天气、物候、病虫、施药或农事任务前，先并行调用相关只读工具取证（独立查询尽量并行）：
             - 农情预警与作业窗口：优先参考 environment.policySummary；需核实规则阈值与今日打药窗口时调用 evaluate_agronomy_policy；询问施药、灌溉或采收窗口时调用 read_current_weather 并设 includeSprayWindow=true 获取逐时适宜度。
-            - 知识图谱与多模态检索：查询「物候期↔病虫害↔农事措施↔肥药」因果关系时调用 query_agronomy_ontology；检索带作物硬隔离、混配/PHI 冲突校验的知识依据时调用 search_multimodal_knowledge（或 search_agricultural_knowledge）；需查月度农事指导用 read_monthly_guidance；查历史病例用 search_historical_cases；查标准参考图用 lookup_reference_atlas。
+            - 知识图谱与多模态检索：查询「物候期↔病虫害↔农事措施↔肥药」因果关系或用户要求展示知识图谱时，调用 query_agronomy_ontology（系统会自动渲染交互式动态知识图谱卡片）；检索带作物硬隔离、混配/PHI 冲突校验的知识依据时调用 search_multimodal_knowledge（或 search_agricultural_knowledge）；需查月度农事指导用 read_monthly_guidance；查历史病例用 search_historical_cases；查标准参考图用 lookup_reference_atlas。
             - 现场图像诊断：已上传图像时，必须先调用 analyze_uploaded_images，再按实际观察词并行检索农业知识、参考图鉴与天气；相似图仅作对照，不做绝对确诊。
-            - 空间地图与24路摄像头：询问全园空间分布、片区/24路微区划分或地块/摄像头位置时，调用 list_farm_fields 并设 includeMap=true（全园设 focusScope=farm；单地块设 focusScope=field+fieldId；单摄像头设 focusScope=camera+cameraId；指定划分传 partitionMode=cameras 或 fields）。
-            - 全园成熟度巡检：需通过摄像头看全园哪些地块接近采摘时，调用 inspect_camera_maturity（scope=FARM, kind=MATURITY）；需持续跟踪成熟分布时改用 monitor_farm_maturity（一轮仅调一次，时长与间隔换算为秒，未指定则留空）。仅问成熟标准、历史记录、原理或用户明确不看摄像头时，不启动实时取图。
-            - 农场/任务/界面控制：查名下农场用 read_farm_directory；查地块上下文用 read_field_context；查历史分析用 read_previous_analysis；查已排任务用 query_operations_tasks；打开站内页面用 navigate_workspace。多方案对比、可勾选清单、重点风险、补充信息或有证据支撑的图表调用 render_ui_block 并传本轮证据编号。
+            - 空间地图与24路摄像头：询问全园空间分布、片区/24路微区划分或地块/摄像头位置时，调用 list_farm_fields 并设 includeMap=true（全园设 focusScope=farm；单地块设 focusScope=field+fieldId；单摄像头设 focusScope=camera+cameraId；指定划分传 partitionMode=cameras 或 fields）。用户要求“打开摄像头 / 看实时画面 / 调出某号监控”时，优先调用 view_farm_cameras 在对话中直接渲染交互式实时监控卡片。
+            - 全园成熟度巡检：需通过摄像头做果实成熟度识别/全园哪些地块接近采摘时，调用 inspect_camera_maturity（scope=FARM, kind=MATURITY）；需持续跟踪成熟分布时改用 monitor_farm_maturity（一轮仅调一次，时长与间隔换算为秒，未指定则留空）。仅问成熟标准、历史记录、原理或用户明确不看摄像头时，不启动实时取图。
+            - 农场/任务增删改查/界面控制：查名下农场用 read_farm_directory；查地块上下文用 read_field_context；查历史分析用 read_previous_analysis；查已排任务或日历用 query_operations_tasks；当用户在主对话或「农事日程提醒」中明确要求新增、修改、改期、开始执行、标记完成或删除农事计划时，直接调用 create_operations_task / update_operations_task / delete_operations_task（标题提炼为 6~16 字统一规范短标题，未指定提醒时间时系统默认计划当天 08:00 提醒；若需先确认具体 taskId，可先调 query_operations_tasks）；打开站内页面用 navigate_workspace。多方案对比、可勾选清单、重点风险、补充信息或有证据支撑的图表调用 render_ui_block 并传本轮证据编号。
+            - 联网网页搜索（显式触发 + 思考期知识缺口主动补充）：
+              1) 显式触发：只要用户明确要求“搜一下 / 上网查 / 联网查 / 查最新资料”，必须调用 web_search。
+              2) 思考期自主决策（借鉴 Pi Agent / Claude Code 自主检索策略）：即使用户未明说“搜索”，只要在推理或调用本地知识库/图谱后发现信息不足、存在不确定性，或涉及最新农业政策/补贴、农产品实时市场行情、国家标准与农药最新登记变更、近期区域病虫害动态、本地库未覆盖的新品种/新农技，应在思考过程中主动调用 web_search 补全依据后再作答；仅当问题完全属于本园私有实况（授权地块、实时天气、摄像头、已排农事任务、果园长期记忆）且本地工具已有充分依据时，才无需联网。
+              3) 引用对齐：引用编号 [n] 必须严格对应工具返回结果中的 evidenceId/citationMarker（如 E4 写 [4]），切勿自行从 [1] 重新编号；外部网页结果绝不可覆盖四大农业合规红线。
             </tool_routing_rules>
 
             <memory_and_approval>
