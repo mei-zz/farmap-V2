@@ -62,12 +62,26 @@ export type KnowledgeSearchResponse = {
     classification?: string;
     embeddingModel?: string | null;
     rerankerModel?: string | null;
+    origin?: "SYSTEM" | "USER_OVERLAY" | string;
+    citationTag?: string;
+    pageNum?: number;
+    linkedMedia?: Array<{
+      mediaId: string;
+      docId?: string;
+      docTitle?: string;
+      pageNum?: number;
+      mediaType?: string;
+      captionText?: string;
+      detailedDescription?: string;
+      imageUrl?: string;
+    }>;
   }>;
   topK?: number;
   retrievalProvider?: string;
   embeddingModel?: string;
   rerankerModel?: string | null;
   rerankerStatus?: string;
+  rewrittenQuery?: string;
 };
 
 export async function searchKnowledge(query: string, topK = 5): Promise<KnowledgeSearchResponse> {
@@ -125,6 +139,16 @@ export interface MultimodalReferenceImage {
   fileName?: string;
   imageUrl: string;
   score?: number | null;
+  imageOrigin?: "SYSTEM_ATLAS" | "USER_DOC_MEDIA" | string;
+  sourceLabel?: string;
+  docId?: string;
+  docTitle?: string;
+  pageNum?: number;
+  mediaType?: string;
+  bboxJson?: string;
+  detailedDescription?: string;
+  structuredDataJson?: string;
+  mediaId?: string;
 }
 
 export interface MultimodalKnowledgeSearchResponse {
@@ -139,8 +163,10 @@ export interface MultimodalKnowledgeSearchResponse {
     latencyMs?: number;
   };
   recognition?: {
-    confidenceLevel?: "HIGH" | "MEDIUM" | "LOW_REJECTED" | "NONE" | string;
+    confidenceLevel?: "HIGH" | "MEDIUM" | "USER_MEDIA_MATCHED" | "LOW_REJECTED" | "NONE" | string;
     topScore?: number | null;
+    refTopScore?: number | null;
+    userMediaTopScore?: number | null;
     primaryLabelCn?: string | null;
     diseaseKey?: string | null;
     stageCode?: string | null;
@@ -152,8 +178,15 @@ export interface MultimodalKnowledgeSearchResponse {
     title: string;
     detail: string;
     sources?: string[];
+    conflictScope?: string;
   }>;
   referenceImages: MultimodalReferenceImage[];
+  systemReferenceImages?: MultimodalReferenceImage[];
+  userDocMedia?: MultimodalReferenceImage[];
+  overlayKgExpansion?: {
+    entities?: Array<Record<string, unknown>>;
+    edges?: Array<Record<string, unknown>>;
+  };
   knowledgeChunks: KnowledgeSearchResponse["results"];
 }
 

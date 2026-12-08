@@ -31,6 +31,7 @@ public class MultimodalKnowledgeController {
         String refType = body == null ? null : str(body.get("refType"));
         String sourceId = body == null ? null : str(body.get("sourceId"));
         String crop = body == null ? null : str(body.get("crop"));
+        String sessionId = body == null ? null : str(body.get("sessionId"));
         int topKImages = body != null && body.get("topKImages") instanceof Number n ? n.intValue() : 6;
         int topKChunks = body != null && body.get("topKChunks") instanceof Number n ? n.intValue() : 6;
         int maxContextTokens = body != null && body.get("maxContextTokens") instanceof Number n ? n.intValue() : 2000;
@@ -41,7 +42,7 @@ public class MultimodalKnowledgeController {
         }
         return Result.success(service.search(
                 actor, query, imageBase64, refType, topKImages, topKChunks, includeChunks,
-                sourceId, crop, maxContextTokens, maxChunksPerDocument));
+                sourceId, crop, maxContextTokens, maxChunksPerDocument, sessionId));
     }
 
     @GetMapping("/reference-images")
@@ -58,7 +59,7 @@ public class MultimodalKnowledgeController {
     public Result<Map<String, Object>> ontologyGraph(@RequestParam(required = false) String sourceId) {
         Long actor = BaseContext.getCurrentId();
         if (actor == null) throw KnowledgeBackendException.forbidden(null);
-        return Result.success(ontology.buildOntologyGraph(sourceId));
+        return Result.success(ontology.buildOntologyGraph(sourceId, actor));
     }
 
     private String str(Object v) { return v == null ? null : String.valueOf(v); }

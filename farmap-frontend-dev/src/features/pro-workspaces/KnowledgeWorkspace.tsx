@@ -37,6 +37,7 @@ import { KnowledgeGraphView } from "./knowledge/KnowledgeGraphView";
 import { KnowledgeEntityInspector } from "./knowledge/KnowledgeEntityInspector";
 import { KnowledgeSearchResults } from "./knowledge/KnowledgeSearchResults";
 import { KnowledgeReviewArchive } from "./knowledge/KnowledgeReviewArchive";
+import { UserDocumentsPanel } from "./knowledge/UserDocumentsPanel";
 import { PLUM_PHENOLOGY_STAGES, getCurrentPlumStageKey } from "./knowledge/knowledgePrescription";
 import "./knowledge-center.css";
 
@@ -80,7 +81,12 @@ export default function KnowledgeWorkspace() {
   const openCopilot = useCopilotStore((state) => state.open);
 
   const requested = params.get("view");
-  const activeTab: "graph" | "review" = requested === "review" || requested === "cases" ? "review" : "graph";
+  const activeTab: "graph" | "review" | "documents" =
+    requested === "review" || requested === "cases"
+      ? "review"
+      : requested === "documents"
+        ? "documents"
+        : "graph";
 
   const [graph, setGraph] = useState<BusinessGraph>();
   const [ontologyGraph, setOntologyGraph] = useState<BusinessGraph>();
@@ -160,10 +166,10 @@ export default function KnowledgeWorkspace() {
     setSearchError(undefined);
   }, [farm.id]);
 
-  const setTab = (tab: "graph" | "review") => {
+  const setTab = (tab: "graph" | "review" | "documents") => {
     const next = new URLSearchParams(params);
     if (tab === "graph") next.delete("view");
-    else next.set("view", "review");
+    else next.set("view", tab);
     setParams(next, { replace: true });
   };
 
@@ -347,6 +353,9 @@ export default function KnowledgeWorkspace() {
       <nav className="kc-tabs" aria-label="知识中心模块">
         <button type="button" className={activeTab === "graph" ? "is-active" : ""} onClick={() => setTab("graph")}>
           知识图谱与检索
+        </button>
+        <button type="button" className={activeTab === "documents" ? "is-active" : ""} onClick={() => setTab("documents")}>
+          我的农事文档
         </button>
         <button type="button" className={activeTab === "review" ? "is-active" : ""} onClick={() => setTab("review")}>
           复核与案例归档
@@ -600,6 +609,8 @@ export default function KnowledgeWorkspace() {
             </section>
           )}
         </>
+      ) : activeTab === "documents" ? (
+        <UserDocumentsPanel onGraphChanged={() => void loadGraph()} onAsk={askAI} />
       ) : (
         <KnowledgeReviewArchive graph={graph} onJumpToGraph={(nodeId) => jumpToNode(nodeId)} />
       )}

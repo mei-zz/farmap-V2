@@ -2,6 +2,15 @@ import { useMemo, useState } from "react";
 import { ArrowUpRight, BookOpen, Network, Sparkles } from "lucide-react";
 import type { AgentUiBlock } from "../uiBlocks";
 
+export type OntologyGraphMedia = {
+  mediaId?: string;
+  docTitle?: string;
+  pageNum?: number;
+  mediaType?: string;
+  caption?: string;
+  imageUrl?: string;
+};
+
 export type OntologyGraphNode = {
   id: string;
   label: string;
@@ -11,6 +20,10 @@ export type OntologyGraphNode = {
   excerpt?: string;
   sourceDocuments?: string[];
   matched?: boolean;
+  scope?: "SYSTEM" | "USER_OVERLAY" | "SYSTEM_WITH_OVERLAY" | string;
+  overlaySourceDocuments?: string[];
+  overlayExcerpt?: string;
+  overlayMedia?: OntologyGraphMedia[];
 };
 
 export type OntologyGraphEdge = {
@@ -19,6 +32,7 @@ export type OntologyGraphEdge = {
   target: string;
   label?: string;
   weight?: number;
+  scope?: "SYSTEM" | "USER_OVERLAY" | string;
 };
 
 export type OntologyGraphData = {
@@ -139,6 +153,7 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
           { key: "PEST", label: "病虫害", color: "#dc2626" },
           { key: "OPERATION", label: "农事措施", color: "#0284c7" },
           { key: "INPUT", label: "肥药投入品", color: "#b45309" },
+          { key: "USER_OVERLAY", label: "个人文档叠加", color: "#7c3aed" },
         ].map((item) => (
           <span key={item.key}>
             <i style={{ background: item.color }} aria-hidden="true" />
@@ -172,6 +187,7 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
                   y1={from.y}
                   x2={to.x}
                   y2={to.y}
+                  strokeDasharray={edge.scope === "USER_OVERLAY" ? "5 3" : undefined}
                   markerEnd={active ? "url(#fm-onto-arrow-active)" : "url(#fm-onto-arrow)"}
                 />
                 {edge.label && active && (
@@ -211,11 +227,22 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
               >
                 <title>{node.label} · {style.label}</title>
                 {isSelected && <circle cx={pt.x} cy={pt.y} r="22" fill={style.color} opacity="0.16" />}
+                {(node.scope === "USER_OVERLAY" || node.scope === "SYSTEM_WITH_OVERLAY") && (
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={isSelected ? 20 : 18}
+                    fill="none"
+                    stroke="#7c3aed"
+                    strokeWidth={1.8}
+                    strokeDasharray={node.scope === "USER_OVERLAY" ? "4 2" : undefined}
+                  />
+                )}
                 <circle
                   cx={pt.x}
                   cy={pt.y}
                   r={isSelected ? 16 : node.matched ? 15 : 13}
-                  fill={style.color}
+                  fill={node.scope === "USER_OVERLAY" ? "#7c3aed" : style.color}
                   stroke="#ffffff"
                   strokeWidth={isSelected ? 2.5 : 2}
                 />
@@ -235,6 +262,12 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
             <div className="farmap-ontology-card__inspector-title">
               <strong>{selectedNode.label}</strong>
               <span style={{ background: activeCategory.bg, color: activeCategory.color }}>{activeCategory.label}</span>
+              {selectedNode.scope === "USER_OVERLAY" && (
+                <span style={{ background: "#f3e8ff", color: "#6d28d9" }}>个人文档新增</span>
+              )}
+              {selectedNode.scope === "SYSTEM_WITH_OVERLAY" && (
+                <span style={{ background: "#ede9fe", color: "#5b21b6" }}>系统基座 + 个人补充</span>
+              )}
               {selectedNode.chunkCount ? <small>关联 {selectedNode.chunkCount} 条知识切片</small> : null}
             </div>
             <div className="farmap-ontology-card__inspector-actions">
@@ -279,7 +312,44 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
 
           {selectedNode.sourceDocuments && selectedNode.sourceDocuments.length > 0 && (
             <div className="farmap-ontology-card__docs">
-              来源文档：{selectedNode.sourceDocuments.join(" · ")}
+              系统基座文档：{selectedNode.sourceDocuments.join(" · ")}
+            </div>
+          )}
+          {selectedNode.overlaySourceDocuments && selectedNode.overlaySourceDocuments.length > 0 && (
+            <div className="farmap-ontology-card__docs" style={{ color: "#6d28d9" }}>
+              我的叠加文档：{selectedNode.overlaySourceDocuments.join(" · ")}
+            </div>
+          )}
+          {selectedNode.overlayMedia && selectedNode.overlayMedia.length > 0 && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+              {selectedNode.overlayMedia.slice(0, 3).map((m, idx) => (
+                <div
+                  key={m.mediaId || `om-${idx}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "4px 8px",
+                    borderRadius: 8,
+                    border: "1px solid #ddd6fe",
+                    background: "#faf5ff",
+                    fontSize: 11,
+                    color: "#4c1d95",
+                  }}
+                >
+                  {m.imageUrl && (
+                    <img
+                      src={m.imageUrl}
+                      alt={m.caption || "文档配图"}
+                      style={{ width: 32, height: 24, objectFit: "cover", borderRadius: 4 }}
+                    />
+                  )}
+                  <span>
+                    {m.docTitle ? `《${m.docTitle}》` : "我的文档"}
+                    {m.pageNum ? `P${m.pageNum}` : ""} {m.caption || ""}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>

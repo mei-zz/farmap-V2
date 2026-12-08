@@ -347,6 +347,33 @@ public class AgriculturalToolRegistry {
         return List.copyOf(tools);
     }
 
+    static ReadTool sessionDocumentTool(com.mei.zhgy.service.docupload.UserDocumentIngestionService docs,
+                                        Long actor, String sessionId) {
+        return tool(
+                "search_session_document",
+                "检索当前对话中上传的临时文档（SESSION_ONLY，非农事或用户指定仅本次会话问答的附件），返回文本切片、表格与关联图表。仅对当前会话有效，不会触碰农业知识图谱。",
+                args -> {
+                    String q = args.text("query");
+                    Integer topK = args.integer("topK");
+                    return ToolReply.result(docs.searchSessionDocuments(actor, sessionId, q == null ? "" : q, topK == null ? 5 : topK));
+                },
+                text("query", "要在当前会话文档中检索的关键词或问题；留空返回文档前部摘要段落", 240),
+                integer("topK", "返回切片条数（1-8）", 1, 8)
+        );
+    }
+
+    static ReadTool inspectDocumentMediaTool(com.mei.zhgy.service.docupload.UserDocumentIngestionService docs,
+                                             Long actor, String sessionId) {
+        return tool(
+                "inspect_document_media",
+                "对已召回的用户文档配图、统计折线图/柱状图或复杂表格截图执行按需二次看图精答（调用视觉模型查看虚线数值、颜色、角落标注或病斑特写）。仅在已有描述或结构化数据不足以回答视觉细节追问时调用。",
+                true,
+                args -> ToolReply.result(docs.inspectMediaUnit(actor, sessionId, args.text("mediaId"), args.text("visualQuestion"))),
+                requiredText("mediaId", "已检索结果中的 mediaId（如 med-xxxx）", 96),
+                requiredText("visualQuestion", "针对该图的具体视觉细节问题（如：红色虚线在5月中旬对应的数值是多少？）", 400)
+        );
+    }
+
     static ReadTool memoryProposal(java.util.function.Function<CopilotToolArguments, ToolReply> handler) {
         return tool("propose_memory_update", "将用户本轮明确披露的果园属性提议为长期记忆，须用户确认。", handler,
                 enumeration("scope", "资料归属", true, "FARM", "FIELD"),
@@ -502,10 +529,10 @@ public class AgriculturalToolRegistry {
         if (agronomyOntology != null) {
             tools.add(tool(
                     "query_agronomy_ontology",
-                    "查询巫山脆李农艺本体知识图谱（物候期↔病虫害↔农事措施↔肥药配方），获取因果关系与原文依据，并在对话框中以交互式动态知识图谱卡片展示。",
+                    "查询巫山脆李农艺本体知识图谱（系统只读基座 + 当前用户农事文档个人叠加层：物候期↔病虫害↔农事措施↔肥药配方及文档配图），获取因果关系与原文依据，并在对话框中以交互式动态知识图谱卡片展示。",
                     args -> {
                         String entity = args.text("entity");
-                        Map<String, Object> graph = agronomyOntology.buildOntologyGraph(null);
+                        Map<String, Object> graph = agronomyOntology.buildOntologyGraph(null, actor);
                         @SuppressWarnings("unchecked")
                         List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.getOrDefault("nodes", List.of());
                         @SuppressWarnings("unchecked")
@@ -534,11 +561,11 @@ public class AgriculturalToolRegistry {
                             }
                         }
 
-                        // Build 1-hop interactive subgraph (up to 14 nodes, 24 edges) for crisp visual layout
+                        // Build 1-hop interactive subgraph (up to 16 nodes, 26 edges) for crisp visual layout
                         java.util.Set<String> subgraphIds = new java.util.LinkedHashSet<>();
                         for (String id : matchedIds) {
                             subgraphIds.add(id);
-                            if (subgraphIds.size() >= 8) break;
+                            if (subgraphIds.size() >= 10) break;
                         }
                         List<Map<String, Object>> graphEdges = new ArrayList<>();
                         List<Map<String, Object>> relations = new ArrayList<>();
@@ -546,27 +573,29 @@ public class AgriculturalToolRegistry {
                             String s = String.valueOf(e.get("source"));
                             String t = String.valueOf(e.get("target"));
                             if (matchedIds.contains(s) || matchedIds.contains(t)) {
-                                if (subgraphIds.size() < 14) {
+                                if (subgraphIds.size() < 16) {
                                     subgraphIds.add(s);
                                     subgraphIds.add(t);
                                 }
                                 if (subgraphIds.contains(s) && subgraphIds.contains(t)) {
                                     Map<String, Object> sn = byId.get(s);
                                     Map<String, Object> tn = byId.get(t);
-                                    if (graphEdges.size() < 24) {
+                                    if (graphEdges.size() < 26) {
                                         graphEdges.add(data(
                                                 "id", String.valueOf(e.getOrDefault("id", "e-" + graphEdges.size())),
                                                 "source", s,
                                                 "target", t,
                                                 "label", e.get("label"),
-                                                "weight", e.get("weight")
+                                                "weight", e.get("weight"),
+                                                "scope", e.getOrDefault("scope", "SYSTEM")
                                         ));
                                     }
-                                    if (relations.size() < 14) {
+                                    if (relations.size() < 16) {
                                         relations.add(data(
                                                 "from", sn == null ? s : sn.get("label"),
                                                 "relation", e.get("label"),
-                                                "to", tn == null ? t : tn.get("label")
+                                                "to", tn == null ? t : tn.get("label"),
+                                                "scope", e.getOrDefault("scope", "SYSTEM")
                                         ));
                                     }
                                 }
@@ -582,10 +611,14 @@ public class AgriculturalToolRegistry {
                                     "id", id,
                                     "label", n.get("label"),
                                     "category", n.get("category"),
+                                    "scope", n.getOrDefault("scope", "SYSTEM"),
                                     "summary", n.get("summary"),
                                     "chunkCount", n.get("chunkCount"),
                                     "excerpt", meta.get("excerpt"),
+                                    "overlayExcerpt", meta.get("overlayExcerpt"),
                                     "sourceDocuments", meta.get("sourceDocuments"),
+                                    "overlaySourceDocuments", meta.get("overlaySourceDocuments"),
+                                    "overlayMedia", meta.get("overlayMedia"),
                                     "matched", matchedIds.contains(id)
                             ));
                         }
@@ -831,24 +864,34 @@ public class AgriculturalToolRegistry {
         if (multimodalKnowledge != null) {
             tools.add(tool(
                     "search_multimodal_knowledge",
-                    "执行带作物硬隔离、Token预算控制与跨文档农艺冲突检测（混配禁忌/花期禁用/采前安全间隔期）的多模态知识检索。",
+                    "执行系统权威规范 + 用户农事叠加文档（USER_OVERLAY）三路并行检索（含作物硬隔离、系统保底槽位、图文图表融合、双源 [SYS#]/[USR#] 溯源与跨源农艺冲突检测）。",
                     args -> {
                         String q = args.text("query");
                         String cropArg = args.text("crop");
                         Integer topK = args.integer("topK");
+                        String imgUrl = args.text("imageUrl");
+                        if ((imgUrl == null || imgUrl.isBlank()) && attachments != null && !attachments.isEmpty() && args.bool("useUploadedImage", false)) {
+                            imgUrl = attachments.get(0);
+                        }
                         Map<String, Object> res = multimodalKnowledge.search(
-                                actor, q, null, "ALL", 3, topK == null ? 5 : topK, true,
-                                null, cropArg == null || cropArg.isBlank() ? "plum" : cropArg, 1800, 2);
+                                actor, q, imgUrl, "ALL", 6, topK == null ? 6 : topK, true,
+                                null, cropArg == null || cropArg.isBlank() ? "plum" : cropArg, 2000, 2, null);
                         return ToolReply.result(data(
                                 "status", res.getOrDefault("status", "OK"),
+                                "userMessage", res.get("userMessage"),
+                                "recognition", res.get("recognition"),
                                 "conflicts", res.getOrDefault("conflicts", List.of()),
                                 "chunks", res.getOrDefault("knowledgeChunks", List.of()),
-                                "referenceImages", res.getOrDefault("referenceImages", List.of())
+                                "referenceImages", res.getOrDefault("referenceImages", List.of()),
+                                "userDocMedia", res.getOrDefault("userDocMedia", List.of()),
+                                "overlayKgExpansion", res.getOrDefault("overlayKgExpansion", List.of())
                         ));
                     },
-                    requiredText("query", "检索关键词（如：采收期 褐腐病 防治、石硫合剂 混配）", 128),
+                    requiredText("query", "检索关键词（如：采收期 褐腐病 防治、石硫合剂 混配、降雨裂果折线图）", 160),
                     text("crop", "目标作物（默认 plum 脆李）", 32),
-                    integer("topK", "返回依据条数", 1, 8)
+                    integer("topK", "返回依据条数", 1, 8),
+                    bool("useUploadedImage", "若本轮上传了图片并希望以图搜系统图鉴+个人农事文档图则设为 true"),
+                    text("imageUrl", "可选的图片 URL", 512)
             ));
         }
         if (agronomyPolicyEngine != null) {

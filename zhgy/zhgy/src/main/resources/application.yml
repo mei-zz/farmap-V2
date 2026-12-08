@@ -130,6 +130,30 @@ farmap:
     lexical-candidate-n: ${FARMAP_KNOWLEDGE_LEXICAL_CANDIDATE_N:30}
     bm25-cache-capacity: ${FARMAP_KNOWLEDGE_BM25_CACHE_CAPACITY:8}
     min-score: ${FARMAP_KNOWLEDGE_MIN_SCORE:0.45}
+    user-media-display-threshold: ${FARMAP_USER_MEDIA_DISPLAY_THRESHOLD:0.55}
+    user-media-match-threshold: ${FARMAP_USER_MEDIA_MATCH_THRESHOLD:0.65}
+    system-guaranteed-slots: ${FARMAP_SYSTEM_GUARANTEED_SLOTS:2}
+  doc-upload:
+    max-file-bytes: ${FARMAP_DOC_UPLOAD_MAX_BYTES:20971520}
+    chunk-threshold-bytes: ${FARMAP_DOC_UPLOAD_CHUNK_THRESHOLD:2097152}
+    chunk-size-bytes: ${FARMAP_DOC_UPLOAD_CHUNK_SIZE:1048576}
+    direct-cos-sts-enabled: ${FARMAP_DOC_UPLOAD_DIRECT_STS_ENABLED:true}
+    ephemeral-retention-days: ${FARMAP_DOC_UPLOAD_EPHEMERAL_DAYS:7}
+    local-fallback-dir: ${FARMAP_DOC_UPLOAD_FALLBACK_DIR:.runtime/user-docs-cos-fallback}
+  doc-ingest:
+    vlm:
+      # Uses OpenCode GLM-5.3-flash by default; swap to local-qwen3-vl when fine-tuned model is deployed.
+      provider: ${FARMAP_DOC_VLM_PROVIDER:opencode}
+      model: ${FARMAP_DOC_VLM_MODEL:glm-5.3-flash}
+      local-url: ${FARMAP_DOC_VLM_LOCAL_URL:http://127.0.0.1:8001/v1/chat/completions}
+      timeout-ms: ${FARMAP_DOC_VLM_TIMEOUT_MS:25000}
+    classifier:
+      model: ${FARMAP_DOC_CLASSIFIER_MODEL:deepseek-v4.1-flash}
+      timeout-ms: ${FARMAP_DOC_CLASSIFIER_TIMEOUT_MS:6000}
+    worker:
+      enabled: ${FARMAP_DOC_WORKER_ENABLED:true}
+      poll-interval-ms: ${FARMAP_DOC_WORKER_POLL_MS:1500}
+      max-visual-units-per-doc: ${FARMAP_DOC_MAX_VISUAL_UNITS:12}
   ai:
     service-token: ${FARMAP_INTELLIGENCE_SERVICE_TOKEN:}
     tavily:

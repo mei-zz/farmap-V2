@@ -308,11 +308,19 @@ export function buildOntologyBusinessGraph(
       label: string;
       category: KnowledgeCategory;
       summary: string;
+      scope?: string;
       chunkCount?: number;
       metadata?: Record<string, unknown>;
     }>;
-    edges?: Array<{ id: string; source: string; target: string; label: string }>;
-    summary?: { scannedChunks?: number; entityCount?: number; relationCount?: number };
+    edges?: Array<{ id: string; source: string; target: string; label: string; scope?: string }>;
+    summary?: {
+      scannedChunks?: number;
+      entityCount?: number;
+      relationCount?: number;
+      overlayEntityCount?: number;
+      overlayEnrichedSystemCount?: number;
+      overlayEdgeCount?: number;
+    };
   },
   fallbackGraph: BusinessGraph,
 ): BusinessGraph {
@@ -324,20 +332,30 @@ export function buildOntologyBusinessGraph(
     summary: n.summary,
     metadata: {
       ...(n.metadata ?? {}),
+      scope: n.scope ?? (n.metadata?.scope as string | undefined),
       chunkCount: n.chunkCount ?? (n.metadata?.chunkCount as number | undefined),
       ontologyNode: true,
+    },
+    original: {
+      id: n.id,
+      type: "KNOWLEDGE_DOCUMENT",
+      label: n.label,
+      metadata: n.metadata ?? {},
     },
   }));
   const edges = (raw.edges ?? []).map((e) => ({
     id: e.id,
     source: e.source,
     target: e.target,
-    type: "ONTOLOGY",
+    type: e.scope === "USER_OVERLAY" ? "USER_OVERLAY" : "ONTOLOGY",
     label: e.label,
   }));
+  const overlayNodes = (raw.summary?.overlayEntityCount ?? 0) + (raw.summary?.overlayEnrichedSystemCount ?? 0);
   return {
     ...fallbackGraph,
-    sourceLabel: `脆李农艺本体（已扫描 ${raw.summary?.scannedChunks ?? 0} 条真实切片）`,
+    sourceLabel: overlayNodes > 0
+      ? `脆李农艺本体（系统基座 ${raw.summary?.scannedChunks ?? 0} 条切片 + 您的个人文档叠加 ${overlayNodes} 节点）`
+      : `脆李农艺本体（已扫描 ${raw.summary?.scannedChunks ?? 0} 条真实切片）`,
     nodes,
     edges,
   };

@@ -159,6 +159,67 @@ final class CopilotPiToolEvidence {
                 if ("READY".equals(status)) entry = ledger.add(String.valueOf(data.keySet()), "历史分析记录",
                         "用户已授权的业务记录", "FarMap 业务台账", toolName, farmId, fieldId);
             }
+            case "search_multimodal_knowledge" -> {
+                if (("OK".equals(status) || "READY".equals(status)) && data.get("chunks") instanceof List<?> chunks) {
+                    List<String> aliases = new ArrayList<>();
+                    List<Map<String, Object>> citedChunks = new ArrayList<>();
+                    var citations = new ArrayList<PiAgentRuntime.ToolCitation>();
+                    for (Object item : chunks) if (item instanceof Map<?, ?> candidate) {
+                        var copy = new LinkedHashMap<String, Object>();
+                        candidate.forEach((key, value) -> { if (key instanceof String name) copy.put(name, value); });
+                        String cid = mapText(copy, "chunkId");
+                        String title = mapText(copy, "documentTitle");
+                        String origin = mapText(copy, "origin");
+                        String srcName = "USER_OVERLAY".equals(origin) ? "我的农事文档（叠加层）" : "系统农艺规范";
+                        String snippet = mapText(copy, "snippet");
+                        if (snippet == null) snippet = mapText(copy, "content");
+                        if (cid != null) {
+                            var evidence = ledger.add(cid, title == null ? srcName : title,
+                                    snippet == null ? "" : snippet, srcName, toolName, null, null);
+                            if (evidence != null) {
+                                copy.put("evidenceId", evidence.alias());
+                                copy.put("citationMarker", "[" + evidence.alias().substring(1) + "]");
+                                aliases.add(evidence.alias());
+                                Double score = copy.get("score") instanceof Number n ? n.doubleValue() : null;
+                                citations.add(toolCitation(evidence, "knowledge", origin, null, title, score, null));
+                            }
+                        }
+                        citedChunks.add(copy);
+                    }
+                    data.put("chunks", citedChunks);
+                    if (!aliases.isEmpty()) data.put("evidenceIds", aliases);
+                    return new ToolReply(data, reply.uiBlock(), citations, false);
+                }
+            }
+            case "search_session_document" -> {
+                if ("READY".equals(status) && data.get("chunks") instanceof List<?> chunks) {
+                    List<String> aliases = new ArrayList<>();
+                    List<Map<String, Object>> citedChunks = new ArrayList<>();
+                    var citations = new ArrayList<PiAgentRuntime.ToolCitation>();
+                    for (Object item : chunks) if (item instanceof Map<?, ?> candidate) {
+                        var copy = new LinkedHashMap<String, Object>();
+                        candidate.forEach((key, value) -> { if (key instanceof String name) copy.put(name, value); });
+                        String cid = mapText(copy, "chunkId");
+                        String title = mapText(copy, "documentTitle");
+                        String content = mapText(copy, "content");
+                        if (cid != null) {
+                            var evidence = ledger.add(cid, title == null ? "当前会话附件" : title,
+                                    content == null ? "" : content.substring(0, Math.min(200, content.length())),
+                                    "当前会话临时文档", toolName, null, null);
+                            if (evidence != null) {
+                                copy.put("evidenceId", evidence.alias());
+                                copy.put("citationMarker", "[" + evidence.alias().substring(1) + "]");
+                                aliases.add(evidence.alias());
+                                citations.add(toolCitation(evidence, "session_document", "SESSION_ONLY", null, title, null, null));
+                            }
+                        }
+                        citedChunks.add(copy);
+                    }
+                    data.put("chunks", citedChunks);
+                    if (!aliases.isEmpty()) data.put("evidenceIds", aliases);
+                    return new ToolReply(data, reply.uiBlock(), citations, false);
+                }
+            }
             case "web_search" -> {
                 if ("READY".equals(status) && data.get("results") instanceof List<?> webResults) {
                     List<String> aliases = new ArrayList<>();

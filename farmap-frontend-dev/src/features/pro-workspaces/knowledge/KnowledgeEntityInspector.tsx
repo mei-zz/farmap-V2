@@ -163,6 +163,13 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
   const relevantExcerpts = (excerpts?.results ?? []).filter((item) => matchOf(item) >= 0.15).slice(0, 3);
   const isOntologyNode = Boolean(node.metadata.ontologyNode);
   const ontologyExcerpt = valueText(node.metadata.excerpt);
+  const overlayScope = valueText(node.metadata.scope);
+  const overlaySourceDocs = Array.isArray(node.metadata.overlaySourceDocuments)
+    ? (node.metadata.overlaySourceDocuments as unknown[]).filter((d): d is string => typeof d === "string" && Boolean(d.trim()))
+    : [];
+  const overlayMediaList = Array.isArray(node.metadata.overlayMedia)
+    ? (node.metadata.overlayMedia as Array<{ mediaId?: string; docTitle?: string; pageNum?: number; caption?: string; imageUrl?: string }>)
+    : [];
 
   const summary = isOntologyNode && ontologyExcerpt
     ? ontologyExcerpt
@@ -196,9 +203,21 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
     <aside className="kc-inspector">
       <header className="kc-inspector-head">
         <div>
-          <span className="kc-inspector-category" style={{ color: meta.color, background: meta.soft }}>
-            {meta.label}
-          </span>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <span className="kc-inspector-category" style={{ color: meta.color, background: meta.soft }}>
+              {meta.label}
+            </span>
+            {overlayScope === "USER_OVERLAY" && (
+              <span className="kc-inspector-category" style={{ color: "#6d28d9", background: "#f3e8ff" }}>
+                个人文档叠加节点
+              </span>
+            )}
+            {overlayScope === "SYSTEM_WITH_OVERLAY" && (
+              <span className="kc-inspector-category" style={{ color: "#5b21b6", background: "#ede9fe" }}>
+                系统基座 + 个人补充
+              </span>
+            )}
+          </div>
           <h2>{label}</h2>
           <p>{node.summary}</p>
         </div>
@@ -239,6 +258,35 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
           </div>
         )}
       </section>
+
+      {overlaySourceDocs.length > 0 && (
+        <section className="kc-inspector-section">
+          <div className="kc-section-title">
+            <h3>我的农事文档叠加补充</h3>
+            <span className="kc-soft-badge" style={{ background: "#f3e8ff", color: "#6d28d9" }}>
+              {overlaySourceDocs.length} 篇个人文档
+            </span>
+          </div>
+          <p className="kc-muted" style={{ marginBottom: 8 }}>
+            来源文档：{overlaySourceDocs.join(" · ")}（仅对您本人可见，不修改系统基座图谱）
+          </p>
+          {overlayMediaList.length > 0 && (
+            <Image.PreviewGroup>
+              <div className="kc-inspector-atlas">
+                {overlayMediaList.map((img, idx) => (
+                  <figure key={img.mediaId || `ovm-${idx}`} className="kc-inspector-atlas-item">
+                    {img.imageUrl && <Image src={img.imageUrl} alt={img.caption || "文档配图"} loading="lazy" preview={{ mask: "放大" }} />}
+                    <figcaption>
+                      {img.docTitle ? `《${img.docTitle}》` : "我的文档"}
+                      {img.pageNum ? ` P${img.pageNum}` : ""} {img.caption || ""}
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            </Image.PreviewGroup>
+          )}
+        </section>
+      )}
 
       {refImages.length > 0 && (
         <section className="kc-inspector-section">

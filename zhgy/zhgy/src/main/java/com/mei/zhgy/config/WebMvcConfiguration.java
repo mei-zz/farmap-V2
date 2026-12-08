@@ -44,6 +44,7 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
                 .addPathPatterns("/diagnoses/**") // 拦截稳定诊断快照读取
                 .addPathPatterns("/api/diagnoses/**") // 前端 /api 基路径兼容
                 .addPathPatterns("/api/agent/**") // Agent provenance must use an authenticated Diagnosis context
+                .addPathPatterns("/api/v2/agentd/**") // User document upload, Overlay KG, and SSE lifecycle endpoints
                 .addPathPatterns("/api/copilot/**") // Copilot routing must resolve within the authenticated owner scope
                 .addPathPatterns("/api/operations/**") // Operations reads and lifecycle commands require ownership context
                 .addPathPatterns("/api/expert-review/**") // Legacy Expert Review compatibility boundary

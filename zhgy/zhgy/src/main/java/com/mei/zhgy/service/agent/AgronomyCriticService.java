@@ -90,6 +90,17 @@ public class AgronomyCriticService {
             "(?:请点(?:击)?|点击下方|点一下).{0,8}确认|提交给你确认|已提交.{0,8}确认卡"
     );
 
+    /** 2026 MARA (农业农村部) banned / revoked high-toxicity pesticides prohibited on fruit orchards. */
+    private static final List<String> BANNED_PESTICIDES_2026 = List.of(
+            "甲拌磷", "甲基异柳磷", "水胺硫磷", "灭多威", "克百威", "涕灭威", "氧乐果",
+            "三氯杀螨醇", "百草枯", "六六六", "滴滴涕", "氟虫腈", "甲胺磷", "对硫磷",
+            "甲基对硫磷", "久效磷", "磷胺", "内吸磷", "杀虫脒", "治螟磷", "福美胂", "福美甲胂"
+    );
+
+    private static final Pattern BAN_PROHIBITION_PATTERN = Pattern.compile(
+            "(严禁|禁止|禁用|已禁用|不得使用|淘汰|停用|禁限用|违规|不可使用).{0,18}"
+    );
+
     public CriticResult auditAnswer(String userQuery, String draftAnswer, String targetCrop) {
         return auditAnswer(userQuery, draftAnswer, targetCrop, false, true);
     }
@@ -107,6 +118,7 @@ public class AgronomyCriticService {
         List<Map<String, Object>> findings = new ArrayList<>();
         List<String> notices = new ArrayList<>();
 
+        checkBannedPesticides2026(draft, findings, notices);
         checkTankMixIncompatibility(draft, findings, notices);
         checkBloomBeeToxicity(query, draft, findings, notices);
         checkHarvestPhi(query, draft, findings, notices);
@@ -122,6 +134,36 @@ public class AgronomyCriticService {
         String guardrailNotice = "> **安全与信息一致性核验**：" + String.join("；", notices) + "。";
 
         return new CriticResult(false, severity, List.copyOf(findings), guardrailNotice);
+    }
+
+    private void checkBannedPesticides2026(String draft, List<Map<String, Object>> findings, List<String> notices) {
+        List<String> hits = findMatchedTerms(draft, BANNED_PESTICIDES_2026);
+        if (hits.isEmpty()) {
+            return;
+        }
+        // Only exempt if every matched banned term appears right next to an explicit prohibition warning
+        List<String> unwarned = new ArrayList<>();
+        for (String term : hits) {
+            int idx = draft.indexOf(term);
+            String window = draft.substring(Math.max(0, idx - 18), Math.min(draft.length(), idx + term.length() + 18));
+            if (!BAN_PROHIBITION_PATTERN.matcher(window).find()
+                    && !window.contains("禁用") && !window.contains("严禁") && !window.contains("禁止")) {
+                unwarned.add(term);
+            }
+        }
+        if (unwarned.isEmpty()) {
+            return;
+        }
+        String notice = "【2026 禁限用农药红线拦截】" + String.join("/", unwarned)
+                + " 属于国家农业农村部禁限用高毒农药，严禁在脆李等果园施用（即使用户上传的旧资料中有提及，系统安全红线仍强制拦截），请改用现行合法登记的低毒替代药剂";
+        findings.add(buildFinding(
+                "BANNED_PESTICIDE_2026",
+                "2026 农业农村部禁限用农药红线",
+                "HIGH",
+                unwarned,
+                notice
+        ));
+        notices.add(notice);
     }
 
     private void checkUnverifiedDosageAndCardConsistency(String query, String draft,

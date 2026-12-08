@@ -35,7 +35,7 @@ import {
 } from "./knowledgePrescription";
 import { useAIContextStore } from "@/store/aiContext";
 
-type SourceFilter = "all" | "standard" | "disease" | "case";
+type SourceFilter = "all" | "standard" | "disease" | "case" | "user";
 
 type Props = {
   query: string;
@@ -53,6 +53,7 @@ const FILTERS: Array<{ key: SourceFilter; label: string }> = [
   { key: "all", label: "全部来源" },
   { key: "standard", label: "种植规范" },
   { key: "disease", label: "病虫害库" },
+  { key: "user", label: "我的文档" },
   { key: "case", label: "历史案例" },
 ];
 
@@ -63,6 +64,7 @@ function matchValue(result: KnowledgeSearchResponse["results"][number]): number 
 }
 
 function sourceType(result: KnowledgeSearchResponse["results"][number]): SourceFilter {
+  if (result.origin === "USER_OVERLAY" || result.citationTag?.includes("USR#")) return "user";
   const text = `${result.sourceName ?? ""} ${result.documentTitle ?? ""}`;
   if (/案例|历史/.test(text)) return "case";
   if (DISEASE_PATTERN.test(text)) return "disease";
@@ -137,6 +139,7 @@ export function KnowledgeSearchResults({
 
   const refImages = multimodal?.referenceImages ?? [];
   const recog = multimodal?.recognition;
+  const isUserMediaMatched = Boolean(uploadedImage && recog?.confidenceLevel === "USER_MEDIA_MATCHED");
   const isLowRejected = Boolean(uploadedImage && recog?.confidenceLevel === "LOW_REJECTED");
   const effectiveQuery = recog?.rewrittenQuery || query || recog?.primaryLabelCn || "上传现场图";
 
@@ -185,16 +188,20 @@ export function KnowledgeSearchResults({
               </span>
               <h3>
                 {uploadedImage
-                  ? recog?.primaryLabelCn
-                    ? `最相似标准图鉴：${recog.primaryLabelCn}`
-                    : "现场图与标准图鉴比对"
-                  : `匹配的标准参考图鉴（${refImages.length} 张）`}
+                  ? isUserMediaMatched
+                    ? `命中您的个人文档配图：${recog?.primaryLabelCn || "个人农事资料"}`
+                    : recog?.primaryLabelCn
+                      ? `最相似标准图鉴：${recog.primaryLabelCn}`
+                      : "现场图与图鉴/文档配图比对"
+                  : `匹配的参考图鉴与文档配图（${refImages.length} 张）`}
               </h3>
             </div>
-            {recog?.topScore != null && uploadedImage && (
-              <span className={`kc-mm-conf-pill is-${(recog.confidenceLevel || "NONE").toLowerCase()}`}>
+            {(recog?.topScore != null || recog?.userMediaTopScore != null) && uploadedImage && (
+              <span className={`kc-mm-conf-pill is-${(recog?.confidenceLevel || "NONE").toLowerCase()}`}>
                 <ShieldCheck size={14} />
-                最高视觉相似度 {Math.round(recog.topScore * 100)}%
+                {isUserMediaMatched
+                  ? `个人文档配图相似度 ${Math.round((recog?.userMediaTopScore ?? recog?.topScore ?? 0) * 100)}%`
+                  : `最高视觉相似度 ${Math.round((recog?.topScore ?? 0) * 100)}%`}
               </span>
             )}
           </div>
@@ -217,19 +224,35 @@ export function KnowledgeSearchResults({
                 </div>
               </div>
             )}
-            {refImages.map((img) => (
-              <div className="kc-mm-ref-card" key={img.refId}>
-                <span className="kc-mm-card-tag">
-                  {img.refType === "PHENOLOGY" ? "标准物候" : "标准病害"}
-                  {img.score != null && img.score > 0.25 ? ` · ${Math.round(img.score * 100)}%` : ""}
-                </span>
-                <Image src={img.imageUrl} alt={img.labelCn} loading="lazy" preview={{ mask: "放大" }} />
-                <div className="kc-mm-card-foot">
-                  <strong>{img.labelCn || img.diseaseKey || img.stageCode}</strong>
-                  <span>{img.refType === "PHENOLOGY" ? "脆李物候图鉴" : "脆李病害图鉴"}</span>
+            {refImages.map((img) => {
+              const isUserMedia = img.imageOrigin === "USER_DOC_MEDIA";
+              return (
+                <div className="kc-mm-ref-card" key={img.refId || img.mediaId}>
+                  <span
+                    className={`kc-mm-card-tag${isUserMedia ? " is-user-doc" : ""}`}
+                    style={isUserMedia ? { background: "#0369a1", color: "#fff" } : undefined}
+                  >
+                    {isUserMedia
+                      ? `我的文档${img.pageNum ? ` · P${img.pageNum}` : ""}`
+                      : img.refType === "PHENOLOGY"
+                        ? "系统标准物候"
+                        : "系统标准病害"}
+                    {img.score != null && img.score > 0.25 ? ` · ${Math.round(img.score * 100)}%` : ""}
+                  </span>
+                  <Image src={img.imageUrl} alt={img.labelCn} loading="lazy" preview={{ mask: "放大" }} />
+                  <div className="kc-mm-card-foot">
+                    <strong>{img.labelCn || img.diseaseKey || img.stageCode || img.docTitle}</strong>
+                    <span>
+                      {isUserMedia
+                        ? img.sourceLabel || `《${img.docTitle || "我的农事文档"}》${img.pageNum ? `第 ${img.pageNum} 页` : ""}`
+                        : img.refType === "PHENOLOGY"
+                          ? "系统脆李物候图鉴"
+                          : "系统脆李病害图鉴"}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -240,8 +263,42 @@ export function KnowledgeSearchResults({
             <div key={c.code} className={`kc-conflict-item is-${(c.severity || "WARN").toLowerCase()}`}>
               <ShieldAlert size={16} />
               <div>
-                <strong>{c.title}</strong>
+                <strong>
+                  {c.title}
+                  {c.conflictScope === "CROSS_SOURCE_SYS_VS_USER" && (
+                    <span
+                      style={{
+                        marginLeft: 8,
+                        padding: "1px 6px",
+                        borderRadius: 999,
+                        fontSize: 11,
+                        background: "#fee2e2",
+                        color: "#b91c1c",
+                      }}
+                    >
+                      系统红线优先
+                    </span>
+                  )}
+                </strong>
                 <p>{c.detail}</p>
+                {c.sources && c.sources.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                    {c.sources.map((src) => (
+                      <span
+                        key={src}
+                        style={{
+                          fontSize: 11,
+                          padding: "1px 7px",
+                          borderRadius: 6,
+                          background: "rgba(15, 23, 42, 0.06)",
+                          color: "#334155",
+                        }}
+                      >
+                        {src}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           ))}
@@ -303,9 +360,34 @@ export function KnowledgeSearchResults({
                   <header>
                     <div>
                       <div className="kc-result-badges">
-                        <span className="kc-result-type">
-                          {type === "disease" ? <Bug size={13} /> : type === "case" ? <FileText size={13} /> : <BookOpen size={13} />}
-                          {type === "disease" ? "病虫害库" : type === "case" ? "历史案例" : "种植规范"}
+                        <span
+                          className="kc-result-type"
+                          style={
+                            result.origin === "USER_OVERLAY"
+                              ? { background: "#e0f2fe", color: "#0369a1" }
+                              : undefined
+                          }
+                        >
+                          {type === "disease" ? <Bug size={13} /> : type === "case" || type === "user" ? <FileText size={13} /> : <BookOpen size={13} />}
+                          {type === "user"
+                            ? `我的文档${result.pageNum ? ` · 第 ${result.pageNum} 页` : ""}`
+                            : type === "disease"
+                              ? "病虫害库"
+                              : type === "case"
+                                ? "历史案例"
+                                : "官方种植规范"}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: "1px 6px",
+                            borderRadius: 6,
+                            background: result.origin === "USER_OVERLAY" ? "#dbeafe" : "#e6f5ee",
+                            color: result.origin === "USER_OVERLAY" ? "#1d4ed8" : "#156245",
+                          }}
+                        >
+                          {result.citationTag || (result.origin === "USER_OVERLAY" ? "USR" : "SYS")}
                         </span>
                         <span className="kc-card-kind-pill">{CARD_KIND_LABEL[card.kind]}</span>
                       </div>
@@ -502,6 +584,44 @@ export function KnowledgeSearchResults({
                       <p className="kc-result-excerpt kc-rx-raw">
                         {highlight(result.content ?? "", effectiveQuery)}
                       </p>
+                    )}
+
+                    {result.linkedMedia && result.linkedMedia.length > 0 && (
+                      <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px dashed #dce7e0" }}>
+                        <div style={{ fontSize: 11.5, fontWeight: 600, color: "#156245", marginBottom: 6 }}>
+                          文档关联配图 / 图表（{result.linkedMedia.length}）
+                        </div>
+                        <Image.PreviewGroup>
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            {result.linkedMedia.slice(0, 3).map((m) => (
+                              <div
+                                key={m.mediaId}
+                                style={{
+                                  width: 112,
+                                  borderRadius: 8,
+                                  border: "1px solid #d9e7df",
+                                  overflow: "hidden",
+                                  background: "#fff",
+                                }}
+                              >
+                                {m.imageUrl && (
+                                  <Image
+                                    src={m.imageUrl}
+                                    alt={m.captionText || m.mediaType || "文档配图"}
+                                    width={112}
+                                    height={76}
+                                    style={{ objectFit: "cover" }}
+                                    preview={{ mask: "查看" }}
+                                  />
+                                )}
+                                <div style={{ padding: "3px 6px", fontSize: 10.5, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {m.pageNum ? `P${m.pageNum} · ` : ""}{m.captionText || m.mediaType || "配图"}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </Image.PreviewGroup>
+                      </div>
                     )}
                   </div>
 

@@ -628,6 +628,21 @@ function parseOntologyGraph(value: unknown): OntologyGraphData | undefined {
     const docs = Array.isArray(n?.sourceDocuments)
       ? n.sourceDocuments.filter((d): d is string => typeof d === "string" && Boolean(d.trim())).slice(0, 6)
       : undefined;
+    const overlayDocs = Array.isArray(n?.overlaySourceDocuments)
+      ? n.overlaySourceDocuments.filter((d): d is string => typeof d === "string" && Boolean(d.trim())).slice(0, 6)
+      : undefined;
+    const overlayMedia = list(n?.overlayMedia, 4, (mEntry) => {
+      const m = record(mEntry);
+      if (!m) return undefined;
+      return {
+        mediaId: string(m.mediaId, 120),
+        docTitle: string(m.docTitle, 140),
+        pageNum: integerInRange(m.pageNum, 1, 9999),
+        mediaType: string(m.mediaType, 40),
+        caption: string(m.caption, 200),
+        imageUrl: imageReference(m.imageUrl) ?? (typeof m.imageUrl === "string" && m.imageUrl.startsWith("/api/") ? m.imageUrl : undefined),
+      };
+    });
     return {
       id,
       label,
@@ -637,6 +652,10 @@ function parseOntologyGraph(value: unknown): OntologyGraphData | undefined {
       excerpt: string(n?.excerpt, 600),
       sourceDocuments: docs,
       matched: n?.matched === true,
+      scope: string(n?.scope, 40),
+      overlaySourceDocuments: overlayDocs,
+      overlayExcerpt: string(n?.overlayExcerpt, 600),
+      overlayMedia: overlayMedia.length ? overlayMedia : undefined,
     };
   });
   if (!nodes.length) return undefined;
@@ -651,6 +670,7 @@ function parseOntologyGraph(value: unknown): OntologyGraphData | undefined {
       target,
       label: string(e?.label, 40),
       weight: numberInRange(e?.weight, 0, 10000),
+      scope: string(e?.scope, 40),
     };
   });
   return {

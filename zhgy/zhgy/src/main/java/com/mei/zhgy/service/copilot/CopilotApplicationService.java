@@ -96,6 +96,8 @@ public class CopilotApplicationService {
     private AgronomyPolicyEngineService agronomyPolicyEngine;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgronomyCriticService agronomyCritic;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.mei.zhgy.service.docupload.UserDocumentIngestionService userDocIngestion;
     private com.mei.zhgy.service.CurrentWeatherService currentWeatherService;
     private com.mei.zhgy.service.maturity.FarmMaturityService maturityService;
     private com.mei.zhgy.service.operations.OperationsTaskService workspaceTasks;
@@ -367,9 +369,13 @@ public class CopilotApplicationService {
             ui.traceId = routed.getTraceId(); ui.intent = routed.getIntent();
             recordActivity(ui, Map.of("type", "run.started", "runId", ui.runId, "at", Instant.now().toString()));
             send(emitter, "route", routed);
+            boolean sessionOnlyDocActive = userDocIngestion != null && userId != null
+                    && request.getConversationId() != null
+                    && userDocIngestion.hasActiveSessionDocuments(userId, request.getConversationId());
             if (asyncMemoryExtractor != null && userId != null
                     && routed.getIntent() != CopilotIntent.MEMORY_FORGET_REQUEST
-                    && routed.getIntent() != CopilotIntent.MEMORY_QUERY) {
+                    && routed.getIntent() != CopilotIntent.MEMORY_QUERY
+                    && !(sessionOnlyDocActive && !containsAny(safe(request.getMessage()), "果园", "地块", "脆李", "施药", "采收", "认证", "土壤", "施肥", "树龄"))) {
                 CopilotStableContext extractScope = routed.getResolvedContext() != null
                         ? routed.getResolvedContext().copy()
                         : CopilotStableContext.builder()
@@ -1772,6 +1778,19 @@ public class CopilotApplicationService {
                     userId, request.getConversationId(), routed.getTurnId());
             tools.addAll(AgriculturalToolRegistry.workspaceTools(farmFieldService, userId, preferences));
         }
+        String activeSessionId = request.getConversationId();
+        List<Map<String, Object>> sessionDocsEnv = List.of();
+        if (userDocIngestion != null && userId != null) {
+            if (activeSessionId != null && !activeSessionId.isBlank()) {
+                sessionDocsEnv = userDocIngestion.listActiveSessionDocumentSummaries(userId, activeSessionId);
+                if (userDocIngestion.hasActiveSessionDocuments(userId, activeSessionId)) {
+                    tools.add(AgriculturalToolRegistry.sessionDocumentTool(userDocIngestion, userId, activeSessionId));
+                }
+            }
+            if (userDocIngestion.hasAnyUserMedia(userId, activeSessionId)) {
+                tools.add(AgriculturalToolRegistry.inspectDocumentMediaTool(userDocIngestion, userId, activeSessionId));
+            }
+        }
         Integer activeFarm = parseInt(scope.getFarmId());
         tools = tools.stream().map(tool -> CopilotPiToolEvidence.bind(tool, turn.evidence, activeFarm)).toList();
         AgriculturalAgentHarness.TurnContext aligned = harness.history(view == null ? List.of() : view.getRecentTurns(),
@@ -1781,11 +1800,13 @@ public class CopilotApplicationService {
         if (commandReport != null) {
             message = bound(message, 4000) + "\n页面回传的命令结果：\n" + commandReport;
         }
-        Map<String, Object> livePolicySummary = buildLivePolicySummary(scope, facts, userId);
-        List<Map<String, Object>> activeMemoriesEnv = activeMemoriesForEnvironment(scope, request.getPageContext(), userId);
+        boolean pureNonAgriSessionTurn = sessionDocsEnv.stream().anyMatch(d -> "SESSION_ONLY".equals(d.get("track")))
+                && !containsAny(message, "脆李", "果园", "地块", "打药", "施药", "病害", "虫害", "物候", "采收", "施肥", "清园", "天气", "摄像头");
+        Map<String, Object> livePolicySummary = pureNonAgriSessionTurn ? null : buildLivePolicySummary(scope, facts, userId);
+        List<Map<String, Object>> activeMemoriesEnv = pureNonAgriSessionTurn ? List.of() : activeMemoriesForEnvironment(scope, request.getPageContext(), userId);
         String environment = harness.environment(LocalDate.now(COPILOT_ZONE).toString(), scope, facts.cropLabel(),
                 facts.growthStage(), orchardProfile(scope, userId), trustedImageUrls(request.getImageUrls()), request.getMessage(),
-                allowUngrounded, drafting, commandReport != null, livePolicySummary, activeMemoriesEnv);
+                allowUngrounded, drafting, commandReport != null, livePolicySummary, activeMemoriesEnv, sessionDocsEnv);
         boolean liveChat = view != null && emitter != null;
         String session = liveChat ? piSession(userId, view.getConversationId()) : userId + ":request:" + java.util.UUID.randomUUID();
         String scopeKey = java.util.stream.Stream.of(scope.getFarmId(), scope.getFieldId(), facts.crop(), facts.growthStage())
@@ -2300,9 +2321,11 @@ public class CopilotApplicationService {
                 if (turn != null) turn.privateFacts = true;
             }
             Map<String, Object> ui = observation.reply().uiBlock();
-            if (data instanceof Map<?, ?> value && turn != null && "READY".equals(value.get("status"))) {
+            if (data instanceof Map<?, ?> value && turn != null
+                    && ("READY".equals(value.get("status")) || "OK".equals(value.get("status")))) {
                 if (Set.of("query_operations_tasks", "create_operations_task", "update_operations_task", "delete_operations_task",
-                        "view_farm_cameras", "evaluate_agronomy_policy", "analyze_uploaded_images", "read_current_weather", "read_previous_analysis").contains(observation.name())
+                        "view_farm_cameras", "evaluate_agronomy_policy", "analyze_uploaded_images", "read_current_weather", "read_previous_analysis",
+                        "search_session_document", "inspect_document_media").contains(observation.name())
                         || "OWNER_EXPERT_REVIEW".equals(value.get("source"))) turn.privateFacts = true;
                 if ("read_farm_directory".equals(observation.name()) || "manage_user_preference".equals(observation.name())) turn.privateFacts = true;
                 if ("navigate_workspace".equals(observation.name())) turn.publicFacts = true;

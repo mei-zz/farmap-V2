@@ -1473,6 +1473,126 @@
   color: #fffbeb;
 }
 
+/* ── User Document Upload Capsules (Overlay KG & Session-Scoped) ── */
+.farmap-doc-capsules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  max-height: 152px;
+  overflow-y: auto;
+}
+.farmap-doc-capsule {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid #d7e5dc;
+  background: #f6fbf8;
+  font-size: 12px;
+}
+.farmap-doc-capsule.is-session {
+  border-color: #d8e2f3;
+  background: #f5f8fd;
+}
+.farmap-doc-capsule__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #163326;
+}
+.farmap-doc-capsule__name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.farmap-doc-capsule__size {
+  color: #64748b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.farmap-doc-capsule__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.farmap-doc-capsule__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #3f6351;
+  font-size: 11.5px;
+}
+.farmap-doc-capsule__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.farmap-doc-capsule__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid #d1dfd6;
+  background: #ffffff;
+  color: #1f4f38;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.farmap-doc-capsule__btn:hover:not(:disabled) {
+  background: #eaf4ee;
+  border-color: #7eb298;
+}
+.farmap-doc-capsule__btn.is-danger {
+  color: #b91c1c;
+  border-color: #f3d2d2;
+}
+.farmap-doc-capsule__btn.is-danger:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
+.farmap-doc-capsule__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+@keyframes farmap-spin {
+  to { transform: rotate(360deg); }
+}
+.farmap-spin {
+  animation: farmap-spin 1s linear infinite;
+}
+[data-theme="dark"] .farmap-doc-capsule {
+  background: #14241e;
+  border-color: #274237;
+}
+[data-theme="dark"] .farmap-doc-capsule.is-session {
+  background: #151f2e;
+  border-color: #2a3a52;
+}
+[data-theme="dark"] .farmap-doc-capsule__head {
+  color: #e4f1ea;
+}
+[data-theme="dark"] .farmap-doc-capsule__status {
+  color: #9ec4b1;
+}
+[data-theme="dark"] .farmap-doc-capsule__btn {
+  background: #1a2e26;
+  border-color: #2f4e40;
+  color: #bce4cf;
+}
+[data-theme="dark"] .farmap-doc-capsule__btn.is-danger {
+  color: #fca5a5;
+  border-color: #5b2525;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .farmap-copilot-workspace__suggestion,
   .farmap-copilot-workspace__suggestion-arrow,

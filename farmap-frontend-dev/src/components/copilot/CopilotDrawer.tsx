@@ -12,7 +12,9 @@ import { routeMemoryMutation, type CopilotMemoryMutation } from "@/features/copi
 import { CopilotEvidenceDrawer, type EvidenceSelection } from "./CopilotEvidenceDrawer";
 import { CopilotLegacyCommandPanel, type CommandBarResult } from "./CopilotLegacyCommandPanel";
 import { CopilotMessageStream } from "./CopilotMessageStream";
+import { CopilotDocumentCapsules, CopilotDocumentUploadTrigger } from "./CopilotDocumentBar";
 import { HistoryAndMemoryDrawer, type FarmOption } from "./HistoryAndMemoryDrawer";
+import { listUserDocuments, subscribeUserDocumentEvents, type UserDocumentItem } from "@/features/copilot/documentUploadService";
 import "./CopilotWorkspace.css";
 import type { AgentTurnTelemetry, RuntimeActivityEventLike } from "@/features/copilot/AgentExecutionTelemetryBar";
 import { InlineEditableApprovalCard, approvalItemsFromAgentRun, type ApprovalWorkOrderItem, type EditableApprovalParams } from "@/features/copilot/InlineEditableApprovalCard";
@@ -384,6 +386,8 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   const handledMemoryMutations = useRef(new Set<string>());
   const [imageUploading, setImageUploading] = useState(false);
   const [imageUploadError, setImageUploadError] = useState("");
+  const [sessionDocuments, setSessionDocuments] = useState<UserDocumentItem[]>([]);
+  const [activeDocSessionId, setActiveDocSessionId] = useState<string | undefined>(() => getCopilotConversationId());
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(false);
   const lastSpokenMessageIdRef = useRef<string>("");
@@ -500,6 +504,73 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     }
   };
 
+  const refreshSessionDocuments = async (conversationId?: string) => {
+    const sid = conversationId ?? getCopilotConversationId();
+    setActiveDocSessionId(sid);
+    if (!sid) {
+      setSessionDocuments([]);
+      return;
+    }
+    try {
+      const items = await listUserDocuments({ sessionId: sid });
+      setSessionDocuments(items.filter((d) => d.status !== "DELETED"));
+    } catch {
+      // keep existing UI state on transient failure
+    }
+  };
+
+  const ensureConversationIdForUpload = async (): Promise<string | undefined> => {
+    const existing = getCopilotConversationId();
+    if (existing) {
+      setActiveDocSessionId(existing);
+      return existing;
+    }
+    try {
+      const created = await createCopilotConversation();
+      const id = created?.conversationId ?? getCopilotConversationId();
+      setActiveDocSessionId(id);
+      return id;
+    } catch {
+      return getCopilotConversationId();
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen && variant !== "workspace") return;
+    const controller = new AbortController();
+    void subscribeUserDocumentEvents((eventName, payload) => {
+      if (!payload.docId) return;
+      const currentSid = getCopilotConversationId();
+      setSessionDocuments((prev) => {
+        if (eventName === "DELETED" || payload.status === "DELETED") {
+          return prev.filter((d) => d.docId !== payload.docId);
+        }
+        const exists = prev.some((d) => d.docId === payload.docId);
+        if (payload.document) {
+          if (exists) {
+            return prev.map((d) => (d.docId === payload.docId ? { ...d, ...payload.document } : d));
+          }
+          if (currentSid && payload.document.sessionId === currentSid) {
+            return [payload.document, ...prev];
+          }
+          return prev;
+        }
+        return prev.map((d) =>
+          d.docId === payload.docId
+            ? {
+                ...d,
+                status: payload.status ?? d.status,
+                track: payload.track ?? d.track,
+                mediaCount: payload.mediaCount ?? d.mediaCount,
+                errorMessage: payload.error ?? d.errorMessage,
+              }
+            : d,
+        );
+      });
+    }, controller.signal);
+    return () => controller.abort();
+  }, [isOpen, variant]);
+
   const startNewConversation = async () => {
     useCopilotStore.getState().closeAnalysis();
     conversationSequence.current += 1;
@@ -520,9 +591,11 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     setContextToast("");
     followMessagesRef.current = true;
     try {
-      await createCopilotConversation();
+      const created = await createCopilotConversation();
       setContext({ selectedImages: [] });
       setImageUploadError("");
+      setSessionDocuments([]);
+      setActiveDocSessionId(created?.conversationId ?? getCopilotConversationId());
       clearMessages();
       setConversationHistoryOpen(false);
       void refreshConversationHistory();
@@ -563,6 +636,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
       setContextToast("");
       setConversationHistoryOpen(false);
       void refreshConversationHistory();
+      void refreshSessionDocuments(conversationId);
     } catch (error: unknown) {
       setConversationHistoryError(error instanceof Error ? error.message : "该历史会话无法恢复，请重试。");
     } finally {
@@ -585,6 +659,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     void loadCopilotConversation().then((loaded) => {
       if (sequence !== conversationSequence.current || !loaded) return;
       setRuntimeActivity(loaded.runtimeActivity as RuntimeActivity | undefined);
+      void refreshSessionDocuments(loaded.conversationId);
       if ((loaded.historyTurns ?? loaded.recentTurns).length === 0) return;
       setMessages(messagesFromConversation(loaded));
     }).catch(() => undefined);
@@ -2150,6 +2225,18 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         )}
         {imageUploadError && <Alert type="warning" showIcon message={imageUploadError} closable onClose={() => setImageUploadError("")} />}
         {voiceError && <Alert type="warning" showIcon message={voiceError} closable onClose={() => setVoiceError("")} />}
+        <CopilotDocumentCapsules
+          sessionId={activeDocSessionId ?? getCopilotConversationId()}
+          documents={sessionDocuments}
+          onDocumentsChange={setSessionDocuments}
+          onAskAboutDocument={(doc) => {
+            setDraft(
+              doc.track === "USER_OVERLAY"
+                ? `请结合我刚刚上传的农事文档《${doc.fileName}》以及系统巫山脆李知识图谱，总结其中关键农艺要点与安全注意事项。`
+                : `请结合本会话上传的临时文档《${doc.fileName}》，概括其核心内容并回答我接下来的问题。`,
+            );
+          }}
+        />
         <Input.TextArea
           aria-label="输入农业咨询或农事指令"
           value={draft}
@@ -2191,6 +2278,11 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
                 <ImagePlus size={16} aria-hidden="true" />
               </button>
             </Upload>
+            <CopilotDocumentUploadTrigger
+              ensureSessionId={ensureConversationIdForUpload}
+              onDocumentsChange={setSessionDocuments}
+              disabled={sending}
+            />
             <button
               type="button"
               className={`fm-icon-btn${voiceListening ? " is-recording" : ""}`}

@@ -1,5 +1,6 @@
 package com.mei.zhgy.service.knowledge;
 
+import com.mei.zhgy.service.docupload.UserOverlayKnowledgeGraphService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,11 +15,15 @@ import java.util.*;
 /**
  * Extracts a fine-grained, zero-hallucination Agronomy Ontology Knowledge Graph
  * (Phenology <-> Pest/Disease <-> Farming Action <-> Formula/Treatment)
- * directly from persisted `knowledge_chunks` (511+ real chunks) in MySQL.
+ * from immutable system `knowledge_chunks` (scope='SYSTEM', owner_user_id=0),
+ * and dynamically overlays user-specific USER_OVERLAY entities, edges, excerpts,
+ * and document media links at query time without mutating the system base graph.
  */
 @Service
 public class AgronomyOntologyGraphService {
     private static final Logger log = LoggerFactory.getLogger(AgronomyOntologyGraphService.class);
+
+    public record CanonicalTerm(String id, String label, String category, List<String> aliases) {}
 
     private record TermSpec(String id, String label, String category, List<String> aliases) {}
 
@@ -71,12 +76,36 @@ public class AgronomyOntologyGraphService {
     );
 
     private final DataSource dataSource;
+    private final UserOverlayKnowledgeGraphService userOverlayKg;
 
-    public AgronomyOntologyGraphService(@Autowired(required = false) DataSource dataSource) {
+    public static List<CanonicalTerm> canonicalTerms() {
+        return ONTOLOGY_TERMS.stream()
+                .map(t -> new CanonicalTerm(t.id(), t.label(), t.category(), t.aliases()))
+                .toList();
+    }
+
+    @Autowired
+    public AgronomyOntologyGraphService(
+            @Autowired(required = false) DataSource dataSource,
+            @Autowired(required = false) UserOverlayKnowledgeGraphService userOverlayKg) {
         this.dataSource = dataSource;
+        this.userOverlayKg = userOverlayKg;
+    }
+
+    /** Backwards-compatible 1-arg constructor for existing unit tests. */
+    public AgronomyOntologyGraphService(DataSource dataSource) {
+        this(dataSource, null);
     }
 
     public Map<String, Object> buildOntologyGraph(String sourceId) {
+        return buildOntologyGraph(sourceId, null);
+    }
+
+    /**
+     * Builds the read-only SYSTEM ontology base graph and dynamically merges the
+     * authenticated user's USER_OVERLAY entities, incremental edges, excerpts, and media links.
+     */
+    public Map<String, Object> buildOntologyGraph(String sourceId, Long actorId) {
         Map<String, Object> response = new LinkedHashMap<>();
         if (dataSource == null) {
             response.put("status", "UNAVAILABLE");
@@ -122,31 +151,107 @@ public class AgronomyOntologyGraphService {
             }
         }
 
-        // Convert to clean nodes & top strongest edges (prevent visual spaghetti while keeping rich connectivity)
+        // Query-time Overlay view for current user (read-only SYSTEM base is never mutated)
+        UserOverlayKnowledgeGraphService.UserOverlayGraphData overlay =
+                (actorId != null && actorId > 0 && userOverlayKg != null)
+                        ? userOverlayKg.loadUserOverlayView(actorId)
+                        : UserOverlayKnowledgeGraphService.UserOverlayGraphData.empty();
+
+        // Convert immutable SYSTEM nodes + overlay supplemental view (non-destructive merge)
         List<Map<String, Object>> nodes = new ArrayList<>();
+        Set<String> presentNodeIds = new LinkedHashSet<>();
+        int overlayEnrichedSystemCount = 0;
+
         for (NodeAccum acc : nodeMap.values()) {
+            String eid = acc.spec.id();
+            var enr = overlay.systemEnrichments().get(eid);
+            List<Map<String, Object>> media = overlay.mediaByEntity().getOrDefault(eid, List.of());
+            boolean hasOverlay = (enr != null && enr.chunkCount > 0) || !media.isEmpty();
+            if (hasOverlay) overlayEnrichedSystemCount++;
+
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("category", acc.spec.category());
+            meta.put("scope", hasOverlay ? "SYSTEM_WITH_OVERLAY" : "SYSTEM");
             meta.put("chunkCount", acc.chunkCount);
             meta.put("documentCount", acc.docTitles.size());
             meta.put("sourceDocuments", new ArrayList<>(acc.docTitles).subList(0, Math.min(4, acc.docTitles.size())));
             meta.put("excerpt", acc.excerpt == null ? "" : acc.excerpt);
+            if (enr != null && enr.chunkCount > 0) {
+                meta.put("overlayChunkCount", enr.chunkCount);
+                meta.put("overlayDocumentCount", enr.docTitles.size());
+                meta.put("overlaySourceDocuments", new ArrayList<>(enr.docTitles).subList(0, Math.min(4, enr.docTitles.size())));
+                meta.put("overlayExcerpt", enr.excerpt);
+            }
+            if (!media.isEmpty()) {
+                meta.put("overlayMedia", media);
+            }
 
             Map<String, Object> n = new LinkedHashMap<>();
-            n.put("id", acc.spec.id());
+            n.put("id", eid);
             n.put("label", acc.spec.label());
             n.put("category", acc.spec.category());
-            n.put("summary", buildNodeSummary(acc));
-            n.put("chunkCount", acc.chunkCount);
+            n.put("scope", hasOverlay ? "SYSTEM_WITH_OVERLAY" : "SYSTEM");
+            String baseSummary = buildNodeSummary(acc);
+            n.put("summary", hasOverlay
+                    ? baseSummary + " + 您上传的 " + (enr == null ? 0 : enr.docTitles.size()) + " 篇个人文档叠加"
+                    : baseSummary);
+            n.put("chunkCount", acc.chunkCount + (enr == null ? 0 : enr.chunkCount));
             n.put("metadata", meta);
             nodes.add(n);
+            presentNodeIds.add(eid);
         }
 
-        // Keep top edges per source node (max 4 outgoing per node, max 56 edges total) for clean layout
+        // Also include SYSTEM canonical terms that were NOT in admin chunks yet but ARE enriched by user overlay
+        for (TermSpec spec : ONTOLOGY_TERMS) {
+            if (presentNodeIds.contains(spec.id())) continue;
+            var enr = overlay.systemEnrichments().get(spec.id());
+            List<Map<String, Object>> media = overlay.mediaByEntity().getOrDefault(spec.id(), List.of());
+            if ((enr == null || enr.chunkCount == 0) && media.isEmpty()) continue;
+            overlayEnrichedSystemCount++;
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("category", spec.category());
+            meta.put("scope", "SYSTEM_WITH_OVERLAY");
+            meta.put("chunkCount", 0);
+            meta.put("overlayChunkCount", enr == null ? 0 : enr.chunkCount);
+            meta.put("overlayDocumentCount", enr == null ? 0 : enr.docTitles.size());
+            meta.put("sourceDocuments", enr == null ? List.of() : new ArrayList<>(enr.docTitles));
+            meta.put("overlaySourceDocuments", enr == null ? List.of() : new ArrayList<>(enr.docTitles));
+            meta.put("excerpt", enr == null ? "" : enr.excerpt);
+            if (!media.isEmpty()) meta.put("overlayMedia", media);
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("id", spec.id());
+            n.put("label", spec.label());
+            n.put("category", spec.category());
+            n.put("scope", "SYSTEM_WITH_OVERLAY");
+            n.put("summary", "系统农艺本体 · 叠加自您上传的 " + (enr == null ? 0 : enr.docTitles.size()) + " 篇个人文档");
+            n.put("chunkCount", enr == null ? 0 : enr.chunkCount);
+            n.put("metadata", meta);
+            nodes.add(n);
+            presentNodeIds.add(spec.id());
+        }
+
+        // Append user's novel USER_OVERLAY entities
+        int overlayEntityCount = 0;
+        for (Map<String, Object> uNode : overlay.overlayEntities()) {
+            String eid = String.valueOf(uNode.get("id"));
+            if (presentNodeIds.contains(eid)) continue;
+            Map<String, Object> copy = new LinkedHashMap<>(uNode);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> meta = new LinkedHashMap<>((Map<String, Object>) copy.getOrDefault("metadata", Map.of()));
+            List<Map<String, Object>> media = overlay.mediaByEntity().getOrDefault(eid, List.of());
+            if (!media.isEmpty()) meta.put("overlayMedia", media);
+            copy.put("metadata", meta);
+            nodes.add(copy);
+            presentNodeIds.add(eid);
+            overlayEntityCount++;
+        }
+
+        // Keep top SYSTEM edges (max 4 outgoing per node, max 56 edges total)
         List<EdgeAccum> sortedEdges = new ArrayList<>(edgeMap.values());
         sortedEdges.sort(Comparator.comparingInt((EdgeAccum e) -> e.weight).reversed());
         Map<String, Integer> outDeg = new HashMap<>();
         List<Map<String, Object>> edges = new ArrayList<>();
+        Set<String> edgeKeys = new HashSet<>();
         for (EdgeAccum e : sortedEdges) {
             if (edges.size() >= 56) break;
             int d = outDeg.getOrDefault(e.source, 0);
@@ -158,13 +263,30 @@ public class AgronomyOntologyGraphService {
             em.put("target", e.target);
             em.put("label", e.label);
             em.put("weight", e.weight);
+            em.put("scope", "SYSTEM");
             edges.add(em);
+            edgeKeys.add(e.source + "->" + e.target + ":" + e.label);
+        }
+
+        // Append user's incremental USER_OVERLAY edges (never modifying SYSTEM edges)
+        int overlayEdgeCount = 0;
+        for (Map<String, Object> ue : overlay.overlayEdges()) {
+            String src = String.valueOf(ue.get("source"));
+            String tgt = String.valueOf(ue.get("target"));
+            String lbl = String.valueOf(ue.get("label"));
+            if (!presentNodeIds.contains(src) || !presentNodeIds.contains(tgt)) continue;
+            if (!edgeKeys.add(src + "->" + tgt + ":" + lbl)) continue;
+            edges.add(new LinkedHashMap<>(ue));
+            overlayEdgeCount++;
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("scannedChunks", chunks.size());
         summary.put("entityCount", nodes.size());
         summary.put("relationCount", edges.size());
+        summary.put("overlayEntityCount", overlayEntityCount);
+        summary.put("overlayEnrichedSystemCount", overlayEnrichedSystemCount);
+        summary.put("overlayEdgeCount", overlayEdgeCount);
 
         response.put("status", nodes.isEmpty() ? "EMPTY" : "READY");
         response.put("nodes", nodes);

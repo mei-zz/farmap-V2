@@ -318,6 +318,13 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
               safe.summary = `检索词：“${args.query.trim().slice(0, 80)}”`;
             } else if (event.toolName === 'query_agronomy_ontology' && typeof args?.entity === 'string' && args.entity.trim()) {
               safe.summary = `检索图谱实体：“${args.entity.trim().slice(0, 60)}”`;
+            } else if (event.toolName === 'search_session_document') {
+              const q = typeof args?.query === 'string' && args.query.trim() ? args.query.trim().slice(0, 60) : '全文摘要';
+              safe.summary = `检索当前会话附件：“${q}”`;
+            } else if (event.toolName === 'inspect_document_media') {
+              safe.summary = '正在按需二次看图精读文档图表/配图细节';
+            } else if (event.toolName === 'search_multimodal_knowledge' && typeof args?.query === 'string' && args.query.trim()) {
+              safe.summary = `检索系统规范+个人叠加文档：“${args.query.trim().slice(0, 60)}”`;
             } else if (event.toolName === 'view_farm_cameras') {
               safe.summary = '正在读取果园摄像头与实时画面入口';
             }
@@ -344,6 +351,16 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
                   const nCount = Array.isArray(parsed.graphNodes) ? parsed.graphNodes.length : (Array.isArray(parsed.matchedEntities) ? parsed.matchedEntities.length : 0);
                   const rCount = Array.isArray(parsed.relations) ? parsed.relations.length : 0;
                   safe.summary = `命中 ${nCount} 个本体节点 · ${rCount} 条因果关联`;
+                } else if (event.toolName === 'search_session_document') {
+                  const cCount = Array.isArray(parsed.chunks) ? parsed.chunks.length : 0;
+                  const mCount = Array.isArray(parsed.mediaUnits) ? parsed.mediaUnits.length : 0;
+                  safe.summary = `当前会话附件命中 ${cCount} 条段落${mCount > 0 ? ` · ${mCount} 张配图/表格` : ''}`;
+                } else if (event.toolName === 'inspect_document_media' && parsed.status === 'READY') {
+                  safe.summary = `已完成文档原图二次精读（${parsed.modelUsed || 'VLM'}）`;
+                } else if (event.toolName === 'search_multimodal_knowledge') {
+                  const cCount = Array.isArray(parsed.chunks) ? parsed.chunks.length : 0;
+                  const uMedia = Array.isArray(parsed.userDocMedia) ? parsed.userDocMedia.length : 0;
+                  safe.summary = `命中 ${cCount} 条双源依据${uMedia > 0 ? ` · ${uMedia} 张个人文档图表` : ''}`;
                 } else if (event.toolName === 'view_farm_cameras' && parsed.status === 'READY') {
                   const cCount = typeof parsed.cameraCount === 'number' ? parsed.cameraCount : 0;
                   safe.summary = `已调取 ${cCount} 路授权摄像头视图`;

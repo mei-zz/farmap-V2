@@ -2,6 +2,8 @@ package com.mei.zhgy.service.knowledge;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mei.zhgy.service.docupload.UserDocumentVectorStore;
+import com.mei.zhgy.service.docupload.UserOverlayKnowledgeGraphService;
 import io.milvus.client.MilvusServiceClient;
 import io.milvus.grpc.QueryResults;
 import io.milvus.grpc.SearchResults;
@@ -57,11 +59,13 @@ public class MultimodalKnowledgeSearchService {
 
     private final MilvusServiceClient milvus;
     private final QwenKnowledgeVectorStore qwenVectors;
+    private final UserDocumentVectorStore userDocVectors;
+    private final UserOverlayKnowledgeGraphService userOverlayKg;
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(4))
             .build();
-    private final ExecutorService ragPool = Executors.newFixedThreadPool(4, r -> {
+    private final ExecutorService ragPool = Executors.newFixedThreadPool(6, r -> {
         Thread t = new Thread(r, "farmap-mm-rag");
         t.setDaemon(true);
         return t;
@@ -81,23 +85,69 @@ public class MultimodalKnowledgeSearchService {
     @Value("${bailian.api.url:https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}")
     private String bailianBaseUrl;
 
+    @Value("${farmap.knowledge.user-media-display-threshold:0.55}")
+    private double userMediaDisplayThreshold = 0.55;
+
+    @Value("${farmap.knowledge.user-media-match-threshold:0.65}")
+    private double userMediaMatchThreshold = 0.65;
+
+    @Value("${farmap.knowledge.system-guaranteed-slots:2}")
+    private int systemGuaranteedSlots = 2;
+
+    /** Backwards-compatible 2-arg constructor for existing unit tests. */
+    public MultimodalKnowledgeSearchService(MilvusServiceClient milvus, QwenKnowledgeVectorStore qwenVectors) {
+        this(milvus, qwenVectors, null, null);
+    }
+
+    @Autowired
     public MultimodalKnowledgeSearchService(
             @Autowired(required = false) MilvusServiceClient milvus,
-            @Autowired(required = false) QwenKnowledgeVectorStore qwenVectors) {
+            @Autowired(required = false) QwenKnowledgeVectorStore qwenVectors,
+            @Autowired(required = false) UserDocumentVectorStore userDocVectors,
+            @Autowired(required = false) UserOverlayKnowledgeGraphService userOverlayKg) {
         this.milvus = milvus;
         this.qwenVectors = qwenVectors;
+        this.userDocVectors = userDocVectors;
+        this.userOverlayKg = userOverlayKg;
+    }
+
+    /** Public safe 1152-dim multimodal embedding helper shared by user document deep ingestion. */
+    public List<Float> embedMultimodalVectorSafe(String text, String imageDataUrl) {
+        try {
+            return embedMultimodal(text, imageDataUrl);
+        } catch (Exception ex) {
+            log.debug("embedMultimodalVectorSafe unavailable: {}", ex.getMessage());
+            return null;
+        }
     }
 
     /** Backwards-compatible 7-arg overload. */
     public Map<String, Object> search(Long actorId, String query, String imageDataUrl,
                                       String refType, int topKImages, int topKChunks, boolean includeChunks) {
         return search(actorId, query, imageDataUrl, refType, topKImages, topKChunks, includeChunks,
-                null, null, 2000, 2);
+                null, null, 2000, 2, null);
     }
 
+    /** Backwards-compatible 11-arg overload. */
     public Map<String, Object> search(Long actorId, String query, String imageDataUrl,
                                       String refType, int topKImages, int topKChunks, boolean includeChunks,
                                       String sourceId, String crop, int maxContextTokens, int maxChunksPerDocument) {
+        return search(actorId, query, imageDataUrl, refType, topKImages, topKChunks, includeChunks,
+                sourceId, crop, maxContextTokens, maxChunksPerDocument, null);
+    }
+
+    /**
+     * Unified 3-way parallel overlay search (SYSTEM read-only base + USER_OVERLAY isolation):
+     * - Text & MEDIA_DESC: SYSTEM farmap_knowledge_chunks_qwen3_v1 + USER_OVERLAY farmap_user_overlay_chunks_qwen3_v1
+     *   with guaranteed system slot protection (>=2), maxChunksPerDocument=2, 4-gram Jaccard dedup, and [SYS#]/[USR#] provenance.
+     * - Vision (1152d): SYSTEM farmap_reference_images_v1 + USER_OVERLAY farmap_user_doc_media_v1
+     *   with 3-state dual visual confidence gating (HIGH/MEDIUM, USER_MEDIA_MATCHED, LOW_REJECTED).
+     * - Cross-source conflict detection (System vs User docs) + 1-hop Overlay KG expansion on matched media.
+     */
+    public Map<String, Object> search(Long actorId, String query, String imageDataUrl,
+                                      String refType, int topKImages, int topKChunks, boolean includeChunks,
+                                      String sourceId, String crop, int maxContextTokens, int maxChunksPerDocument,
+                                      String sessionId) {
         long t0 = System.currentTimeMillis();
         String cleanQuery = query == null ? "" : query.trim();
         boolean hasImage = imageDataUrl != null && !imageDataUrl.isBlank();
@@ -114,172 +164,180 @@ public class MultimodalKnowledgeSearchService {
         String cleanSourceId = sourceId == null ? "" : sourceId.trim();
         String effectiveCrop = normalizeCrop(crop, cleanSourceId, cleanQuery);
 
-        String pipeline = hasImage ? "SCHEME_A_ANCHOR_CASCADE" : "DUAL_PARALLEL_HYBRID";
-        int overFetchLimit = Math.min(20, Math.max(chunkLimit * 3, 12));
+        String pipeline = hasImage ? "SCHEME_A_DUAL_GATED_OVERLAY" : "THREE_WAY_PARALLEL_OVERLAY";
+        int overFetchLimit = Math.min(20, Math.max(chunkLimit * 2, 10));
 
-        // In TEXT_TO_IMAGE mode, execute Vision Retrieval and Text Hybrid Retrieval IN PARALLEL!
-        CompletableFuture<QwenKnowledgeVectorStore.SearchResult> parallelTextFuture = null;
-        if (!hasImage && includeChunks && hasText && qwenVectors != null && qwenVectors.isProductionEnabled()) {
-            parallelTextFuture = CompletableFuture.supplyAsync(
-                    () -> qwenVectors.searchResult(cleanQuery, actorId, overFetchLimit, true), ragPool);
+        // 0. Launch parallel text retrievals (SYSTEM + USER_OVERLAY) for text-driven queries
+        CompletableFuture<QwenKnowledgeVectorStore.SearchResult> parallelSysTextFuture = null;
+        CompletableFuture<List<UserDocumentVectorStore.UserChunkHit>> parallelUsrTextFuture = null;
+        if (!hasImage && includeChunks && hasText) {
+            if (qwenVectors != null && qwenVectors.isProductionEnabled()) {
+                parallelSysTextFuture = CompletableFuture.supplyAsync(
+                        () -> qwenVectors.searchResult(cleanQuery, actorId, overFetchLimit, true), ragPool);
+            }
+            if (userDocVectors != null && actorId != null && actorId > 0) {
+                parallelUsrTextFuture = CompletableFuture.supplyAsync(
+                        () -> userDocVectors.searchUserOverlayText(actorId, cleanQuery, effectiveCrop, overFetchLimit), ragPool);
+            }
         }
 
-        // 1. Visual Space Search (1152-dim COSINE on farmap_reference_images_v1 + TTL LRU Cache)
-        VisualSearchOutcome visual = runVisualSearch(hasText ? cleanQuery : null, hasImage ? imageDataUrl : null, refType, imgLimit);
-        List<Map<String, Object>> referenceImages = visual.images;
+        // 1. Parallel Visual Space Search: SYSTEM reference atlas + USER_OVERLAY document media (1152-dim COSINE)
+        VisualSearchOutcome visual = runDualVisualSearch(
+                actorId, sessionId, effectiveCrop,
+                hasText ? cleanQuery : null, hasImage ? imageDataUrl : null, refType, imgLimit);
+        List<Map<String, Object>> systemAtlasImages = visual.systemImages;
+        List<UserDocumentVectorStore.UserMediaHit> userMediaHits = visual.userMediaHits;
         boolean degraded = visual.degraded;
         String degradedReason = visual.degradedReason;
 
-        // 2. Confidence Gating for Image-driven Queries
-        Double topScore = referenceImages.isEmpty() ? null : toDouble(referenceImages.get(0).get("score"));
-        String primaryLabelCn = referenceImages.isEmpty() ? null : str(referenceImages.get(0).get("labelCn"));
-        String primaryDiseaseKey = referenceImages.isEmpty() ? null : str(referenceImages.get(0).get("diseaseKey"));
-        String primaryStageCode = referenceImages.isEmpty() ? null : str(referenceImages.get(0).get("stageCode"));
+        // 2. 3-State Dual Visual Confidence Gating for Image-driven Queries
+        Double refTopScore = systemAtlasImages.isEmpty() ? null : toDouble(systemAtlasImages.get(0).get("score"));
+        Double userMediaTopScore = userMediaHits.isEmpty() ? null : userMediaHits.get(0).score;
+        String primaryLabelCn = systemAtlasImages.isEmpty() ? null : str(systemAtlasImages.get(0).get("labelCn"));
+        String primaryDiseaseKey = systemAtlasImages.isEmpty() ? null : str(systemAtlasImages.get(0).get("diseaseKey"));
+        String primaryStageCode = systemAtlasImages.isEmpty() ? null : str(systemAtlasImages.get(0).get("stageCode"));
 
         String confidenceLevel = "NONE";
         String status = "OK";
         String userMessage = null;
+        boolean userMediaOnlyMatch = false;
 
         if (hasImage) {
-            if (topScore == null) {
-                confidenceLevel = "LOW_REJECTED";
-                status = degraded ? "DEGRADED_UNAVAILABLE" : "REJECTED_OUT_OF_DOMAIN";
-                userMessage = degraded
-                        ? "多模态视觉向量服务暂时不可用，请改用文字关键词检索。"
-                        : "未能从图鉴库中匹配到相似的脆李特征，请上传清晰的叶片、果实或树冠近景照片。";
-            } else if (topScore >= HIGH_CONFIDENCE) {
+            if (refTopScore != null && refTopScore >= HIGH_CONFIDENCE) {
                 confidenceLevel = "HIGH";
-                userMessage = "视觉特征高度相似（仅供参考，非最终确诊），已自动关联对应农事规范与图谱。";
-            } else if (topScore >= MEDIUM_CONFIDENCE) {
+                userMessage = "视觉特征高度相似（仅供参考，非最终确诊），已自动关联系统农事规范与您的叠加文档图谱。";
+            } else if (refTopScore != null && refTopScore >= MEDIUM_CONFIDENCE) {
                 confidenceLevel = "MEDIUM";
-                userMessage = "视觉特征中度相似，建议对比下方标准图鉴并结合田间实况或交由 AI 助手进一步诊断。";
+                userMessage = "视觉特征中度相似，建议对比下方标准图鉴与个人文档配图，并结合田间实况交由 AI 助手进一步诊断。";
+            } else if (userMediaTopScore != null && userMediaTopScore >= userMediaMatchThreshold) {
+                // State 2: Personal Document Media Matched (does NOT trigger global LOW_REJECTED!)
+                confidenceLevel = "USER_MEDIA_MATCHED";
+                status = "OK";
+                userMediaOnlyMatch = true;
+                UserDocumentVectorStore.UserMediaHit bestUsr = userMediaHits.get(0);
+                userMessage = "未匹配到官方标准病害图鉴，以下内容源自您上传的个人文档（《"
+                        + bestUsr.docTitle + "》第 " + bestUsr.pageNum + " 页）。";
             } else {
+                // State 3: LOW_REJECTED
                 confidenceLevel = "LOW_REJECTED";
-                status = "REJECTED_OUT_OF_DOMAIN";
-                userMessage = "上传图片与库内脆李病害/物候标准图相似度偏低，已暂停自动推荐防治方案，避免误导农事操作。";
+                status = (refTopScore == null && degraded) ? "DEGRADED_UNAVAILABLE" : "REJECTED_OUT_OF_DOMAIN";
+                userMessage = (refTopScore == null && degraded)
+                        ? "多模态视觉向量服务暂时不可用，请改用文字关键词检索。"
+                        : "上传图片与库内脆李病害/物候标准图及个人农事文档配图相似度均偏低，已暂停自动推荐防治方案，请重拍清晰病斑特写或补充文字描述。";
             }
         } else if (degraded) {
             status = "DEGRADED_TEXT_ONLY";
         }
 
-        // 3. Knowledge Text Retrieval (Parallel join or Scheme A Visual-Anchor Cascade)
+        // 3. Text & Linked-Passage Retrieval (SYSTEM + USER_OVERLAY)
         String effectiveTextQuery = cleanQuery;
-        if (hasImage && !"LOW_REJECTED".equals(confidenceLevel) && primaryLabelCn != null && !primaryLabelCn.isBlank()) {
+        if (hasImage && !"LOW_REJECTED".equals(confidenceLevel) && !userMediaOnlyMatch
+                && primaryLabelCn != null && !primaryLabelCn.isBlank()) {
             effectiveTextQuery = hasText
                     ? (cleanQuery.contains(primaryLabelCn) ? cleanQuery : primaryLabelCn + " " + cleanQuery)
                     : primaryLabelCn;
         }
 
-        QwenKnowledgeVectorStore.SearchResult rawTextRes = null;
-        if (parallelTextFuture != null) {
-            try {
-                rawTextRes = parallelTextFuture.get(12, TimeUnit.SECONDS);
-            } catch (Exception ex) {
-                log.warn("Parallel text retrieval failed: {}", ex.getMessage());
-            }
-        } else if (includeChunks && qwenVectors != null && qwenVectors.isProductionEnabled()
+        QwenKnowledgeVectorStore.SearchResult rawSysRes = null;
+        List<UserDocumentVectorStore.UserChunkHit> rawUsrHits = new ArrayList<>();
+        List<Map<String, Object>> overlayKgExpansion = new ArrayList<>();
+
+        if (parallelSysTextFuture != null) {
+            try { rawSysRes = parallelSysTextFuture.get(12, TimeUnit.SECONDS); }
+            catch (Exception ex) { log.warn("Parallel SYSTEM text retrieval failed: {}", ex.getMessage()); }
+        } else if (includeChunks && !userMediaOnlyMatch && qwenVectors != null && qwenVectors.isProductionEnabled()
                 && effectiveTextQuery != null && !effectiveTextQuery.isBlank()
                 && (!hasImage || !"LOW_REJECTED".equals(confidenceLevel))) {
-            rawTextRes = qwenVectors.searchResult(effectiveTextQuery, actorId, overFetchLimit, true);
+            rawSysRes = qwenVectors.searchResult(effectiveTextQuery, actorId, overFetchLimit, true);
         }
 
-        // 4. P0 Crop/Source Hard Isolation + P1 Per-Doc Cap + Near-Duplicate Suppression + Token Budget
-        List<Map<String, Object>> knowledgeChunks = new ArrayList<>();
-        int usedTokens = 0;
-        int droppedByCrop = 0;
-        int droppedByDocCap = 0;
-        int droppedByDuplicate = 0;
-        int droppedByBudget = 0;
-
-        if (rawTextRes != null && rawTextRes.getHits() != null) {
-            Map<String, Integer> docCounts = new HashMap<>();
-            List<Set<String>> keptShingles = new ArrayList<>();
-
-            // Two-pass filter: pass 1 enforces strict sourceId if provided; if 0 survive, pass 2 falls back to crop-only isolation
-            List<QwenKnowledgeVectorStore.KnowledgeVectorHit> candidates = rawTextRes.getHits();
-            boolean enforceSourceId = !cleanSourceId.isEmpty()
-                    && candidates.stream().anyMatch(h -> cleanSourceId.equals(h.sourceId));
-
-            for (QwenKnowledgeVectorStore.KnowledgeVectorHit hit : candidates) {
-                if (knowledgeChunks.size() >= chunkLimit) break;
-
-                if (enforceSourceId && !cleanSourceId.equals(hit.sourceId)) {
-                    droppedByCrop++;
-                    continue;
+        if (parallelUsrTextFuture != null) {
+            try { rawUsrHits.addAll(parallelUsrTextFuture.get(8, TimeUnit.SECONDS)); }
+            catch (Exception ex) { log.debug("Parallel USER_OVERLAY text retrieval failed: {}", ex.getMessage()); }
+        } else if (includeChunks && userDocVectors != null && actorId != null && actorId > 0
+                && (!hasImage || !"LOW_REJECTED".equals(confidenceLevel))) {
+            // In image-driven mode, trace matched user document media -> original linked chunks + 1-hop overlay KG
+            for (UserDocumentVectorStore.UserMediaHit um : userMediaHits) {
+                if (um.score >= userMediaDisplayThreshold || userMediaOnlyMatch) {
+                    List<UserDocumentVectorStore.UserChunkHit> linked = userDocVectors.loadLinkedChunksForMedia(actorId, um.mediaId);
+                    for (var lc : linked) {
+                        lc.vectorScore = Math.max(lc.vectorScore, um.score);
+                        rawUsrHits.add(lc);
+                    }
+                    if ("USER_OVERLAY".equals(um.scope) && userOverlayKg != null) {
+                        overlayKgExpansion.addAll(userOverlayKg.expandOneHopForMedia(actorId, um.mediaId));
+                    }
                 }
-                if (isCrossCropLeak(hit, effectiveCrop)) {
-                    droppedByCrop++;
-                    continue;
-                }
-
-                String docKey = hit.documentId != null && !hit.documentId.isBlank()
-                        ? hit.documentId
-                        : String.valueOf(hit.documentTitle);
-                int curDocCount = docCounts.getOrDefault(docKey, 0);
-                if (curDocCount >= docCap) {
-                    droppedByDocCap++;
-                    continue;
-                }
-
-                Set<String> shingles = build4Grams(hit.content);
-                if (isNearDuplicate(shingles, keptShingles)) {
-                    droppedByDuplicate++;
-                    continue;
-                }
-
-                int chunkTokens = estimateTokens(hit.content);
-                if (!knowledgeChunks.isEmpty() && usedTokens + chunkTokens > tokenBudget) {
-                    droppedByBudget++;
-                    continue;
-                }
-
-                docCounts.put(docKey, curDocCount + 1);
-                keptShingles.add(shingles);
-                usedTokens += chunkTokens;
-
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("chunkId", hit.chunkId);
-                item.put("sourceId", hit.sourceId);
-                item.put("sourceName", hit.sourceName);
-                item.put("documentId", hit.documentId);
-                item.put("documentTitle", hit.documentTitle);
-                item.put("relativePath", hit.relativePath);
-                item.put("versionId", hit.versionId);
-                item.put("score", Double.isFinite(hit.rerankScore) ? hit.rerankScore : hit.hybridScore);
-                item.put("content", hit.content);
-                item.put("snippet", buildMatchedSnippet(hit.content, effectiveTextQuery));
-                item.put("estimatedTokens", chunkTokens);
-                item.put("classification", hit.classification);
-                item.put("matchedBy", hasImage ? "ANCHOR_CASCADE" : rawTextRes.getRetrievalProvider());
-                knowledgeChunks.add(item);
+            }
+            if (!userMediaOnlyMatch && effectiveTextQuery != null && !effectiveTextQuery.isBlank()) {
+                rawUsrHits.addAll(userDocVectors.searchUserOverlayText(actorId, effectiveTextQuery, effectiveCrop, overFetchLimit));
             }
         }
 
-        // 5. P1 Deterministic Agronomy Conflict Detection (zero extra LLM latency)
+        // Load linked media for retrieved USER_OVERLAY chunks so hitting text also surfaces bound charts/figures!
+        Map<String, List<UserDocumentVectorStore.UserMediaHit>> mediaByUserChunk = Map.of();
+        if (userDocVectors != null && actorId != null && !rawUsrHits.isEmpty()) {
+            List<String> usrChunkIds = rawUsrHits.stream().map(h -> h.chunkId).distinct().toList();
+            mediaByUserChunk = userDocVectors.loadLinkedMediaForChunks(actorId, usrChunkIds);
+        }
+
+        // 4. Slot-Protected Fusion (SYSTEM guaranteed >=2 slots + free competition + maxChunksPerDocument=2 + 4-gram dedup + token budget)
+        FusionOutcome fused = fuseSystemAndUserChunks(
+                rawSysRes, rawUsrHits, mediaByUserChunk,
+                cleanSourceId, effectiveCrop, effectiveTextQuery, hasImage,
+                chunkLimit, docCap, tokenBudget, userMediaOnlyMatch);
+
+        List<Map<String, Object>> knowledgeChunks = fused.chunks;
+
+        // 5. Visual Output Assembly (RRF cross-modal text-to-chart fusion + partitioned SYSTEM_ATLAS & USER_DOC_MEDIA)
+        List<Map<String, Object>> userMediaCards = buildRrfUserMediaCards(
+                userMediaHits, mediaByUserChunk, knowledgeChunks, hasImage, imgLimit);
+        int sysImgBudget = userMediaCards.isEmpty() ? imgLimit : Math.max(3, Math.min(4, imgLimit - Math.min(2, userMediaCards.size())));
+        int usrImgBudget = Math.max(1, Math.min(3, imgLimit - Math.min(sysImgBudget, systemAtlasImages.size())));
+        List<Map<String, Object>> trimmedSystemAtlas = systemAtlasImages.size() > sysImgBudget
+                ? new ArrayList<>(systemAtlasImages.subList(0, sysImgBudget)) : new ArrayList<>(systemAtlasImages);
+        List<Map<String, Object>> trimmedUserMedia = userMediaCards.size() > usrImgBudget
+                ? new ArrayList<>(userMediaCards.subList(0, usrImgBudget)) : new ArrayList<>(userMediaCards);
+
+        List<Map<String, Object>> combinedReferenceImages = new ArrayList<>();
+        if (userMediaOnlyMatch) {
+            combinedReferenceImages.addAll(trimmedUserMedia);
+            combinedReferenceImages.addAll(trimmedSystemAtlas);
+        } else {
+            combinedReferenceImages.addAll(trimmedSystemAtlas);
+            combinedReferenceImages.addAll(trimmedUserMedia);
+        }
+
+        // 6. Deterministic Agronomy Conflict Detection (including Cross-Source System vs User Docs)
         List<Map<String, Object>> conflicts = detectAgronomyConflicts(knowledgeChunks, effectiveTextQuery, primaryLabelCn);
 
         Map<String, Object> recognition = new LinkedHashMap<>();
         recognition.put("confidenceLevel", confidenceLevel);
-        recognition.put("topScore", topScore);
-        recognition.put("primaryLabelCn", primaryLabelCn);
+        recognition.put("topScore", userMediaOnlyMatch ? userMediaTopScore : refTopScore);
+        recognition.put("refTopScore", refTopScore);
+        recognition.put("userMediaTopScore", userMediaTopScore);
+        recognition.put("primaryLabelCn", userMediaOnlyMatch && !trimmedUserMedia.isEmpty()
+                ? str(trimmedUserMedia.get(0).get("labelCn")) : primaryLabelCn);
         recognition.put("diseaseKey", primaryDiseaseKey);
         recognition.put("stageCode", primaryStageCode);
         recognition.put("rewrittenQuery", effectiveTextQuery);
 
         Map<String, Object> budgetStats = new LinkedHashMap<>();
         budgetStats.put("maxTokens", tokenBudget);
-        budgetStats.put("usedTokens", usedTokens);
+        budgetStats.put("usedTokens", fused.usedTokens);
         budgetStats.put("maxChunksPerDocument", docCap);
         budgetStats.put("keptChunks", knowledgeChunks.size());
-        budgetStats.put("droppedByCrop", droppedByCrop);
-        budgetStats.put("droppedByDocCap", droppedByDocCap);
-        budgetStats.put("droppedByDuplicate", droppedByDuplicate);
-        budgetStats.put("droppedByBudget", droppedByBudget);
+        budgetStats.put("keptSystemChunks", fused.keptSystem);
+        budgetStats.put("keptUserOverlayChunks", fused.keptUser);
+        budgetStats.put("droppedByCrop", fused.droppedByCrop);
+        budgetStats.put("droppedByDocCap", fused.droppedByDocCap);
+        budgetStats.put("droppedByDuplicate", fused.droppedByDuplicate);
+        budgetStats.put("droppedByBudget", fused.droppedByBudget);
 
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("resolvedMode", resolvedMode);
         meta.put("pipeline", pipeline);
-        meta.put("parallelized", parallelTextFuture != null);
+        meta.put("parallelized", parallelSysTextFuture != null || parallelUsrTextFuture != null);
         meta.put("visionCacheHit", visual.cacheHit);
         meta.put("isolatedCrop", effectiveCrop);
         meta.put("isolatedSourceId", cleanSourceId.isEmpty() ? null : cleanSourceId);
@@ -295,7 +353,10 @@ public class MultimodalKnowledgeSearchService {
         out.put("meta", meta);
         out.put("recognition", recognition);
         out.put("conflicts", conflicts);
-        out.put("referenceImages", referenceImages);
+        out.put("referenceImages", combinedReferenceImages);
+        out.put("systemReferenceImages", trimmedSystemAtlas);
+        out.put("userDocMedia", trimmedUserMedia);
+        out.put("overlayKgExpansion", overlayKgExpansion);
         out.put("knowledgeChunks", knowledgeChunks);
         return out;
     }
@@ -306,13 +367,14 @@ public class MultimodalKnowledgeSearchService {
         return fallbackReferenceByKeyword(keyword, refType, Math.max(1, Math.min(24, limit <= 0 ? 6 : limit)));
     }
 
-    private VisualSearchOutcome runVisualSearch(String text, String imageDataUrl, String refType, int imgLimit) {
+    private VisualSearchOutcome runDualVisualSearch(Long actorId, String sessionId, String cropScope,
+                                                    String text, String imageDataUrl, String refType, int imgLimit) {
         boolean hasText = text != null && !text.isBlank();
         boolean hasImage = imageDataUrl != null && !imageDataUrl.isBlank();
-        if (milvus == null) {
-            return new VisualSearchOutcome(List.of(), true, "MILVUS_UNAVAILABLE", false);
+        if (milvus == null && userDocVectors == null) {
+            return new VisualSearchOutcome(List.of(), List.of(), true, "MILVUS_UNAVAILABLE", false);
         }
-        ensureRefCollectionLoaded();
+        if (milvus != null) ensureRefCollectionLoaded();
         try {
             boolean cacheHit = false;
             List<Float> vector = null;
@@ -331,7 +393,23 @@ public class MultimodalKnowledgeSearchService {
                 }
             }
             if (vector != null && vector.size() == VISION_DIM) {
-                List<Map<String, Object>> vecHits = searchReferenceVectors(vector, refType, imgLimit);
+                final List<Float> qVec = vector;
+                CompletableFuture<List<Map<String, Object>>> sysFuture = milvus != null
+                        ? CompletableFuture.supplyAsync(() -> searchReferenceVectors(qVec, refType, imgLimit), ragPool)
+                        : CompletableFuture.completedFuture(List.of());
+                CompletableFuture<List<UserDocumentVectorStore.UserMediaHit>> usrFuture =
+                        (userDocVectors != null && actorId != null && actorId > 0)
+                                ? CompletableFuture.supplyAsync(() -> userDocVectors.searchUserDocMedia(
+                                actorId, sessionId, qVec, cropScope,
+                                sessionId != null && !sessionId.isBlank(),
+                                (!hasImage && hasText && wantsVisualChartOrTable(text))
+                                        ? List.of("CHART", "TABLE", "DIAGRAM", "PHOTO") : null,
+                                Math.max(4, imgLimit)), ragPool)
+                                : CompletableFuture.completedFuture(List.of());
+
+                List<Map<String, Object>> vecHits = sysFuture.get(10, TimeUnit.SECONDS);
+                List<UserDocumentVectorStore.UserMediaHit> usrHits = usrFuture.get(10, TimeUnit.SECONDS);
+
                 if (hasText && !hasImage) {
                     List<Map<String, Object>> exactHits = fallbackReferenceByKeyword(text, refType, imgLimit);
                     LinkedHashMap<String, Map<String, Object>> merged = new LinkedHashMap<>();
@@ -339,17 +417,174 @@ public class MultimodalKnowledgeSearchService {
                     for (Map<String, Object> item : vecHits) merged.putIfAbsent(str(item.get("refId")), item);
                     List<Map<String, Object>> list = new ArrayList<>(merged.values());
                     if (list.size() > imgLimit) list = list.subList(0, imgLimit);
-                    return new VisualSearchOutcome(list, false, null, cacheHit);
+                    return new VisualSearchOutcome(list, usrHits, false, null, cacheHit);
                 }
-                return new VisualSearchOutcome(vecHits, false, null, cacheHit);
+                return new VisualSearchOutcome(vecHits, usrHits, false, null, cacheHit);
             }
             List<Map<String, Object>> fb = hasText ? fallbackReferenceByKeyword(text, refType, imgLimit) : List.of();
-            return new VisualSearchOutcome(fb, true, "VISION_EMBEDDING_UNAVAILABLE", false);
+            return new VisualSearchOutcome(fb, List.of(), true, "VISION_EMBEDDING_UNAVAILABLE", false);
         } catch (Exception ex) {
             log.warn("Multimodal visual search degraded: {}", ex.getMessage());
             List<Map<String, Object>> fb = hasText ? fallbackReferenceByKeyword(text, refType, imgLimit) : List.of();
-            return new VisualSearchOutcome(fb, true, ex.getClass().getSimpleName(), false);
+            return new VisualSearchOutcome(fb, List.of(), true, ex.getClass().getSimpleName(), false);
         }
+    }
+
+    private boolean wantsVisualChartOrTable(String query) {
+        return containsAny(query, "图", "表", "折线", "柱状", "对比", "配比", "曲线", "趋势", "流程");
+    }
+
+    private FusionOutcome fuseSystemAndUserChunks(
+            QwenKnowledgeVectorStore.SearchResult rawSysRes,
+            List<UserDocumentVectorStore.UserChunkHit> rawUsrHits,
+            Map<String, List<UserDocumentVectorStore.UserMediaHit>> mediaByUserChunk,
+            String cleanSourceId, String effectiveCrop, String effectiveTextQuery,
+            boolean hasImage, int chunkLimit, int docCap, int tokenBudget, boolean userMediaOnlyMatch) {
+
+        List<CandidateChunk> sysPool = new ArrayList<>();
+        int droppedByCrop = 0;
+
+        if (rawSysRes != null && rawSysRes.getHits() != null) {
+            List<QwenKnowledgeVectorStore.KnowledgeVectorHit> candidates = rawSysRes.getHits();
+            boolean enforceSourceId = !cleanSourceId.isEmpty()
+                    && candidates.stream().anyMatch(h -> cleanSourceId.equals(h.sourceId));
+            for (var hit : candidates) {
+                if (enforceSourceId && !cleanSourceId.equals(hit.sourceId)) { droppedByCrop++; continue; }
+                if (isCrossCropLeak(hit, effectiveCrop)) { droppedByCrop++; continue; }
+                double sc = Double.isFinite(hit.rerankScore) ? hit.rerankScore : (hit.vectorScore > 0 ? hit.vectorScore : hit.hybridScore);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("chunkId", hit.chunkId);
+                item.put("sourceId", hit.sourceId);
+                item.put("sourceName", hit.sourceName);
+                item.put("documentId", hit.documentId);
+                item.put("documentTitle", hit.documentTitle);
+                item.put("relativePath", hit.relativePath);
+                item.put("versionId", hit.versionId);
+                item.put("origin", "SYSTEM");
+                item.put("citationTag", "[SYS#" + hit.documentId + "#" + hit.chunkId + "]");
+                item.put("score", sc);
+                item.put("content", hit.content);
+                item.put("snippet", buildMatchedSnippet(hit.content, effectiveTextQuery));
+                item.put("classification", hit.classification);
+                item.put("matchedBy", hasImage ? "ANCHOR_CASCADE" : rawSysRes.getRetrievalProvider());
+                String docKey = (hit.documentId != null && !hit.documentId.isBlank()) ? hit.documentId : str(hit.documentTitle);
+                sysPool.add(new CandidateChunk(true, docKey, hit.content, sc, item));
+            }
+        }
+
+        List<CandidateChunk> usrPool = new ArrayList<>();
+        Set<String> seenUsrIds = new HashSet<>();
+        if (rawUsrHits != null) {
+            for (var uh : rawUsrHits) {
+                if (!seenUsrIds.add(uh.chunkId)) continue;
+                double sc = uh.vectorScore > 0 ? uh.vectorScore : Math.min(0.88, 0.55 + uh.rrfScore * 10.0);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("chunkId", uh.chunkId);
+                item.put("sourceId", "user-overlay");
+                item.put("sourceName", "我的农事文档");
+                item.put("documentId", uh.docId);
+                item.put("documentTitle", uh.docTitle);
+                item.put("pageNum", uh.pageNum);
+                item.put("unitType", uh.unitType);
+                item.put("mediaId", uh.mediaId);
+                item.put("origin", "USER_OVERLAY");
+                item.put("citationTag", "[USR#" + uh.docId + "#" + uh.chunkId + "]");
+                item.put("score", Math.round(sc * 10000.0) / 10000.0);
+                item.put("content", uh.content);
+                item.put("snippet", buildMatchedSnippet(uh.content, effectiveTextQuery));
+                item.put("classification", "USER_OVERLAY:" + uh.cropScope);
+                item.put("matchedBy", "USER_OVERLAY_RAG");
+                List<UserDocumentVectorStore.UserMediaHit> linkedMedia = mediaByUserChunk.getOrDefault(uh.chunkId, List.of());
+                if (!linkedMedia.isEmpty()) {
+                    item.put("linkedMedia", linkedMedia.stream().map(UserDocumentVectorStore.UserMediaHit::toMap).toList());
+                }
+                usrPool.add(new CandidateChunk(false, "usr:" + uh.docId, uh.content, sc, item));
+            }
+        }
+
+        // Order candidates: reserve guaranteed SYSTEM slots (>=2 when available & not USER_MEDIA_MATCHED),
+        // then let remaining SYSTEM + USER_OVERLAY candidates compete fairly by score!
+        List<CandidateChunk> ordered = new ArrayList<>();
+        int reserveSys = userMediaOnlyMatch ? 0 : Math.max(0, Math.min(systemGuaranteedSlots, Math.min(chunkLimit, sysPool.size())));
+        for (int i = 0; i < reserveSys; i++) ordered.add(sysPool.get(i));
+
+        List<CandidateChunk> competitive = new ArrayList<>();
+        for (int i = reserveSys; i < sysPool.size(); i++) competitive.add(sysPool.get(i));
+        competitive.addAll(usrPool);
+        competitive.sort(Comparator.comparingDouble((CandidateChunk c) -> c.score).reversed());
+        ordered.addAll(competitive);
+
+        List<Map<String, Object>> kept = new ArrayList<>();
+        Map<String, Integer> docCounts = new HashMap<>();
+        List<Set<String>> keptShingles = new ArrayList<>();
+        int usedTokens = 0;
+        int droppedByDocCap = 0;
+        int droppedByDuplicate = 0;
+        int droppedByBudget = 0;
+        int keptSystem = 0;
+        int keptUser = 0;
+
+        for (CandidateChunk cand : ordered) {
+            if (kept.size() >= chunkLimit) break;
+            int curDocCount = docCounts.getOrDefault(cand.docKey, 0);
+            if (curDocCount >= docCap) { droppedByDocCap++; continue; }
+            Set<String> shingles = build4Grams(cand.content);
+            if (isNearDuplicate(shingles, keptShingles)) { droppedByDuplicate++; continue; }
+            int tokens = estimateTokens(cand.content);
+            if (!kept.isEmpty() && usedTokens + tokens > tokenBudget) { droppedByBudget++; continue; }
+
+            docCounts.put(cand.docKey, curDocCount + 1);
+            keptShingles.add(shingles);
+            usedTokens += tokens;
+            cand.item.put("estimatedTokens", tokens);
+            kept.add(cand.item);
+            if (cand.isSystem) keptSystem++; else keptUser++;
+        }
+
+        return new FusionOutcome(kept, usedTokens, droppedByCrop, droppedByDocCap, droppedByDuplicate, droppedByBudget, keptSystem, keptUser);
+    }
+
+    /**
+     * Fuses Path A (text/MEDIA_DESC linked user media) and Path B (cross-modal 1152-dim visual hits)
+     * by mediaId using Reciprocal Rank Fusion (RRF).
+     */
+    private List<Map<String, Object>> buildRrfUserMediaCards(
+            List<UserDocumentVectorStore.UserMediaHit> visualHits,
+            Map<String, List<UserDocumentVectorStore.UserMediaHit>> mediaByUserChunk,
+            List<Map<String, Object>> keptChunks,
+            boolean hasImage, int limit) {
+        Map<String, Double> rrf = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> cards = new LinkedHashMap<>();
+
+        // Path B: visual space hits (filter by display threshold in image mode)
+        int vRank = 0;
+        for (var hit : visualHits) {
+            if (hasImage && hit.score < userMediaDisplayThreshold) continue;
+            vRank++;
+            rrf.merge(hit.mediaId, 1.0 / (60.0 + vRank), Double::sum);
+            cards.putIfAbsent(hit.mediaId, hit.toMap());
+        }
+
+        // Path A: linked media from kept USER_OVERLAY chunks (TEXT + MEDIA_DESC)
+        int tRank = 0;
+        for (Map<String, Object> ch : keptChunks) {
+            if (!"USER_OVERLAY".equals(ch.get("origin"))) continue;
+            String cid = str(ch.get("chunkId"));
+            for (var lm : mediaByUserChunk.getOrDefault(cid, List.of())) {
+                tRank++;
+                rrf.merge(lm.mediaId, 1.0 / (60.0 + tRank), Double::sum);
+                cards.putIfAbsent(lm.mediaId, lm.toMap());
+            }
+        }
+
+        List<String> ids = new ArrayList<>(cards.keySet());
+        ids.sort(Comparator.comparingDouble((String id) -> rrf.getOrDefault(id, 0.0)).reversed());
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String id : ids) {
+            if (out.size() >= limit) break;
+            out.add(cards.get(id));
+        }
+        return out;
     }
 
     private String normalizeCrop(String crop, String sourceId, String query) {
@@ -391,11 +626,18 @@ public class MultimodalKnowledgeSearchService {
         List<String> beeToxicDocs = new ArrayList<>();
         List<String> chemSprayDocs = new ArrayList<>();
         List<Double> treeKgValues = new ArrayList<>();
+        List<String> dosageSystemDocs = new ArrayList<>();
+        List<String> dosageUserDocs = new ArrayList<>();
+        boolean hasSystemSource = false;
+        boolean hasUserSource = false;
 
         for (Map<String, Object> c : chunks) {
-            String title = str(c.get("documentTitle"));
+            boolean isUser = "USER_OVERLAY".equals(c.get("origin"));
+            if (isUser) hasUserSource = true; else hasSystemSource = true;
+            String rawTitle = str(c.get("documentTitle"));
+            String title = (isUser ? "用户文档：" : "系统规范：") + rawTitle;
             String content = str(c.get("content")).replaceAll("[∽∞―～]", "~");
-            allText.append(title).append(' ').append(content).append('\n');
+            allText.append(rawTitle).append(' ').append(content).append('\n');
 
             if (content.contains("石硫合剂")) limeSulfurDocs.add(title);
             if (containsAny(content, "波尔多液", "铜制剂", "代森锰锌", "吡唑醚菌酯", "机油乳剂", "磷酸二氢钾", "苯醚甲环唑")) {
@@ -411,66 +653,87 @@ public class MultimodalKnowledgeSearchService {
             while (m.find()) {
                 try {
                     double v = Double.parseDouble(m.group(1));
-                    if (v >= 0.1 && v <= 50.0) treeKgValues.add(v);
+                    if (v >= 0.1 && v <= 50.0) {
+                        treeKgValues.add(v);
+                        if (isUser) dosageUserDocs.add(title); else dosageSystemDocs.add(title);
+                    }
                 } catch (NumberFormatException ignored) { }
             }
         }
 
         String combined = allText.toString();
+        boolean crossSource = hasSystemSource && hasUserSource;
 
         // 1. Alkaline lime-sulfur vs acidic/copper/fungicide tank-mix conflict
         if (!limeSulfurDocs.isEmpty() && !acidOrCopperDocs.isEmpty()) {
+            List<String> srcs = mergeDistinct(limeSulfurDocs, acidOrCopperDocs);
+            boolean cross = hasBothPrefixes(srcs);
             conflicts.add(conflictItem(
                     "TANK_MIX_CONFLICT", "HIGH",
-                    "检测到药剂混配禁忌（石硫合剂 vs 常规杀菌/叶面肥）",
-                    "命中的规范同时提及强碱性石硫合剂与酸性/常规杀菌剂或叶面肥，田间作业严禁混配，两者喷施需间隔 10~15 天以上，避免产生药害或失效。",
-                    mergeDistinct(limeSulfurDocs, acidOrCopperDocs)
+                    cross ? "跨来源药剂混配禁忌（系统规范 vs 用户文档：石硫合剂不可混配）"
+                            : "检测到药剂混配禁忌（石硫合剂 vs 常规杀菌/叶面肥）",
+                    "命中的规范同时提及强碱性石硫合剂与酸性/常规杀菌剂或叶面肥，田间作业严禁混配，两者喷施需间隔 15~20 天以上；系统安全红线始终优先。",
+                    srcs, cross ? "CROSS_SOURCE_SYS_VS_USER" : "INTERNAL"
             ));
         }
 
         // 2. Bloom stage vs bee-toxic insecticide conflict
         if (containsAny(combined, "盛花期", "初花期", "花期") && !beeToxicDocs.isEmpty()) {
+            List<String> srcs = mergeDistinct(beeToxicDocs, List.of());
+            boolean cross = crossSource && srcs.stream().anyMatch(s -> s.startsWith("用户文档："));
             conflicts.add(conflictItem(
                     "BLOOM_SPRAY_HAZARD", "HIGH",
-                    "花期施药安全红线提醒",
+                    cross ? "跨来源花期施药安全红线告警（系统红线拦截用户文档用药建议）" : "花期施药安全红线提醒",
                     "当前检索涉及花期与杀虫剂方案，脆李盛花期严禁喷施对蜜蜂高毒的菊酯类/新烟碱类杀虫剂，以免影响授粉坐果，建议延至谢花 80% 后施药。",
-                    mergeDistinct(beeToxicDocs, List.of())
+                    srcs, cross ? "CROSS_SOURCE_SYS_VS_USER" : "INTERNAL"
             ));
         }
 
         // 3. Harvest stage vs chemical spray PHI reminder
         if ((query != null && query.contains("采收")) && !chemSprayDocs.isEmpty()) {
+            List<String> srcs = mergeDistinct(chemSprayDocs, List.of());
+            boolean cross = crossSource && srcs.stream().anyMatch(s -> s.startsWith("用户文档："));
             conflicts.add(conflictItem(
                     "PRE_HARVEST_PHI", "WARN",
                     "采收期安全间隔期（PHI）校验",
                     "检索结果包含化学药剂防治条款，采收前 14~21 天内严禁喷施化学农药，请优先采用物理诱杀或采后清园方案以防农残超标。",
-                    mergeDistinct(chemSprayDocs, List.of())
+                    srcs, cross ? "CROSS_SOURCE_SYS_VS_USER" : "INTERNAL"
             ));
         }
 
-        // 4. Cross-chunk per-tree dosage divergence
+        // 4. Cross-chunk per-tree dosage divergence (including explicit System vs User comparison)
         if (treeKgValues.size() >= 2) {
             double min = Collections.min(treeKgValues);
             double max = Collections.max(treeKgValues);
             if (min > 0 && (max / min) >= 3.0) {
+                boolean cross = !dosageSystemDocs.isEmpty() && !dosageUserDocs.isEmpty();
+                List<String> srcs = mergeDistinct(dosageSystemDocs, dosageUserDocs);
                 conflicts.add(conflictItem(
-                        "DOSAGE_SPREAD", "INFO",
-                        "不同规范单株施肥量存在跨度（" + min + "~" + max + " kg/株）",
-                        "命中的多篇文档因有机肥与复合肥品类、树龄（幼树 vs 投产树）及土壤类型（紫色土 vs 黄泥土）不同存在用量差异，请以对应土壤配方行与树龄为准。",
-                        List.of()
+                        "DOSAGE_SPREAD", cross ? "WARN" : "INFO",
+                        cross ? "跨来源单株施肥量差异达到 3 倍以上（系统规范 vs 用户文档：" + min + "~" + max + " kg/株）"
+                                : "不同规范单株施肥量存在跨度（" + min + "~" + max + " kg/株）",
+                        "命中的多篇文档因有机肥与复合肥品类、树龄（幼树 vs 投产树）及土壤类型（紫色土 vs 黄泥土）不同存在用量差异，请优先对照系统标准规范与实际树龄核验。",
+                        srcs, cross ? "CROSS_SOURCE_SYS_VS_USER" : "INTERNAL"
                 ));
             }
         }
         return conflicts;
     }
 
-    private Map<String, Object> conflictItem(String code, String severity, String title, String detail, List<String> sources) {
+    private boolean hasBothPrefixes(List<String> srcs) {
+        boolean sys = srcs.stream().anyMatch(s -> s.startsWith("系统规范："));
+        boolean usr = srcs.stream().anyMatch(s -> s.startsWith("用户文档："));
+        return sys && usr;
+    }
+
+    private Map<String, Object> conflictItem(String code, String severity, String title, String detail, List<String> sources, String conflictScope) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("code", code);
         m.put("severity", severity);
         m.put("title", title);
         m.put("detail", detail);
         m.put("sources", sources);
+        m.put("conflictScope", conflictScope);
         return m;
     }
 
@@ -528,7 +791,7 @@ public class MultimodalKnowledgeSearchService {
         return false;
     }
 
-    private List<Float> embedMultimodal(String text, String imageDataUrl) throws Exception {
+    protected List<Float> embedMultimodal(String text, String imageDataUrl) throws Exception {
         if (bailianApiKey == null || bailianApiKey.isBlank()) return null;
         String endpoint = resolveDashscopeMultimodalEndpoint(bailianBaseUrl);
 
@@ -617,6 +880,8 @@ public class MultimodalKnowledgeSearchService {
             row.put("sourceSubdir", fieldVal(wrapper, "source_subdir", i, ""));
             row.put("fileName", fieldVal(wrapper, "file_name", i, ""));
             row.put("imageUrl", fieldVal(wrapper, "image_url", i, ""));
+            row.put("imageOrigin", "SYSTEM_ATLAS");
+            row.put("sourceLabel", "系统标准图鉴");
             row.put("score", Math.round(s.getScore() * 10000.0) / 10000.0);
             list.add(row);
         }
@@ -654,6 +919,8 @@ public class MultimodalKnowledgeSearchService {
             row.put("sourceSubdir", str(rec.get("source_subdir")));
             row.put("fileName", str(rec.get("file_name")));
             row.put("imageUrl", str(rec.get("image_url")));
+            row.put("imageOrigin", "SYSTEM_ATLAS");
+            row.put("sourceLabel", "系统标准图鉴");
             row.put("score", null);
             all.add(row);
             if (!q.isEmpty()) {
@@ -716,5 +983,15 @@ public class MultimodalKnowledgeSearchService {
     }
 
     private record CachedEmbedding(List<Float> vector, long createdAtMs) {}
-    private record VisualSearchOutcome(List<Map<String, Object>> images, boolean degraded, String degradedReason, boolean cacheHit) {}
+    private record VisualSearchOutcome(
+            List<Map<String, Object>> systemImages,
+            List<UserDocumentVectorStore.UserMediaHit> userMediaHits,
+            boolean degraded,
+            String degradedReason,
+            boolean cacheHit) {}
+    private record CandidateChunk(boolean isSystem, String docKey, String content, double score, Map<String, Object> item) {}
+    private record FusionOutcome(
+            List<Map<String, Object>> chunks, int usedTokens, int droppedByCrop,
+            int droppedByDocCap, int droppedByDuplicate, int droppedByBudget,
+            int keptSystem, int keptUser) {}
 }

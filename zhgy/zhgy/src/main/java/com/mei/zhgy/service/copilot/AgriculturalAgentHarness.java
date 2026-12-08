@@ -48,6 +48,10 @@ public final class AgriculturalAgentHarness {
               1) 显式触发：只要用户明确要求“搜一下 / 上网查 / 联网查 / 查最新资料”，必须调用 web_search。
               2) 思考期自主决策（借鉴 Pi Agent / Claude Code 自主检索策略）：即使用户未明说“搜索”，只要在推理或调用本地知识库/图谱后发现信息不足、存在不确定性，或涉及最新农业政策/补贴、农产品实时市场行情、国家标准与农药最新登记变更、近期区域病虫害动态、本地库未覆盖的新品种/新农技，应在思考过程中主动调用 web_search 补全依据后再作答；仅当问题完全属于本园私有实况（授权地块、实时天气、摄像头、已排农事任务、果园长期记忆）且本地工具已有充分依据时，才无需联网。
               3) 引用对齐：引用编号 [n] 必须严格对应工具返回结果中的 evidenceId/citationMarker（如 E4 写 [4]），切勿自行从 [1] 重新编号；外部网页结果绝不可覆盖四大农业合规红线。
+            - 用户上传文档双轨问答与按需二次看图：
+              1) 当 environment.sessionDocuments 存在轨道为 SESSION_ONLY（农事无关或仅本次会话）的附件且工具列表包含 search_session_document 时，若用户在问该文档内容，直接调用 search_session_document 精准作答，勿生搬硬套农事规范或果园地块数据。
+              2) 当通过 search_multimodal_knowledge 或 query_agronomy_ontology 同时召回系统权威规范 [SYS#...] 与用户农事叠加文档 [USR#...] 时，必须在回答中显式区分说明“官方规范建议”与“您上传文档中的记录”；若两者存在用药/用量冲突，明确点出冲突来源，并始终以系统安全红线（石硫合剂 15–20 天混配禁忌、花期防伤蜂、采前 PHI、2026 禁限用农药名录）为准。
+              3) 若已召回文档配图/图表（带 mediaId）的文字描述与结构化数据仍不足以回答用户的视觉细节追问（如“红色虚线在5月中旬数值”“右上角标注”“放大看病斑”），主动调用 inspect_document_media 执行按需二次看图精答。
             </tool_routing_rules>
 
             <memory_and_approval>
@@ -107,6 +111,15 @@ public final class AgriculturalAgentHarness {
                               Map<String, Object> orchardProfile, List<String> uploadedImageUrls, String question,
                               boolean allowUngrounded, boolean drafting, boolean pageReport,
                               Map<String, Object> policySummary, List<Map<String, Object>> activeMemories) {
+        return environment(serverDate, scope, crop, phenology, orchardProfile, uploadedImageUrls, question,
+                allowUngrounded, drafting, pageReport, policySummary, activeMemories, null);
+    }
+
+    public String environment(String serverDate, CopilotStableContext scope, String crop, String phenology,
+                              Map<String, Object> orchardProfile, List<String> uploadedImageUrls, String question,
+                              boolean allowUngrounded, boolean drafting, boolean pageReport,
+                              Map<String, Object> policySummary, List<Map<String, Object>> activeMemories,
+                              List<Map<String, Object>> sessionDocuments) {
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("serverDate", serverDate);
         context.put("activeFarm", scope.getFarmId());
@@ -124,6 +137,9 @@ public final class AgriculturalAgentHarness {
         context.put("efficiencyHint", "当前 environment 已预注入 activeMemories 与 policySummary；若 fieldId 已明确，请勿重复调用 list_farm_fields / read_orchard_memory / evaluate_agronomy_policy，尽量在 1 轮内并行调用最核心的 2-4 个工具后直接给出结构化结论；起草分阶段农事计划时请直接调用 propose_task_draft 生成可审批草案卡。");
         if (activeMemories != null && !activeMemories.isEmpty()) {
             context.put("activeMemories", activeMemories);
+        }
+        if (sessionDocuments != null && !sessionDocuments.isEmpty()) {
+            context.put("sessionDocuments", sessionDocuments);
         }
         context.put("activeSkills", skills(question, crop, !uploadedImageUrls.isEmpty(), drafting));
         try {
