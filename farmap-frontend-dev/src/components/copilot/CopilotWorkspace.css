@@ -1479,8 +1479,45 @@
   flex-direction: column;
   gap: 6px;
   margin-bottom: 8px;
-  max-height: 152px;
+  max-height: 220px;
   overflow-y: auto;
+}
+.farmap-doc-tray-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid #cce0d4;
+  background: #f2faf5;
+  color: #164430;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.farmap-doc-tray-toggle:hover {
+  background: #e8f5ed;
+  border-color: #a9ceb9;
+}
+.farmap-doc-tray-toggle__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.farmap-doc-tray-toggle__breakdown {
+  color: #3f6653;
+  font-weight: 500;
+}
+.farmap-doc-tray-toggle__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #176b4d;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .farmap-doc-capsule {
   display: flex;

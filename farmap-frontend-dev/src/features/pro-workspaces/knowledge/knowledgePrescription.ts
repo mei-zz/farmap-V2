@@ -24,6 +24,8 @@ export interface RemedyChip {
   ratio?: string;
 }
 
+export const DOSAGE_SAFETY_DISCLAIMER = "实际施药以农药登记标签及安全红线为准";
+
 export type AgronomyCardKind =
   | "prescription"
   | "disease_control"
@@ -42,6 +44,7 @@ export interface ParsedAgronomyCard {
   remedies: RemedyChip[];
   steps: string[];
   safetyRedlines: SafetyRedline[];
+  ambiguousDosage?: boolean;
 }
 
 export interface PlotPreset {
@@ -221,9 +224,10 @@ function extractSafetyRedlines(text: string): SafetyRedline[] {
   return found;
 }
 
-function extractRemedies(text: string): RemedyChip[] {
+function extractRemedies(text: string): { chips: RemedyChip[]; ambiguous: boolean } {
   const chips: RemedyChip[] = [];
   const seen = new Set<string>();
+  let ambiguous = false;
   const knownAgents = [
     "石硫合剂",
     "代森锰锌",
@@ -247,16 +251,67 @@ function extractRemedies(text: string): RemedyChip[] {
     "高钾水溶肥",
     "钙镁硼水溶肥",
   ];
-  for (const agent of knownAgents) {
-    const idx = text.indexOf(agent);
-    if (idx >= 0 && !seen.has(agent) && chips.length < 5) {
-      seen.add(agent);
-      const window = text.slice(Math.max(0, idx - 12), Math.min(text.length, idx + agent.length + 22));
-      const ratioMatch = window.match(/(?:波美\s*\d+(?:\.\d+)?(?:[-~–～]\d+(?:\.\d+)?)?\s*度|\d+(?:\.\d+)?(?:[-~–～]\d+(?:\.\d+)?)?\s*(?:倍液?|%|g\/亩|kg\/亩|mL\/亩|kg\/株|公斤\/株))/i);
-      chips.push({ agent, ratio: ratioMatch?.[0] });
+
+  // Clause-level isolation prevents cross-agent ratio misbinding (e.g., "10%苯醚甲环唑1500倍液，或43%戊唑醇3000倍液")
+  const clauses = text
+    .split(/[，,。；;、\n]+|(?:或者|以及|(?<![不未无])或)/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const primaryRatioRe =
+    /(?:波美\s*\d+(?:\.\d+)?(?:\s*[-~–～]\s*\d+(?:\.\d+)?)?\s*度|\d+(?:\.\d+)?(?:\s*[-~–～]\s*\d+(?:\.\d+)?)?\s*(?:倍液?|g\/亩|kg\/亩|mL\/亩|kg\/株|公斤\/株))/i;
+  const foliarPctRe = /(?<!\d)(0\.\d+|[1-4](?:\.\d+)?)(?:\s*[-~–～]\s*(?:0\.\d+|[1-4](?:\.\d+)?))?\s*%/;
+
+  for (const clause of clauses) {
+    if (chips.length >= 5) break;
+    const hits: Array<{ agent: string; start: number; end: number }> = [];
+    for (const agent of knownAgents) {
+      const idx = clause.indexOf(agent);
+      if (idx >= 0) {
+        hits.push({ agent, start: idx, end: idx + agent.length });
+      }
+    }
+    if (!hits.length) continue;
+    hits.sort((a, b) => a.start - b.start);
+
+    // Check if multiple agents share one clause with a single trailing ratio (ambiguous binding)
+    if (hits.length >= 2) {
+      const betweenText = clause.slice(hits[0].end, hits[1].start);
+      const afterLast = clause.slice(hits[hits.length - 1].end, hits[hits.length - 1].end + 28);
+      if (!primaryRatioRe.test(betweenText) && primaryRatioRe.test(afterLast)) {
+        ambiguous = true;
+        for (const h of hits) {
+          if (!seen.has(h.agent) && chips.length < 5) {
+            seen.add(h.agent);
+            chips.push({ agent: h.agent });
+          }
+        }
+        continue;
+      }
+    }
+
+    for (let i = 0; i < hits.length; i += 1) {
+      const hit = hits[i];
+      if (seen.has(hit.agent) || chips.length >= 5) continue;
+      seen.add(hit.agent);
+      const nextStart = i + 1 < hits.length ? hits[i + 1].start : clause.length;
+      const forwardSlice = clause.slice(hit.end, Math.min(nextStart, hit.end + 28));
+      const backwardSlice = clause.slice(Math.max(i > 0 ? hits[i - 1].end : 0, hit.start - 14), hit.start);
+
+      // Prefer explicit dilution/rate AFTER the agent within the same clause; ignore formulation a.i.% (e.g. "10%苯醚甲环唑", "43%戊唑醇")
+      let ratio = forwardSlice.match(primaryRatioRe)?.[0]?.replace(/\s+/g, "");
+      if (!ratio) {
+        ratio = backwardSlice.match(primaryRatioRe)?.[0]?.replace(/\s+/g, "");
+      }
+      if (!ratio) {
+        const pctAfter = forwardSlice.match(foliarPctRe)?.[0]?.replace(/\s+/g, "");
+        const pctBefore = backwardSlice.match(foliarPctRe)?.[0]?.replace(/\s+/g, "");
+        ratio = pctAfter ?? pctBefore;
+      }
+      chips.push({ agent: hit.agent, ratio });
     }
   }
-  return chips;
+  return { chips, ambiguous };
 }
 
 function extractActionSteps(text: string): string[] {
@@ -350,7 +405,7 @@ export function parseAgronomyCard(raw?: string, query?: string): ParsedAgronomyC
     }
   }
 
-  const remedies = extractRemedies(text);
+  const { chips: remedies, ambiguous: ambiguousRemedyBinding } = extractRemedies(text);
   const steps = extractActionSteps(text);
   const safetyRedlines = extractSafetyRedlines(text);
 
@@ -394,12 +449,14 @@ export function parseAgronomyCard(raw?: string, query?: string): ParsedAgronomyC
     remedies,
     steps,
     safetyRedlines,
+    ambiguousDosage: ambiguousRemedyBinding,
   };
 }
 
 export interface PlotEstimateResult {
   summary: string;
   detail: string;
+  disclaimer: string;
 }
 
 /**
@@ -420,6 +477,7 @@ export function calculatePlotDosage(
     return {
       summary: `预计总肥量 ≈ ${totalKg.toLocaleString()} kg（${(totalKg / 50).toFixed(1)} 袋/50kg）`,
       detail: `按 ${fWithTree.soilOrScene} 均值 ${fWithTree.perTreeKg} kg/株 × ${safeTrees} 株（${safeMu} 亩）估算`,
+      disclaimer: DOSAGE_SAFETY_DISCLAIMER,
     };
   }
 
@@ -429,22 +487,32 @@ export function calculatePlotDosage(
     return {
       summary: `预计总用量 ≈ ${totalKg.toLocaleString()} kg`,
       detail: `按 ${fWithMu.perMuKg} kg/亩 × ${safeMu} 亩估算`,
+      disclaimer: DOSAGE_SAFETY_DISCLAIMER,
     };
   }
 
-  // Check dilution ratio in formulas or remedies (standard orchard spray 60 L water / mu)
+  // Skip auto-dosage when clause-level agent-to-dilution binding is ambiguous
+  if (card.ambiguousDosage) {
+    return null;
+  }
+
+  // Check dilution ratio in formulas or clearly bound remedies (standard orchard spray 60 L water / mu)
   let ratio = card.formulas.find((f) => f.dilutionRatio)?.dilutionRatio;
   let agentName = "推荐药剂";
   if (!ratio) {
-    for (const r of card.remedies) {
-      if (r.ratio) {
-        const m = r.ratio.match(/(\d{2,4})(?:[-~–～](\d{2,4}))?\s*倍/);
-        if (m) {
-          ratio = Math.round((Number(m[1]) + Number(m[2] ?? m[1])) / 2);
-          agentName = r.agent;
-          break;
-        }
-      }
+    const bound = card.remedies
+      .map((r) => {
+        const m = r.ratio?.match(/(\d{2,4})(?:[-~–～](\d{2,4}))?\s*倍/);
+        if (!m) return null;
+        return {
+          agent: r.agent,
+          ratio: Math.round((Number(m[1]) + Number(m[2] ?? m[1])) / 2),
+        };
+      })
+      .filter((x): x is { agent: string; ratio: number } => Boolean(x && x.ratio >= 50));
+    if (bound.length > 0) {
+      ratio = bound[0].ratio;
+      agentName = bound[0].agent;
     }
   }
   if (ratio && ratio >= 50) {
@@ -453,7 +521,8 @@ export function calculatePlotDosage(
     const agentDisplay = agentMl >= 1000 ? `${(agentMl / 1000).toFixed(2)} L` : `${agentMl} mL`;
     return {
       summary: `${agentName}原液 ≈ ${agentDisplay} · 兑水量 ≈ ${waterL.toLocaleString()} L`,
-      detail: `按 ${ratio} 倍液、脆李果园常规喷雾 60 L/亩 × ${safeMu} 亩估算`,
+      detail: `按 ${agentName} ${ratio} 倍液、脆李果园常规喷雾 60 L/亩 × ${safeMu} 亩估算`,
+      disclaimer: DOSAGE_SAFETY_DISCLAIMER,
     };
   }
 

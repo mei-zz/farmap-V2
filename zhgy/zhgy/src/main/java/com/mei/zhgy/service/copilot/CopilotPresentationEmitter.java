@@ -95,8 +95,10 @@ public final class CopilotPresentationEmitter {
             case "tool.started", "tool.updated", "tool.completed", "tool.failed" -> {
                 if (!(data.get("toolName") instanceof String name)) return;
                 String id = data.get("toolCallId") instanceof String callId ? callId : name;
+                boolean isEmpty = Boolean.TRUE.equals(data.get("empty"));
+                boolean hasHardErrorCode = data.get("errorCode") instanceof String ec && !ec.isBlank();
                 String status = switch (event) {
-                    case "tool.completed" -> Boolean.TRUE.equals(data.get("isError")) ? "failed" : "done";
+                    case "tool.completed" -> (Boolean.TRUE.equals(data.get("isError")) && (!isEmpty || hasHardErrorCode)) ? "failed" : "done";
                     case "tool.failed" -> "failed";
                     default -> "running";
                 };
@@ -107,6 +109,8 @@ public final class CopilotPresentationEmitter {
                 part.put("toolName", name);
                 part.put("label", safeToolLabel(name));
                 part.put("status", status);
+                if (isEmpty) part.put("empty", true);
+                if (data.get("hitCount") instanceof Number hc && hc.intValue() >= 0) part.put("hitCount", hc.intValue());
                 if (data.get("summary") instanceof String summary && !summary.isBlank()) {
                     part.put("summary", summary.trim());
                 } else {

@@ -260,6 +260,23 @@ public class UserDocumentIngestionService {
             throw KnowledgeBackendException.validation("文档已删除，无法完成入库");
         }
 
+        // Strict idempotency for repeated /complete calls on an already-completed or in-flight document
+        // (e.g., client replay after SHA-256 instant hit): return existing summary without re-queuing deep ingest!
+        if ("OVERLAY_INDEXED".equals(doc.status) || "SESSION_MEDIA_READY".equals(doc.status)
+                || "MEDIA_AND_KG_READY".equals(doc.status) || "SESSION_READY".equals(doc.status)
+                || "DEEP_PROCESSING".equals(doc.status) || "FAST_READY".equals(doc.status)) {
+            Map<String, Object> existingView = getDocumentSummary(userId, docId);
+            Map<String, Object> replay = new LinkedHashMap<>();
+            replay.put("docId", docId);
+            replay.put("status", doc.status);
+            replay.put("track", doc.track);
+            replay.put("idempotentReplay", true);
+            replay.put("asyncDeepQueued", false);
+            replay.put("userHint", "文档已完成入库或正在后台索引，已直接复用既有结果。");
+            replay.put("document", existingView);
+            return replay;
+        }
+
         // Complete server-side multipart upload if relay parts were uploaded
         if (req != null && req.parts() != null && !req.parts().isEmpty() && !blank(doc.cosUploadId)
                 && (req.directCosUploaded() == null || !req.directCosUploaded())) {
@@ -330,7 +347,7 @@ public class UserDocumentIngestionService {
             String targetRawKey = targetPrefix + "raw/" + doc.fileName;
             try {
                 cosStorage.copyObject(doc.cosRawKey, targetRawKey);
-                cosStorage.deleteObject(doc.cosRawKey);
+                cosStorage.deletePrefix(doc.cosPrefix);
                 finalPrefix = targetPrefix;
                 finalRawKey = targetRawKey;
             } catch (IOException ex) {
@@ -342,13 +359,14 @@ public class UserDocumentIngestionService {
         List<FastChunkRecord> fastChunks = buildFastChunks(docId, userId, finalTrack, doc.sessionId, gate.cropScope(), fast);
 
         boolean needsRealtimeOcr = fast.isScanned();
+        boolean isSessionTrack = DocumentDomainClassifier.TRACK_SESSION_ONLY.equals(finalTrack);
         boolean needsDeepOverlay = DocumentDomainClassifier.TRACK_USER_OVERLAY.equals(finalTrack) && !needsRealtimeOcr;
-        boolean needsDeepSessionMedia = DocumentDomainClassifier.TRACK_SESSION_ONLY.equals(finalTrack)
-                && !needsRealtimeOcr && fast.hasVisualElements();
-        boolean needsAsyncSessionTextVec = DocumentDomainClassifier.TRACK_SESSION_ONLY.equals(finalTrack)
-                && !needsRealtimeOcr && !fast.hasVisualElements() && !fastChunks.isEmpty();
+        boolean needsDeepSessionMedia = isSessionTrack && !needsRealtimeOcr && fast.hasVisualElements();
+        boolean needsAsyncSessionTextVec = isSessionTrack && !needsRealtimeOcr && !fast.hasVisualElements()
+                && !fastChunks.isEmpty() && vectorStore.isMilvusAvailable();
 
-        String nextStatus = needsRealtimeOcr ? "OCR_PROCESSING" : "FAST_READY";
+        String nextStatus = needsRealtimeOcr ? "OCR_PROCESSING"
+                : (isSessionTrack && !needsDeepSessionMedia ? "SESSION_READY" : "FAST_READY");
 
         // Transactional persist: update doc + write fast chunks + enqueue Outbox/Job
         try (Connection conn = dataSource.getConnection()) {
@@ -386,22 +404,28 @@ public class UserDocumentIngestionService {
                     }
                 }
 
-                // Write fast-lane chunks so the user can ask questions within 1-3 seconds!
+                // Replace any prior fast-lane chunks idempotently before writing fast-lane chunks
+                try (PreparedStatement delFast = conn.prepareStatement(
+                        "DELETE FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ? AND is_fast_lane = TRUE")) {
+                    delFast.setString(1, docId);
+                    delFast.setLong(2, userId);
+                    delFast.executeUpdate();
+                }
                 insertFastChunks(conn, fastChunks, now);
 
-                // Enqueue Outbox + Job for Slow Lane
+                // Enqueue Outbox + Job for Slow Lane (include sha256 so OutboxWorker verifies raw immutability)
                 if (needsRealtimeOcr) {
                     enqueueJobAndOutbox(conn, docId, userId, "REALTIME", "FAST_OCR", "ENQUEUE_REALTIME_OCR", 95,
-                            Map.of("docId", docId, "ownerUserId", userId), now);
+                            Map.of("docId", docId, "ownerUserId", userId, "sha256", actualSha256), now);
                 } else if (needsDeepOverlay) {
                     enqueueJobAndOutbox(conn, docId, userId, "DEEP", "DEEP_MULTIMODAL_KG", "ENQUEUE_DEEP_INGEST", 60,
-                            Map.of("docId", docId, "ownerUserId", userId, "track", finalTrack), now);
+                            Map.of("docId", docId, "ownerUserId", userId, "track", finalTrack, "sha256", actualSha256), now);
                 } else if (needsDeepSessionMedia) {
                     enqueueJobAndOutbox(conn, docId, userId, "DEEP", "DEEP_SESSION_MEDIA", "ENQUEUE_DEEP_INGEST", 50,
-                            Map.of("docId", docId, "ownerUserId", userId, "track", finalTrack), now);
+                            Map.of("docId", docId, "ownerUserId", userId, "track", finalTrack, "sha256", actualSha256), now);
                 } else if (needsAsyncSessionTextVec) {
                     enqueueJobAndOutbox(conn, docId, userId, "DEEP", "INDEX_SESSION_TEXT", "ENQUEUE_DEEP_INGEST", 40,
-                            Map.of("docId", docId, "ownerUserId", userId, "track", finalTrack), now);
+                            Map.of("docId", docId, "ownerUserId", userId, "track", finalTrack, "sha256", actualSha256), now);
                 }
 
                 conn.commit();
@@ -496,7 +520,7 @@ public class UserDocumentIngestionService {
             try {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "UPDATE user_documents SET track = 'SESSION_ONLY', requested_mode = 'SESSION_ONLY', "
-                                + "session_id = ?, cos_prefix = ?, cos_raw_key = ?, status = 'FAST_READY', "
+                                + "session_id = ?, cos_prefix = ?, cos_raw_key = ?, status = 'SESSION_READY', "
                                 + "version = version + 1, updated_at = ? WHERE doc_id = ? AND owner_user_id = ?")) {
                     ps.setString(1, effectiveSession);
                     ps.setString(2, newPrefix);
@@ -695,8 +719,8 @@ public class UserDocumentIngestionService {
     public Map<String, Object> getDocumentDetail(Long userId, String docId) {
         requireActor(userId);
         Map<String, Object> summary = getDocumentSummary(userId, docId);
-        if (summary == null) {
-            throw KnowledgeBackendException.notFound("USER_DOC_NOT_FOUND", "文档不存在或无权限访问", docId);
+        if (summary == null || "DELETED".equalsIgnoreCase(String.valueOf(summary.get("status")))) {
+            throw KnowledgeBackendException.notFound("USER_DOC_NOT_FOUND", "文档不存在或已被删除", docId);
         }
         List<Map<String, Object>> mediaList = vectorStore.listMediaByDoc(userId, docId).stream()
                 .map(UserDocumentVectorStore.UserMediaHit::toMap)
@@ -709,11 +733,52 @@ public class UserDocumentIngestionService {
         return summary;
     }
 
+    /**
+     * Retries OCR / multimodal ingestion for a scanned or degraded document (OCR_DEGRADED / FAILED).
+     */
+    public Map<String, Object> retryOcr(Long userId, String docId) {
+        requireActor(userId);
+        DocRecord doc = requireOwnedDoc(userId, docId);
+        if ("DELETING".equals(doc.status) || "DELETED".equals(doc.status)) {
+            throw KnowledgeBackendException.validation("文档已删除，无法重试解析");
+        }
+        Instant now = Instant.now();
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE user_documents SET status = 'OCR_PROCESSING', error_message = NULL, "
+                                + "version = version + 1, updated_at = ? WHERE doc_id = ? AND owner_user_id = ?")) {
+                    ps.setTimestamp(1, Timestamp.from(now));
+                    ps.setString(2, docId);
+                    ps.setLong(3, userId);
+                    ps.executeUpdate();
+                }
+                enqueueJobAndOutbox(conn, docId, userId, "REALTIME", "FAST_OCR", "ENQUEUE_REALTIME_OCR", 95,
+                        Map.of("docId", docId, "ownerUserId", userId, "retry", true), now);
+                conn.commit();
+            } catch (Exception ex) {
+                conn.rollback();
+                throw ex;
+            }
+        } catch (KnowledgeBackendException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw KnowledgeBackendException.persistence("提交重新 OCR 解析任务失败", ex);
+        }
+        Map<String, Object> docView = getDocumentSummary(userId, docId);
+        sseHub.publish(userId, "OCR_PROCESSING", Map.of(
+                "docId", docId, "status", "OCR_PROCESSING", "document", docView
+        ));
+        if (outboxWorker != null) outboxWorker.wakeUp();
+        return Map.of("docId", docId, "status", "OCR_PROCESSING", "message", "已重新提交扫描件 OCR 解析任务", "document", docView);
+    }
+
     public boolean hasActiveSessionDocuments(Long userId, String sessionId) {
         if (dataSource == null || userId == null || blank(sessionId)) return false;
         schema.ensureSchema();
         String sql = "SELECT COUNT(*) FROM user_documents WHERE owner_user_id = ? AND session_id = ? "
-                + "AND track = 'SESSION_ONLY' AND status IN ('FAST_READY','OCR_PROCESSING','DEEP_PROCESSING','MEDIA_AND_KG_READY')";
+                + "AND track = 'SESSION_ONLY' AND status IN ('FAST_READY','SESSION_READY','SESSION_MEDIA_READY','OCR_PROCESSING','OCR_DEGRADED','DEEP_PROCESSING','MEDIA_AND_KG_READY')";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, userId);
             ps.setString(2, sessionId.trim());
@@ -730,7 +795,7 @@ public class UserDocumentIngestionService {
         schema.ensureSchema();
         String sql = "SELECT doc_id, file_name, track, status, domain_classification, crop_scope, page_count, chunk_count, media_count "
                 + "FROM user_documents WHERE owner_user_id = ? AND session_id = ? "
-                + "AND status IN ('FAST_READY','OCR_PROCESSING','DEEP_PROCESSING','MEDIA_AND_KG_READY','OVERLAY_INDEXED') "
+                + "AND status IN ('FAST_READY','SESSION_READY','SESSION_MEDIA_READY','OCR_PROCESSING','OCR_DEGRADED','DEEP_PROCESSING','MEDIA_AND_KG_READY','OVERLAY_INDEXED') "
                 + "ORDER BY created_at DESC LIMIT 12";
         List<Map<String, Object>> out = new ArrayList<>();
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
@@ -757,6 +822,39 @@ public class UserDocumentIngestionService {
         return out;
     }
 
+    /**
+     * Lightweight summary of a user's persistent USER_OVERLAY agricultural documents across all sessions,
+     * injected into Agent harness `environment.userOverlayDocuments` so new conversations never suffer
+     * from a personal-document blind spot.
+     */
+    public List<Map<String, Object>> listActiveOverlayDocumentSummaries(Long userId) {
+        if (dataSource == null || userId == null || userId <= 0) return List.of();
+        schema.ensureSchema();
+        String sql = "SELECT doc_id, file_name, crop_scope, chunk_count, media_count, status "
+                + "FROM user_documents WHERE owner_user_id = ? AND track = 'USER_OVERLAY' "
+                + "AND status IN ('FAST_READY','DEEP_PROCESSING','MEDIA_AND_KG_READY','OVERLAY_INDEXED','OCR_PROCESSING','OCR_DEGRADED') "
+                + "ORDER BY created_at DESC LIMIT 20";
+        List<Map<String, Object>> out = new ArrayList<>();
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("docId", rs.getString("doc_id"));
+                    item.put("fileName", rs.getString("file_name"));
+                    item.put("cropScope", rs.getString("crop_scope"));
+                    item.put("chunkCount", rs.getInt("chunk_count"));
+                    item.put("mediaCount", rs.getInt("media_count"));
+                    item.put("status", rs.getString("status"));
+                    out.add(item);
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("listActiveOverlayDocumentSummaries failed: {}", ex.getMessage());
+        }
+        return out;
+    }
+
     public boolean hasAnyUserMedia(Long userId, String sessionId) {
         if (dataSource == null || userId == null) return false;
         schema.ensureSchema();
@@ -774,8 +872,15 @@ public class UserDocumentIngestionService {
         }
     }
 
+    private static final int SESSION_CHUNK_MAX_CHARS = 1200;
+    private static final int SESSION_MEDIA_DESC_MAX_CHARS = 360;
+    private static final int SESSION_MEDIA_STRUCT_MAX_CHARS = 600;
+    private static final int SESSION_TOTAL_PAYLOAD_MAX_CHARS = 18_000;
+
     /**
      * Powers the Agent's dynamic `search_session_document` tool (strictly bound to current session_id).
+     * Enforces per-chunk (<=1,200 chars) and total response payload (<=18,000 chars) budgets so tool
+     * replies never exceed PiAgentRuntime's MAX_TOOL_TEXT (30,000) and force wasted retries.
      */
     public Map<String, Object> searchSessionDocuments(Long userId, String sessionId, String query, int topK) {
         if (userId == null || blank(sessionId)) {
@@ -788,35 +893,128 @@ public class UserDocumentIngestionService {
 
         List<Map<String, Object>> chunkItems = new ArrayList<>();
         Map<String, Map<String, Object>> attachedMedia = new LinkedHashMap<>();
+        java.util.TreeSet<Integer> availablePages = new java.util.TreeSet<>();
+        int usedChars = 600; // reserve envelope overhead
+        boolean truncated = false;
+        int omittedChunks = 0;
+
         for (var h : hits) {
+            if (h.pageNum > 0) availablePages.add(h.pageNum);
+            String rawContent = h.content == null ? "" : h.content.trim();
+            boolean chunkTrimmed = rawContent.length() > SESSION_CHUNK_MAX_CHARS;
+            String boundedContent = chunkTrimmed
+                    ? rawContent.substring(0, SESSION_CHUNK_MAX_CHARS) + "…[段落已截断]"
+                    : rawContent;
+
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("chunkId", h.chunkId);
             item.put("docId", h.docId);
             item.put("documentTitle", h.docTitle);
             item.put("pageNum", h.pageNum);
             item.put("unitType", h.unitType);
-            item.put("mediaId", h.mediaId);
+            if (h.mediaId != null && !h.mediaId.isBlank()) item.put("mediaId", h.mediaId);
             item.put("citationTag", "[SES#" + h.docId + "#" + h.chunkId + "]");
-            item.put("content", h.content);
+            item.put("content", boundedContent);
+            if (chunkTrimmed) {
+                item.put("chunkTruncated", true);
+                truncated = true;
+            }
             List<UserDocumentVectorStore.UserMediaHit> linked = mediaByChunk.getOrDefault(h.chunkId, List.of());
             if (!linked.isEmpty()) {
                 item.put("linkedMediaIds", linked.stream().map(m -> m.mediaId).toList());
-                for (var m : linked) attachedMedia.putIfAbsent(m.mediaId, m.toMap());
             }
+
+            int itemLen = estimateJsonLength(item);
+            if (!chunkItems.isEmpty() && usedChars + itemLen > SESSION_TOTAL_PAYLOAD_MAX_CHARS - 3600) {
+                truncated = true;
+                omittedChunks++;
+                continue;
+            }
+            usedChars += itemLen;
             chunkItems.add(item);
+
+            for (var m : linked) {
+                if (attachedMedia.size() >= 6) break;
+                Map<String, Object> compactMedia = compactSessionMedia(m);
+                int mLen = estimateJsonLength(compactMedia);
+                if (usedChars + mLen <= SESSION_TOTAL_PAYLOAD_MAX_CHARS) {
+                    if (attachedMedia.putIfAbsent(m.mediaId, compactMedia) == null) {
+                        usedChars += mLen;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
         }
         if (attachedMedia.isEmpty()) {
             for (var m : vectorStore.listSessionMedia(userId, sessionId.trim())) {
-                attachedMedia.putIfAbsent(m.mediaId, m.toMap());
+                if (m.pageNum > 0) availablePages.add(m.pageNum);
+                if (attachedMedia.size() >= 6) {
+                    truncated = true;
+                    break;
+                }
+                Map<String, Object> compactMedia = compactSessionMedia(m);
+                int mLen = estimateJsonLength(compactMedia);
+                if (usedChars + mLen > SESSION_TOTAL_PAYLOAD_MAX_CHARS) {
+                    truncated = true;
+                    break;
+                }
+                if (attachedMedia.putIfAbsent(m.mediaId, compactMedia) == null) {
+                    usedChars += mLen;
+                }
             }
         }
-        return Map.of(
-                "status", chunkItems.isEmpty() && attachedMedia.isEmpty() ? "EMPTY" : "READY",
-                "scope", "SESSION_ONLY",
-                "sessionId", sessionId,
-                "chunks", chunkItems,
-                "mediaUnits", new ArrayList<>(attachedMedia.values())
-        );
+
+        int hitCount = chunkItems.size() + attachedMedia.size();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", hitCount == 0 ? "EMPTY" : "READY");
+        out.put("scope", "SESSION_ONLY");
+        out.put("sessionId", sessionId);
+        out.put("chunks", chunkItems);
+        out.put("mediaUnits", new ArrayList<>(attachedMedia.values()));
+        out.put("hitCount", hitCount);
+        out.put("empty", hitCount == 0);
+        out.put("truncated", truncated);
+        if (omittedChunks > 0) out.put("omittedChunks", omittedChunks);
+        if (!availablePages.isEmpty()) out.put("availablePages", new ArrayList<>(availablePages));
+        if (truncated) {
+            out.put("truncationHint", "结果已按相关性裁剪至安全体积（≤18,000字符）；如需某页或图表细节请按页码/关键词收窄查询，或对指定 mediaId 调用 inspect_document_media。");
+        }
+        return out;
+    }
+
+    private Map<String, Object> compactSessionMedia(UserDocumentVectorStore.UserMediaHit m) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("mediaId", m.mediaId);
+        map.put("docId", m.docId);
+        map.put("docTitle", m.docTitle);
+        map.put("mediaType", m.mediaType);
+        map.put("pageNum", m.pageNum);
+        if (m.captionText != null && !m.captionText.isBlank()) {
+            map.put("captionText", m.captionText.length() > 140 ? m.captionText.substring(0, 140) + "…" : m.captionText);
+        }
+        if (m.detailedDescription != null && !m.detailedDescription.isBlank()) {
+            map.put("detailedDescription", m.detailedDescription.length() > SESSION_MEDIA_DESC_MAX_CHARS
+                    ? m.detailedDescription.substring(0, SESSION_MEDIA_DESC_MAX_CHARS) + "…"
+                    : m.detailedDescription);
+        }
+        if (m.structuredDataJson != null && !m.structuredDataJson.isBlank()) {
+            map.put("structuredDataJson", m.structuredDataJson.length() > SESSION_MEDIA_STRUCT_MAX_CHARS
+                    ? m.structuredDataJson.substring(0, SESSION_MEDIA_STRUCT_MAX_CHARS) + "…"
+                    : m.structuredDataJson);
+        }
+        if (m.imageUrl != null && !m.imageUrl.isBlank()) {
+            map.put("imageUrl", m.imageUrl);
+        }
+        return map;
+    }
+
+    private int estimateJsonLength(Object obj) {
+        try {
+            return mapper.writeValueAsString(obj).length();
+        } catch (Exception ex) {
+            return 1024;
+        }
     }
 
     /**
@@ -825,23 +1023,34 @@ public class UserDocumentIngestionService {
      */
     public Map<String, Object> inspectMediaUnit(Long userId, String sessionId, String mediaId, String visualQuestion) {
         if (userId == null || blank(mediaId)) {
-            return Map.of("status", "INVALID_REQUEST", "message", "缺少 mediaId");
+            return Map.of(
+                    "status", "MISSING_MEDIA_ID",
+                    "message", "缺少有效 mediaId。",
+                    "assistantInstruction", "必须先调用 search_multimodal_knowledge 或 search_session_document，从返回结果获取真实 mediaId 后再调用 inspect_document_media。"
+            );
         }
         Map<String, UserDocumentVectorStore.UserMediaHit> found = vectorStore.loadMediaMapByIds(userId, List.of(mediaId.trim()));
         UserDocumentVectorStore.UserMediaHit unit = found.get(mediaId.trim());
         if (unit == null) {
-            return Map.of("status", "NOT_FOUND", "message", "未找到该配图或无权限访问");
+            return Map.of(
+                    "status", "NOT_FOUND",
+                    "message", "未找到该配图或无权限访问。",
+                    "assistantInstruction", "请勿凭空猜测 mediaId；请先调用 search_multimodal_knowledge 或 search_session_document 获取真实返回的 mediaId，若检索无匹配图表则直接依据正文作答。"
+            );
         }
         if ("SESSION_ONLY".equals(unit.scope) && (blank(sessionId) || !sessionId.trim().equals(unit.sessionId))) {
             return Map.of("status", "FORBIDDEN_CROSS_SESSION", "message", "该配图属于其他临时会话，当前会话不可访问");
         }
 
         String imageSource = unit.imageUrl;
-        // Prefer inline base64 from COS bytes so VLM doesn't suffer from private URL egress issues
+        // Prefer inline <=1280px compressed base64 from COS bytes so VLM respects visual resolution guardrail & avoids egress issues
         try {
             if (!blank(unit.cosKey)) {
                 byte[] imgBytes = cosStorage.getObjectBytes(unit.cosKey, 6 * 1024 * 1024L);
-                imageSource = "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(imgBytes);
+                DocumentLayoutExtractor.CompressedImage bounded = layoutExtractor.compressToMaxEdge(
+                        imgBytes, DocumentLayoutExtractor.MAX_IMAGE_LONG_EDGE);
+                byte[] sendBytes = bounded != null ? bounded.bytes() : imgBytes;
+                imageSource = "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(sendBytes);
             }
         } catch (Exception ex) {
             log.debug("Using signed URL fallback for secondary visual inspection: {}", ex.getMessage());
@@ -881,13 +1090,20 @@ public class UserDocumentIngestionService {
             return 0;
         }
         int cleaned = 0;
+        int totalCosDeleted = 0;
         for (DocRecord d : expired) {
             try {
-                deleteDocument(d.ownerUserId, d.docId);
+                Map<String, Object> res = deleteDocument(d.ownerUserId, d.docId);
                 cleaned++;
+                Object cosDel = res.get("cosDeletedObjects");
+                if (cosDel instanceof Number n) totalCosDeleted += n.intValue();
             } catch (Exception ex) {
                 log.debug("Failed to cleanup expired ephemeral doc {}: {}", d.docId, ex.getMessage());
             }
+        }
+        if (cleaned > 0) {
+            log.info("[EphemeralRetentionAudit] retentionDays={} cleanedDocs={} cleanedCosObjects={}",
+                    ephemeralRetentionDays, cleaned, totalCosDeleted);
         }
         return cleaned;
     }
@@ -924,7 +1140,7 @@ public class UserDocumentIngestionService {
                     + "classification_reason, cos_prefix, cos_raw_key, status, fast_ready_at, deep_ready_at, "
                     + "page_count, chunk_count, media_count, is_scanned, error_message, created_at, updated_at "
                     + "FROM user_documents WHERE owner_user_id = ? AND sha256 = ? AND track = 'SESSION_ONLY' AND session_id = ? "
-                    + "AND status IN ('FAST_READY','MEDIA_AND_KG_READY') ORDER BY created_at DESC LIMIT 1";
+                    + "AND status IN ('FAST_READY','SESSION_READY','SESSION_MEDIA_READY','MEDIA_AND_KG_READY') ORDER BY created_at DESC LIMIT 1";
         } else {
             sql = "SELECT doc_id, owner_user_id, session_id, file_name, content_type, file_size, sha256, track, "
                     + "requested_mode, domain_classification, crop_scope, classification_confidence, "
@@ -997,6 +1213,23 @@ public class UserDocumentIngestionService {
 
     private void enqueueJobAndOutbox(Connection conn, String docId, Long userId, String queueName, String jobType,
                                      String eventType, int priority, Map<String, Object> payload, Instant now) throws Exception {
+        // Avoid queuing duplicate active outbox events for the same (docId, eventType) unless explicitly forced/retried
+        boolean isRetry = Boolean.TRUE.equals(payload.get("retry")) || Boolean.TRUE.equals(payload.get("forceReindex"));
+        if (!isRetry) {
+            try (PreparedStatement check = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM doc_outbox_events WHERE doc_id = ? AND owner_user_id = ? "
+                            + "AND event_type = ? AND status IN ('PENDING','PROCESSING')")) {
+                check.setString(1, docId);
+                check.setLong(2, userId);
+                check.setString(3, eventType);
+                try (ResultSet rs = check.executeQuery()) {
+                    if (rs.next() && rs.getInt(1) > 0) {
+                        log.debug("Skipping duplicate outbox event {} for docId={}", eventType, docId);
+                        return;
+                    }
+                }
+            }
+        }
         String jobId = "job-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO doc_ingest_jobs (job_id, doc_id, owner_user_id, queue_name, job_type, status, progress_pct, "

@@ -28,51 +28,51 @@ public class AgronomyOntologyGraphService {
     private record TermSpec(String id, String label, String category, List<String> aliases) {}
 
     private static final List<TermSpec> ONTOLOGY_TERMS = List.of(
-            // Phenology (物候期)
-            new TermSpec("onto-pheno-dormancy", "休眠期", "phenology", List.of("休眠期")),
-            new TermSpec("onto-pheno-bud", "萌动期", "phenology", List.of("萌动期", "萌芽期")),
-            new TermSpec("onto-pheno-white", "露白期", "phenology", List.of("露白期")),
-            new TermSpec("onto-pheno-early-bloom", "初花期", "phenology", List.of("初花期")),
-            new TermSpec("onto-pheno-full-bloom", "盛花期", "phenology", List.of("盛花期")),
-            new TermSpec("onto-pheno-petal-fall", "谢花期", "phenology", List.of("谢花期", "落花")),
-            new TermSpec("onto-pheno-young-fruit", "幼果期", "phenology", List.of("幼果期", "坐果")),
-            new TermSpec("onto-pheno-pit", "硬核期", "phenology", List.of("硬核期")),
-            new TermSpec("onto-pheno-swelling", "果实膨大期", "phenology", List.of("果实膨大期", "膨果期")),
-            new TermSpec("onto-pheno-harvest", "采收期", "phenology", List.of("采收期")),
-            new TermSpec("onto-pheno-post-harvest", "采后期", "phenology", List.of("采后期", "采后管理", "采后恢复")),
-            new TermSpec("onto-pheno-leaf-fall", "落叶期", "phenology", List.of("落叶期")),
+            // Phenology (物候期 - bilingual CN/EN aliases for cross-language overlay KG recall)
+            new TermSpec("onto-pheno-dormancy", "休眠期", "phenology", List.of("休眠期", "dormancy", "dormant", "winter dormant")),
+            new TermSpec("onto-pheno-bud", "萌动期", "phenology", List.of("萌动期", "萌芽期", "bud burst", "bud break", "bud swell")),
+            new TermSpec("onto-pheno-white", "露白期", "phenology", List.of("露白期", "white bud", "popcorn stage")),
+            new TermSpec("onto-pheno-early-bloom", "初花期", "phenology", List.of("初花期", "early bloom", "first bloom")),
+            new TermSpec("onto-pheno-full-bloom", "盛花期", "phenology", List.of("盛花期", "full bloom", "blossom", "flowering")),
+            new TermSpec("onto-pheno-petal-fall", "谢花期", "phenology", List.of("谢花期", "落花", "petal fall", "shuck split")),
+            new TermSpec("onto-pheno-young-fruit", "幼果期", "phenology", List.of("幼果期", "坐果", "young fruit", "fruit set")),
+            new TermSpec("onto-pheno-pit", "硬核期", "phenology", List.of("硬核期", "pit hardening", "stone hardening")),
+            new TermSpec("onto-pheno-swelling", "果实膨大期", "phenology", List.of("果实膨大期", "膨果期", "fruit enlargement", "fruit swell")),
+            new TermSpec("onto-pheno-harvest", "采收期", "phenology", List.of("采收期", "harvest", "pre-harvest", "picking")),
+            new TermSpec("onto-pheno-post-harvest", "采后期", "phenology", List.of("采后期", "采后管理", "采后恢复", "post-harvest", "postharvest")),
+            new TermSpec("onto-pheno-leaf-fall", "落叶期", "phenology", List.of("落叶期", "leaf fall", "leaf drop")),
 
-            // Diseases & Pests (病虫害)
-            new TermSpec("onto-dis-bacterial-spot", "细菌性穿孔病", "disease", List.of("细菌性穿孔病", "穿孔病")),
-            new TermSpec("onto-dis-pocket", "李袋果病", "disease", List.of("李袋果病", "袋果病")),
-            new TermSpec("onto-dis-red-spot", "李红点病", "disease", List.of("李红点病", "红点病")),
-            new TermSpec("onto-dis-rust", "桃褐锈病", "disease", List.of("桃褐锈病", "褐锈病", "锈病")),
-            new TermSpec("onto-dis-brown-rot", "褐腐病", "disease", List.of("褐腐病")),
-            new TermSpec("onto-dis-gummosis", "流胶病", "disease", List.of("流胶病")),
-            new TermSpec("onto-dis-anthracnose", "炭疽病", "disease", List.of("炭疽病")),
-            new TermSpec("onto-pest-sawfly", "李实蜂", "disease", List.of("李实蜂", "李食蜂")),
-            new TermSpec("onto-pest-borer", "食心虫", "disease", List.of("食心虫")),
-            new TermSpec("onto-pest-aphid", "蚜虫", "disease", List.of("蚜虫")),
-            new TermSpec("onto-pest-mite", "红蜘蛛", "disease", List.of("红蜘蛛", "叶螨")),
-            new TermSpec("onto-pest-scale", "桑白蚧", "disease", List.of("桑白蚧", "介壳虫")),
+            // Diseases & Pests (病虫害 - bilingual CN/EN/Latin aliases)
+            new TermSpec("onto-dis-bacterial-spot", "细菌性穿孔病", "disease", List.of("细菌性穿孔病", "穿孔病", "bacterial spot", "bacterial canker", "shot hole", "shot-hole", "xanthomonas", "pseudomonas")),
+            new TermSpec("onto-dis-pocket", "李袋果病", "disease", List.of("李袋果病", "袋果病", "pocket plum", "taphrina")),
+            new TermSpec("onto-dis-red-spot", "李红点病", "disease", List.of("李红点病", "红点病", "red spot", "polystigma")),
+            new TermSpec("onto-dis-rust", "桃褐锈病", "disease", List.of("桃褐锈病", "褐锈病", "锈病", "plum rust", "leaf rust", "tranzschelia")),
+            new TermSpec("onto-dis-brown-rot", "褐腐病", "disease", List.of("褐腐病", "brown rot", "monilinia", "blossom blight")),
+            new TermSpec("onto-dis-gummosis", "流胶病", "disease", List.of("流胶病", "gummosis", "gum exudation")),
+            new TermSpec("onto-dis-anthracnose", "炭疽病", "disease", List.of("炭疽病", "anthracnose", "colletotrichum")),
+            new TermSpec("onto-pest-sawfly", "李实蜂", "disease", List.of("李实蜂", "李食蜂", "plum sawfly", "hoplocampa")),
+            new TermSpec("onto-pest-borer", "食心虫", "disease", List.of("食心虫", "李小食心虫", "plum fruit moth", "grapholita funebrana", "cydia funebrana", "oriental fruit moth", "fruit borer", "codling moth")),
+            new TermSpec("onto-pest-aphid", "蚜虫", "disease", List.of("蚜虫", "aphid", "mealy plum aphid", "leaf-curling plum aphid", "hyalopterus", "brachycaudus")),
+            new TermSpec("onto-pest-mite", "红蜘蛛", "disease", List.of("红蜘蛛", "叶螨", "spider mite", "red spider", "panonychus", "tetranychus", "two-spotted mite")),
+            new TermSpec("onto-pest-scale", "桑白蚧", "disease", List.of("桑白蚧", "介壳虫", "scale insect", "san jose scale", "white peach scale")),
 
-            // Farming Actions (农事措施)
-            new TermSpec("onto-act-clean", "冬季清园", "action", List.of("清园", "刮除老翘皮")),
-            new TermSpec("onto-act-base-fert", "采后施基肥", "action", List.of("施基肥", "秋施基肥", "基肥")),
-            new TermSpec("onto-act-deep-plow", "深翻改土", "action", List.of("深翻土壤", "深翻改土", "深翻")),
-            new TermSpec("onto-act-prune", "合理修剪", "action", List.of("合理修剪", "冬季修剪", "疏枝", "拉枝")),
-            new TermSpec("onto-act-thin", "疏果定果", "action", List.of("疏果", "定果")),
-            new TermSpec("onto-act-water", "控水防裂", "action", List.of("控水", "防裂", "排水")),
-            new TermSpec("onto-act-spray", "采后喷雾", "action", List.of("采后喷雾", "叶面喷施")),
-            new TermSpec("onto-act-harvest-cool", "采收与预冷", "action", List.of("田间预冷", "采后转运", "预冷")),
+            // Farming Actions (农事措施 - bilingual CN/EN)
+            new TermSpec("onto-act-clean", "冬季清园", "action", List.of("清园", "刮除老翘皮", "winter sanitation", "orchard sanitation", "dormant spray")),
+            new TermSpec("onto-act-base-fert", "采后施基肥", "action", List.of("施基肥", "秋施基肥", "基肥", "base fertilizer", "basal fertilization", "autumn fertilizer")),
+            new TermSpec("onto-act-deep-plow", "深翻改土", "action", List.of("深翻土壤", "深翻改土", "深翻", "deep plowing", "subsoiling", "soil tillage")),
+            new TermSpec("onto-act-prune", "合理修剪", "action", List.of("合理修剪", "冬季修剪", "疏枝", "拉枝", "pruning", "winter pruning", "summer pruning", "canopy management")),
+            new TermSpec("onto-act-thin", "疏果定果", "action", List.of("疏果", "定果", "fruit thinning", "hand thinning")),
+            new TermSpec("onto-act-water", "控水防裂", "action", List.of("控水", "防裂", "排水", "灌溉", "水肥一体化", "irrigation", "water management", "drip irrigation", "drainage", "fruit cracking", "deficit irrigation")),
+            new TermSpec("onto-act-spray", "采后喷雾", "action", List.of("采后喷雾", "叶面喷施", "foliar spray", "foliar feeding", "ipm spray")),
+            new TermSpec("onto-act-harvest-cool", "采收与预冷", "action", List.of("田间预冷", "采后转运", "预冷", "precooling", "cold chain", "cold storage")),
 
-            // Formulas / Treatments / Standards (肥药与标准)
+            // Formulas / Treatments / Standards (肥药与标准 - bilingual CN/EN)
             new TermSpec("onto-tx-purple-soil", "紫色土基肥配方", "source", List.of("紫色土果园", "紫色土园")),
             new TermSpec("onto-tx-yellow-soil", "黄泥土基肥配方", "source", List.of("黄泥土果园")),
-            new TermSpec("onto-tx-organic", "有机无机复混肥", "source", List.of("有机无机复混肥", "有机长效复合肥")),
-            new TermSpec("onto-tx-micro", "硅钙镁锌硼水溶肥", "source", List.of("硅钙镁锌硼", "菌剂中微肥", "微肥")),
-            new TermSpec("onto-tx-lime-sulfur", "石硫合剂", "source", List.of("石硫合剂")),
-            new TermSpec("onto-tx-fungicide", "杀菌防病药剂", "source", List.of("杀菌剂", "波尔多液", "代森锰锌", "多菌灵", "铜制剂"))
+            new TermSpec("onto-tx-organic", "有机无机复混肥", "source", List.of("有机无机复混肥", "有机长效复合肥", "organic fertilizer", "compost")),
+            new TermSpec("onto-tx-micro", "硅钙镁锌硼水溶肥", "source", List.of("硅钙镁锌硼", "菌剂中微肥", "微肥", "calcium foliar", "boron", "micronutrient")),
+            new TermSpec("onto-tx-lime-sulfur", "石硫合剂", "source", List.of("石硫合剂", "lime sulfur", "lime-sulfur", "calcium polysulfide")),
+            new TermSpec("onto-tx-fungicide", "杀菌防病药剂", "source", List.of("杀菌剂", "波尔多液", "代森锰锌", "多菌灵", "铜制剂", "苯醚甲环唑", "戊唑醇", "fungicide", "bordeaux", "mancozeb", "copper", "difenoconazole", "tebuconazole", "captan", "azoxystrobin", "spinosad", "pheromone trap"))
     );
 
     private final DataSource dataSource;
@@ -169,6 +169,20 @@ public class AgronomyOntologyGraphService {
             boolean hasOverlay = (enr != null && enr.chunkCount > 0) || !media.isEmpty();
             if (hasOverlay) overlayEnrichedSystemCount++;
 
+            LinkedHashSet<String> mergedOverlayTitles = new LinkedHashSet<>();
+            LinkedHashSet<String> mergedOverlayDocIds = new LinkedHashSet<>();
+            if (enr != null) mergedOverlayTitles.addAll(enr.docTitles);
+            for (Map<String, Object> m : media) {
+                Object dt = m.get("docTitle");
+                if (dt != null && !String.valueOf(dt).isBlank()) mergedOverlayTitles.add(String.valueOf(dt).trim());
+                Object did = m.get("docId");
+                if (did != null && !String.valueOf(did).isBlank()) mergedOverlayDocIds.add(String.valueOf(did).trim());
+            }
+            int mergedOverlayDocCount = hasOverlay
+                    ? Math.max(1, Math.max(mergedOverlayDocIds.size(), mergedOverlayTitles.size()))
+                    : 0;
+            List<String> overlayTitleList = new ArrayList<>(mergedOverlayTitles);
+
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("category", acc.spec.category());
             meta.put("scope", hasOverlay ? "SYSTEM_WITH_OVERLAY" : "SYSTEM");
@@ -176,11 +190,13 @@ public class AgronomyOntologyGraphService {
             meta.put("documentCount", acc.docTitles.size());
             meta.put("sourceDocuments", new ArrayList<>(acc.docTitles).subList(0, Math.min(4, acc.docTitles.size())));
             meta.put("excerpt", acc.excerpt == null ? "" : acc.excerpt);
-            if (enr != null && enr.chunkCount > 0) {
-                meta.put("overlayChunkCount", enr.chunkCount);
-                meta.put("overlayDocumentCount", enr.docTitles.size());
-                meta.put("overlaySourceDocuments", new ArrayList<>(enr.docTitles).subList(0, Math.min(4, enr.docTitles.size())));
-                meta.put("overlayExcerpt", enr.excerpt);
+            if (hasOverlay) {
+                meta.put("overlayChunkCount", enr == null ? 0 : enr.chunkCount);
+                meta.put("overlayDocumentCount", mergedOverlayDocCount);
+                meta.put("overlaySourceDocuments", overlayTitleList.subList(0, Math.min(4, overlayTitleList.size())));
+                if (enr != null && enr.excerpt != null && !enr.excerpt.isBlank()) {
+                    meta.put("overlayExcerpt", enr.excerpt);
+                }
             }
             if (!media.isEmpty()) {
                 meta.put("overlayMedia", media);
@@ -193,7 +209,7 @@ public class AgronomyOntologyGraphService {
             n.put("scope", hasOverlay ? "SYSTEM_WITH_OVERLAY" : "SYSTEM");
             String baseSummary = buildNodeSummary(acc);
             n.put("summary", hasOverlay
-                    ? baseSummary + " + 您上传的 " + (enr == null ? 0 : enr.docTitles.size()) + " 篇个人文档叠加"
+                    ? baseSummary + " + 您上传的 " + mergedOverlayDocCount + " 篇个人文档叠加"
                     : baseSummary);
             n.put("chunkCount", acc.chunkCount + (enr == null ? 0 : enr.chunkCount));
             n.put("metadata", meta);
@@ -208,22 +224,38 @@ public class AgronomyOntologyGraphService {
             List<Map<String, Object>> media = overlay.mediaByEntity().getOrDefault(spec.id(), List.of());
             if ((enr == null || enr.chunkCount == 0) && media.isEmpty()) continue;
             overlayEnrichedSystemCount++;
+
+            LinkedHashSet<String> mergedOverlayTitles = new LinkedHashSet<>();
+            LinkedHashSet<String> mergedOverlayDocIds = new LinkedHashSet<>();
+            if (enr != null) mergedOverlayTitles.addAll(enr.docTitles);
+            for (Map<String, Object> m : media) {
+                Object dt = m.get("docTitle");
+                if (dt != null && !String.valueOf(dt).isBlank()) mergedOverlayTitles.add(String.valueOf(dt).trim());
+                Object did = m.get("docId");
+                if (did != null && !String.valueOf(did).isBlank()) mergedOverlayDocIds.add(String.valueOf(did).trim());
+            }
+            int mergedOverlayDocCount = Math.max(1, Math.max(mergedOverlayDocIds.size(), mergedOverlayTitles.size()));
+            List<String> overlayTitleList = new ArrayList<>(mergedOverlayTitles);
+
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("category", spec.category());
             meta.put("scope", "SYSTEM_WITH_OVERLAY");
             meta.put("chunkCount", 0);
             meta.put("overlayChunkCount", enr == null ? 0 : enr.chunkCount);
-            meta.put("overlayDocumentCount", enr == null ? 0 : enr.docTitles.size());
-            meta.put("sourceDocuments", enr == null ? List.of() : new ArrayList<>(enr.docTitles));
-            meta.put("overlaySourceDocuments", enr == null ? List.of() : new ArrayList<>(enr.docTitles));
-            meta.put("excerpt", enr == null ? "" : enr.excerpt);
+            meta.put("overlayDocumentCount", mergedOverlayDocCount);
+            meta.put("sourceDocuments", List.of());
+            meta.put("overlaySourceDocuments", overlayTitleList);
+            meta.put("excerpt", "");
+            if (enr != null && enr.excerpt != null && !enr.excerpt.isBlank()) {
+                meta.put("overlayExcerpt", enr.excerpt);
+            }
             if (!media.isEmpty()) meta.put("overlayMedia", media);
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("id", spec.id());
             n.put("label", spec.label());
             n.put("category", spec.category());
             n.put("scope", "SYSTEM_WITH_OVERLAY");
-            n.put("summary", "系统农艺本体 · 叠加自您上传的 " + (enr == null ? 0 : enr.docTitles.size()) + " 篇个人文档");
+            n.put("summary", "系统农艺本体 · 叠加自您上传的 " + mergedOverlayDocCount + " 篇个人文档");
             n.put("chunkCount", enr == null ? 0 : enr.chunkCount);
             n.put("metadata", meta);
             nodes.add(n);
@@ -319,8 +351,10 @@ public class AgronomyOntologyGraphService {
     }
 
     private boolean matchesAny(String text, List<String> aliases) {
+        if (text == null || aliases == null) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
         for (String a : aliases) {
-            if (text.contains(a)) return true;
+            if (a != null && !a.isBlank() && lower.contains(a.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
     }

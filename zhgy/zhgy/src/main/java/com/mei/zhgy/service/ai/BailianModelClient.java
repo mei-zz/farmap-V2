@@ -423,13 +423,13 @@ public class BailianModelClient {
     }
 
     private int defaultMaxTokens(ModelCallRequest request) {
-        if (request == null || request.getTaskType() == null) return 1800;
+        if (request == null || request.getTaskType() == null) return 2400;
         return switch (request.getTaskType()) {
-            case COPILOT -> 2048;
-            case IMAGE_UNDERSTANDING -> 700;
+            case COPILOT -> 5500;
+            case IMAGE_UNDERSTANDING -> 3072;
             case MULTIMODAL_DIAGNOSIS, EVIDENCE_SYNTHESIS, GROUNDED_GENERATION,
-                    HARD_DIAGNOSIS, EXPERT_PRE_REVIEW -> 3072;
-            default -> 1800;
+                    HARD_DIAGNOSIS, EXPERT_PRE_REVIEW -> 5500;
+            default -> 2400;
         };
     }
 

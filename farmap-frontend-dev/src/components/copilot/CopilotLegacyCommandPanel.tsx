@@ -60,7 +60,7 @@ export function CopilotLegacyCommandPanel({
           </div>)}
         </Flex>
         <Button type="link" size="small" onClick={() => onOpenPath("/overview")}>查看全部</Button>
-      </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon message={data.status === "EMPTY" ? "当前没有可验证的优先事项" : "优先事项数据暂不可用"} description={data.reason} />}
+      </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon title={data.status === "EMPTY" ? "当前没有可验证的优先事项" : "优先事项数据暂不可用"} description={data.reason} />}
     </Card>;
   }
   if (result.type === "FARM_STATUS" || result.type === "FIELD_STATUS") {
@@ -73,7 +73,7 @@ export function CopilotLegacyCommandPanel({
           {data.evidence.map((item, index) => <div className="farmap-copilot__evidence-row" key={`${item.label}-${index}`}><span>{item.label}</span><b>{item.value}</b>{item.source && <Tag>{item.source}</Tag>}</div>)}
         </Flex>
         <div className="farmap-copilot__command-meta">来源 · {data.sources.join(" · ") || "暂不可用"}{data.updatedAt ? ` · 更新于 ${data.updatedAt}` : ""}</div>
-      </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon message={data.status === "EMPTY" ? "当前没有可验证的农情信号" : "农情数据暂不可用"} description={data.reason} />}
+      </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon title={data.status === "EMPTY" ? "当前没有可验证的农情信号" : "农情数据暂不可用"} description={data.reason} />}
     </Card>;
   }
   if (result.type === "DIAGNOSIS") {
@@ -88,13 +88,13 @@ export function CopilotLegacyCommandPanel({
         </Flex>
         <div className="farmap-copilot__command-meta">来源 · {data.sources.join(" · ") || "Diagnosis"}{data.updatedAt ? ` · 更新于 ${data.updatedAt}` : ""}</div>
         {data.diagnosisId && <Button type="link" size="small" onClick={() => onOpenPath(`/diagnosis/${encodeURIComponent(data.diagnosisId as string)}`)}>查看完整 Evidence</Button>}
-      </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon message={data.status === "EMPTY" ? "当前没有已保存的诊断" : "诊断数据暂不可用"} description={data.reason} />}
+      </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon title={data.status === "EMPTY" ? "当前没有已保存的诊断" : "诊断数据暂不可用"} description={data.reason} />}
     </Card>;
   }
   const data = result.data;
   if (data.status === "IMAGE_REQUIRED") {
     return <Card className="farmap-copilot__command-result" size="small" title="相似历史病例">
-      <Alert type="info" showIcon message="需要现场图片" description={data.reason} />
+      <Alert type="info" showIcon title="需要现场图片" description={data.reason} />
       <Button className="farmap-copilot__command-action" onClick={() => onOpenDiagnosisPage("查找与当前情况最相似的历史病例")}>打开诊断页添加图片</Button>
     </Card>;
   }
@@ -111,6 +111,6 @@ export function CopilotLegacyCommandPanel({
           {item.updatedAt && <span className="farmap-copilot__command-meta">更新时间 · {item.updatedAt}</span>}
         </div>)}
       </Flex>
-    </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon message={data.status === "EMPTY" ? "没有返回可验证的相似病例" : "历史病例检索暂不可用"} description={data.reason} />}
+    </> : <Alert type={data.status === "EMPTY" ? "info" : "warning"} showIcon title={data.status === "EMPTY" ? "没有返回可验证的相似病例" : "历史病例检索暂不可用"} description={data.reason} />}
   </Card>;
 }

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ArrowUpRight, BookOpen, Network, Sparkles } from "lucide-react";
 import type { AgentUiBlock } from "../uiBlocks";
+import { MEDIA_FALLBACK_SVG, sanitizeMediaText } from "../documentUploadService";
 
 export type OntologyGraphMedia = {
   mediaId?: string;
@@ -8,6 +9,8 @@ export type OntologyGraphMedia = {
   pageNum?: number;
   mediaType?: string;
   caption?: string;
+  captionText?: string;
+  detailedDescription?: string;
   imageUrl?: string;
 };
 
@@ -71,8 +74,38 @@ type Props = {
 
 export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Props) {
   const graph = block.data?.ontologyGraph;
-  const nodes = useMemo(() => graph?.nodes ?? [], [graph?.nodes]);
-  const edges = useMemo(() => graph?.edges ?? [], [graph?.edges]);
+  const rawNodes = useMemo(() => graph?.nodes ?? [], [graph?.nodes]);
+  const rawEdges = useMemo(() => graph?.edges ?? [], [graph?.edges]);
+  const [onlyOverlay, setOnlyOverlay] = useState(false);
+
+  const hasOverlay = useMemo(
+    () =>
+      rawNodes.some((n) => n.scope === "USER_OVERLAY" || n.scope === "SYSTEM_WITH_OVERLAY") ||
+      rawEdges.some((e) => e.scope === "USER_OVERLAY"),
+    [rawNodes, rawEdges],
+  );
+
+  const nodes = useMemo(() => {
+    if (!onlyOverlay || !hasOverlay) return rawNodes;
+    const keep = new Set(
+      rawNodes
+        .filter((n) => n.scope === "USER_OVERLAY" || n.scope === "SYSTEM_WITH_OVERLAY")
+        .map((n) => n.id),
+    );
+    rawEdges.forEach((e) => {
+      if (e.scope === "USER_OVERLAY") {
+        keep.add(e.source);
+        keep.add(e.target);
+      }
+    });
+    const filtered = rawNodes.filter((n) => keep.has(n.id));
+    return filtered.length > 0 ? filtered : rawNodes;
+  }, [rawNodes, rawEdges, onlyOverlay, hasOverlay]);
+
+  const edges = useMemo(() => {
+    const ids = new Set(nodes.map((n) => n.id));
+    return rawEdges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [rawEdges, nodes]);
 
   const initialSelected = useMemo(() => {
     const matched = nodes.find((n) => n.matched);
@@ -161,6 +194,25 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
           </span>
         ))}
         <small>{nodes.length} 节点 · {edges.length} 关系</small>
+        {hasOverlay && (
+          <button
+            type="button"
+            onClick={() => setOnlyOverlay((v) => !v)}
+            style={{
+              marginLeft: "auto",
+              fontSize: 11,
+              padding: "2px 8px",
+              borderRadius: 999,
+              border: "1px solid #c4b5fd",
+              background: onlyOverlay ? "#7c3aed" : "#f5f3ff",
+              color: onlyOverlay ? "#ffffff" : "#6d28d9",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            {onlyOverlay ? "✓ 仅看我的叠加增量" : "仅看我的叠加增量"}
+          </button>
+        )}
       </div>
 
       <div className="farmap-ontology-card__canvas">
@@ -322,7 +374,9 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
           )}
           {selectedNode.overlayMedia && selectedNode.overlayMedia.length > 0 && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-              {selectedNode.overlayMedia.slice(0, 3).map((m, idx) => (
+              {selectedNode.overlayMedia.slice(0, 3).map((m, idx) => {
+                const cleanCaption = sanitizeMediaText(m.caption || m.captionText, m.docTitle);
+                return (
                 <div
                   key={m.mediaId || `om-${idx}`}
                   style={{
@@ -340,16 +394,23 @@ export function AgronomyOntologyGraphCard({ block, onPrompt, onOpenDetail }: Pro
                   {m.imageUrl && (
                     <img
                       src={m.imageUrl}
-                      alt={m.caption || "文档配图"}
+                      alt={cleanCaption || "文档配图"}
+                      onError={(e) => {
+                        if (e.currentTarget.src !== MEDIA_FALLBACK_SVG) {
+                          e.currentTarget.src = MEDIA_FALLBACK_SVG;
+                        }
+                      }}
                       style={{ width: 32, height: 24, objectFit: "cover", borderRadius: 4 }}
                     />
                   )}
                   <span>
                     {m.docTitle ? `《${m.docTitle}》` : "我的文档"}
-                    {m.pageNum ? `P${m.pageNum}` : ""} {m.caption || ""}
+                    {m.pageNum ? ` · P${m.pageNum}` : ""}
+                    {cleanCaption ? ` · ${cleanCaption}` : ""}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

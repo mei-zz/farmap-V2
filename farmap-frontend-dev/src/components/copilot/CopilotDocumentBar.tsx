@@ -1,23 +1,30 @@
 import { useRef, useState } from "react";
 import { Alert, Modal, Popconfirm, Progress, Radio, Tag, Tooltip } from "antd";
 import {
+  AlertTriangle,
   ArrowDownCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileText,
   Layers,
   Loader2,
   Paperclip,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
   UploadCloud,
+  X,
 } from "lucide-react";
 import {
   ALLOWED_DOC_EXTENSIONS,
   MAX_USER_DOC_BYTES,
   deleteUserDocument,
   downgradeUserDocumentToSession,
+  formatDocStatusMeta,
   formatFileSize,
+  retryUserDocumentOcr,
   uploadUserDocument,
   validateUserDocFile,
   type RequestedUploadMode,
@@ -25,58 +32,49 @@ import {
   type UserDocumentItem,
 } from "@/features/copilot/documentUploadService";
 
+export const MAX_BATCH_UPLOAD_FILES = 5;
+
+export type ActiveDocUploadItem = {
+  tempId: string;
+  file: File;
+  mode: RequestedUploadMode;
+  progress: UploadProgressState;
+  error?: string;
+};
+
 type Props = {
   sessionId?: string;
   ensureSessionId: () => Promise<string | undefined>;
   documents: UserDocumentItem[];
+  activeUploads?: ActiveDocUploadItem[];
+  onRetryUpload?: (item: ActiveDocUploadItem) => void;
+  onDismissUpload?: (tempId: string) => void;
   onDocumentsChange: (updater: (prev: UserDocumentItem[]) => UserDocumentItem[]) => void;
   onAskAboutDocument?: (doc: UserDocumentItem) => void;
   disabled?: boolean;
 };
 
-function statusBadgeMeta(doc: UserDocumentItem): { label: string; color: string; spinning?: boolean } {
-  const st = doc.status;
-  if (st === "OVERLAY_INDEXED") {
-    return {
-      label: `图文与农事图谱已就绪${doc.mediaCount ? ` · ${doc.mediaCount} 图/表` : ""}`,
-      color: "green",
-    };
-  }
-  if (st === "MEDIA_AND_KG_READY") {
-    return {
-      label: `图文图表已就绪${doc.mediaCount ? ` · ${doc.mediaCount} 图/表` : ""}`,
-      color: "blue",
-    };
-  }
-  if (st === "OCR_PROCESSING") {
-    return { label: "检测到扫描件，正在加速 OCR…", color: "gold", spinning: true };
-  }
-  if (st === "DEEP_PROCESSING") {
-    return { label: "已可提问 · 后台深度解析配图与图谱中…", color: "processing", spinning: true };
-  }
-  if (st === "FAST_READY") {
-    return doc.track === "USER_OVERLAY"
-      ? { label: "已就绪，可提问 · 后台正在升级图文与图谱", color: "cyan", spinning: true }
-      : { label: "已就绪，可提问 · 仅当前会话有效", color: "default" };
-  }
-  if (st === "DELETING") {
-    return { label: "正在清理图谱、向量与 COS…", color: "warning", spinning: true };
-  }
-  if (st === "FAILED") {
-    return { label: doc.errorMessage || "处理失败", color: "error" };
-  }
-  return { label: st || "处理中", color: "default" };
-}
-
 export function CopilotDocumentCapsules({
   sessionId,
   documents,
+  activeUploads = [],
+  onRetryUpload,
+  onDismissUpload,
   onDocumentsChange,
   onAskAboutDocument,
-}: Pick<Props, "sessionId" | "documents" | "onDocumentsChange" | "onAskAboutDocument">) {
+}: Pick<
+  Props,
+  "sessionId" | "documents" | "activeUploads" | "onRetryUpload" | "onDismissUpload" | "onDocumentsChange" | "onAskAboutDocument"
+>) {
   const [busyDocId, setBusyDocId] = useState<string>();
+  const [trayExpanded, setTrayExpanded] = useState(false);
 
-  if (!documents.length) return null;
+  if (!documents.length && !activeUploads.length) return null;
+
+  const shouldCollapse = documents.length >= 3;
+  const overlayCount = documents.filter((d) => d.track === "USER_OVERLAY").length;
+  const sessionCount = documents.length - overlayCount;
+  const showDocList = !shouldCollapse || trayExpanded;
 
   const handleDowngrade = async (doc: UserDocumentItem) => {
     setBusyDocId(doc.docId);
@@ -85,7 +83,23 @@ export function CopilotDocumentCapsules({
       onDocumentsChange((prev) =>
         prev.map((d) =>
           d.docId === doc.docId
-            ? { ...(res.document ?? d), track: "SESSION_ONLY", status: res.document?.status ?? "FAST_READY" }
+            ? { ...(res.document ?? d), track: "SESSION_ONLY", status: res.document?.status ?? "SESSION_READY" }
+            : d,
+        ),
+      );
+    } finally {
+      setBusyDocId(undefined);
+    }
+  };
+
+  const handleRetryOcr = async (doc: UserDocumentItem) => {
+    setBusyDocId(doc.docId);
+    try {
+      const res = await retryUserDocumentOcr(doc.docId);
+      onDocumentsChange((prev) =>
+        prev.map((d) =>
+          d.docId === doc.docId
+            ? { ...(res.document ?? d), status: res.status ?? "OCR_PROCESSING", errorMessage: null }
             : d,
         ),
       );
@@ -107,8 +121,91 @@ export function CopilotDocumentCapsules({
 
   return (
     <div className="farmap-doc-capsules" aria-label="当前会话与已上传文档附件">
-      {documents.map((doc) => {
-        const meta = statusBadgeMeta(doc);
+      {activeUploads.map((item) => {
+        const p = item.progress;
+        const statusText = item.error
+          ? item.error
+          : p.phase === "HASHING"
+            ? "校验文件指纹中…"
+            : p.phase === "INIT"
+              ? "初始化分块传输中…"
+              : p.phase === "UPLOADING"
+                ? p.retryingPart
+                  ? `网络波动重试分块 #${p.retryingPart}（${p.completedParts}/${p.totalParts} 块）…`
+                  : `上传中 ${p.percent}%（${p.completedParts}/${p.totalParts} 块）`
+                : "快车道解析与农事分流中…";
+        return (
+          <div key={item.tempId} className="farmap-doc-capsule is-uploading">
+            <div className="farmap-doc-capsule__head">
+              <UploadCloud size={14} aria-hidden="true" color={item.error ? "#dc2626" : "#176b4d"} />
+              <span className="farmap-doc-capsule__name" title={item.file.name}>
+                {item.file.name}
+              </span>
+              <span className="farmap-doc-capsule__size">{formatFileSize(item.file.size)}</span>
+              <Tag color={item.error ? "error" : "processing"} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                {item.error ? "上传中断" : `${p.percent}%`}
+              </Tag>
+            </div>
+            {!item.error && (
+              <Progress percent={p.percent} size="small" showInfo={false} strokeColor="#176b4d" style={{ margin: "2px 0" }} />
+            )}
+            <div className="farmap-doc-capsule__meta">
+              <span className="farmap-doc-capsule__status" style={item.error ? { color: "#dc2626" } : undefined}>
+                {item.error ? <AlertTriangle size={12} /> : <Loader2 size={12} className="farmap-spin" />}
+                <span>{statusText}</span>
+              </span>
+              <div className="farmap-doc-capsule__actions">
+                {item.error && onRetryUpload && (
+                  <button
+                    type="button"
+                    className="farmap-doc-capsule__btn"
+                    onClick={() => onRetryUpload(item)}
+                  >
+                    <RotateCcw size={12} /> 断点续传
+                  </button>
+                )}
+                {onDismissUpload && (
+                  <button
+                    type="button"
+                    className="farmap-doc-capsule__btn"
+                    onClick={() => onDismissUpload(item.tempId)}
+                    aria-label="移除上传项"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      {shouldCollapse && (
+        <button
+          type="button"
+          className="farmap-doc-tray-toggle"
+          onClick={() => setTrayExpanded((prev) => !prev)}
+          aria-expanded={trayExpanded}
+        >
+          <span className="farmap-doc-tray-toggle__summary">
+            <Layers size={13} aria-hidden="true" />
+            <strong>已关联 {documents.length} 份文档</strong>
+            <span className="farmap-doc-tray-toggle__breakdown">
+              {overlayCount > 0 ? `${overlayCount} 份农事叠加` : null}
+              {overlayCount > 0 && sessionCount > 0 ? " / " : null}
+              {sessionCount > 0 ? `${sessionCount} 份本会话` : null}
+            </span>
+          </span>
+          <span className="farmap-doc-tray-toggle__action">
+            {trayExpanded ? (
+              <>收起 <ChevronUp size={13} /></>
+            ) : (
+              <>展开查看 <ChevronDown size={13} /></>
+            )}
+          </span>
+        </button>
+      )}
+      {showDocList && documents.map((doc) => {
+        const meta = formatDocStatusMeta(doc);
         const isOverlay = doc.track === "USER_OVERLAY";
         const busy = busyDocId === doc.docId || doc.status === "DELETING";
         return (
@@ -125,10 +222,28 @@ export function CopilotDocumentCapsules({
             </div>
             <div className="farmap-doc-capsule__meta">
               <span className="farmap-doc-capsule__status">
-                {meta.spinning ? <Loader2 size={12} className="farmap-spin" /> : <CheckCircle2 size={12} />}
+                {meta.spinning ? (
+                  <Loader2 size={12} className="farmap-spin" />
+                ) : meta.needsRetry ? (
+                  <AlertTriangle size={12} color="#d97706" />
+                ) : (
+                  <CheckCircle2 size={12} />
+                )}
                 <span>{meta.label}</span>
               </span>
               <div className="farmap-doc-capsule__actions">
+                {meta.needsRetry && (
+                  <Tooltip title="重新触发扫描件 OCR 解析">
+                    <button
+                      type="button"
+                      className="farmap-doc-capsule__btn"
+                      onClick={() => void handleRetryOcr(doc)}
+                      disabled={busy}
+                    >
+                      <RotateCcw size={12} /> 重新 OCR
+                    </button>
+                  </Tooltip>
+                )}
                 {onAskAboutDocument && doc.status !== "DELETING" && doc.status !== "FAILED" && (
                   <Tooltip title="围绕该文档快速提问">
                     <button
@@ -147,6 +262,7 @@ export function CopilotDocumentCapsules({
                     description="将从您的个人农事叠加图谱移除，仅保留在本次会话临时上下文中。"
                     okText="确认降级"
                     cancelText="取消"
+                    okButtonProps={{ danger: true }}
                     onConfirm={() => void handleDowngrade(doc)}
                   >
                     <button type="button" className="farmap-doc-capsule__btn" disabled={busy}>
@@ -187,7 +303,8 @@ export function CopilotDocumentUploadTrigger({
 }: Pick<Props, "ensureSessionId" | "onDocumentsChange" | "disabled">) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<RequestedUploadMode>("AUTO");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [currentFileIdx, setCurrentFileIdx] = useState(0);
   const [error, setError] = useState<string>("");
   const [hint, setHint] = useState<string>("");
   const [uploading, setUploading] = useState(false);
@@ -195,57 +312,93 @@ export function CopilotDocumentUploadTrigger({
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const pickFile = (file: File | null) => {
+  const pickFiles = (incoming: FileList | File[] | null) => {
     setError("");
     setHint("");
-    if (!file) {
-      setSelectedFile(null);
-      return;
+    if (!incoming || incoming.length === 0) return;
+    const list = Array.from(incoming);
+    const valid: File[] = [];
+    const errors: string[] = [];
+    for (const file of list) {
+      const err = validateUserDocFile(file);
+      if (err) {
+        errors.push(`《${file.name}》：${err}`);
+      } else {
+        valid.push(file);
+      }
     }
-    const err = validateUserDocFile(file);
-    if (err) {
-      setError(err);
-      setSelectedFile(null);
-      return;
-    }
-    setSelectedFile(file);
+    setSelectedFiles((prev) => {
+      const merged = [...prev];
+      for (const f of valid) {
+        if (!merged.some((e) => e.name === f.name && e.size === f.size)) {
+          merged.push(f);
+        }
+      }
+      if (merged.length > MAX_BATCH_UPLOAD_FILES) {
+        errors.push(`单次最多同时上传 ${MAX_BATCH_UPLOAD_FILES} 个文档，已保留前 ${MAX_BATCH_UPLOAD_FILES} 个。`);
+        return merged.slice(0, MAX_BATCH_UPLOAD_FILES);
+      }
+      return merged;
+    });
+    if (errors.length > 0) setError(errors.join("；"));
   };
 
   const handleStartUpload = async () => {
-    if (!selectedFile || uploading) return;
+    if (!selectedFiles.length || uploading) return;
     setError("");
     setHint("");
     setUploading(true);
     const controller = new AbortController();
     abortRef.current = controller;
+    const failedFiles: File[] = [];
+    const errors: string[] = [];
+    let lastHint = "";
     try {
       const sid = await ensureSessionId();
-      const res = await uploadUserDocument(selectedFile, {
-        sessionId: sid,
-        requestedMode: mode,
-        onProgress: (p) => setProgress(p),
-        signal: controller.signal,
-      });
-      const item: UserDocumentItem = res.document ?? {
-        docId: res.docId,
-        sessionId: sid,
-        fileName: selectedFile.name,
-        fileSize: selectedFile.size,
-        track: res.track,
-        domainClassification: res.domainClassification,
-        cropScope: res.cropScope,
-        classificationReason: res.classificationReason,
-        status: res.status,
-        isScanned: res.isScanned,
-        chunkCount: res.fastChunkCount,
-      };
-      onDocumentsChange((prev) => [item, ...prev.filter((d) => d.docId !== item.docId)]);
-      setHint(res.userHint || "上传完成，可立即在对话框提问。");
-      setSelectedFile(null);
-      setProgress(null);
-      window.setTimeout(() => setOpen(false), 750);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "上传失败，网络恢复后再次选择同一文件可断点续传。");
+      for (let i = 0; i < selectedFiles.length; i += 1) {
+        if (controller.signal.aborted) break;
+        const file = selectedFiles[i];
+        setCurrentFileIdx(i);
+        try {
+          const res = await uploadUserDocument(file, {
+            sessionId: sid,
+            requestedMode: mode,
+            onProgress: (p) => setProgress(p),
+            signal: controller.signal,
+          });
+          const item: UserDocumentItem = res.document ?? {
+            docId: res.docId,
+            sessionId: sid,
+            fileName: file.name,
+            fileSize: file.size,
+            track: res.track,
+            domainClassification: res.domainClassification,
+            cropScope: res.cropScope,
+            classificationReason: res.classificationReason,
+            status: res.status,
+            isScanned: res.isScanned,
+            chunkCount: res.fastChunkCount,
+          };
+          onDocumentsChange((prev) => [item, ...prev.filter((d) => d.docId !== item.docId)]);
+          lastHint = res.userHint || "上传完成，可立即在对话框提问。";
+        } catch (err) {
+          failedFiles.push(file);
+          errors.push(`《${file.name}》：${err instanceof Error ? err.message : "上传失败"}`);
+        }
+      }
+      if (failedFiles.length === 0) {
+        setHint(
+          selectedFiles.length > 1
+            ? `已完成 ${selectedFiles.length} 份文档快车道入库，可立即提问。`
+            : lastHint || "上传完成，可立即在对话框提问。",
+        );
+        setSelectedFiles([]);
+        setProgress(null);
+        window.setTimeout(() => setOpen(false), 750);
+      } else {
+        setSelectedFiles(failedFiles);
+        setError(`${errors.join("；")}（网络恢复后点击“开始上传”即可断点续传未完成文件）`);
+      }
     } finally {
       setUploading(false);
       abortRef.current = null;
@@ -269,8 +422,8 @@ export function CopilotDocumentUploadTrigger({
         className="fm-icon-btn"
         disabled={disabled}
         onClick={() => setOpen(true)}
-        aria-label="上传文档（PDF/Word/PPT/Markdown，最大 20MB）"
-        title="上传文档（≤20MB，支持断点续传与农事叠加分流）"
+        aria-label="上传文档（PDF/Word/PPT/Markdown，最大 20MB，支持多选与拖拽）"
+        title="上传文档（≤20MB，支持多选、拖拽与断点续传）"
       >
         <Paperclip size={16} aria-hidden="true" />
       </button>
@@ -279,14 +432,20 @@ export function CopilotDocumentUploadTrigger({
         title={
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <UploadCloud size={18} color="#176b4d" />
-            上传对话文档（≤ 20 MB · 弱网断点续传）
+            上传对话文档（≤ 20 MB · 支持批量多选与弱网断点续传）
           </span>
         }
         open={open}
         onCancel={handleClose}
         onOk={() => void handleStartUpload()}
-        okText={uploading ? "上传与快车道解析中…" : "开始上传"}
-        okButtonProps={{ disabled: !selectedFile || uploading, loading: uploading }}
+        okText={
+          uploading
+            ? `上传中（${currentFileIdx + 1}/${selectedFiles.length}）…`
+            : selectedFiles.length > 1
+              ? `开始上传（${selectedFiles.length} 份文档）`
+              : "开始上传"
+        }
+        okButtonProps={{ disabled: selectedFiles.length === 0 || uploading, loading: uploading }}
         cancelText={uploading ? "中止上传" : "关闭"}
         destroyOnHidden
         width={540}
@@ -296,7 +455,7 @@ export function CopilotDocumentUploadTrigger({
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              pickFile(e.dataTransfer.files?.[0] ?? null);
+              pickFiles(e.dataTransfer.files);
             }}
             onClick={() => !uploading && inputRef.current?.click()}
             style={{
@@ -311,23 +470,61 @@ export function CopilotDocumentUploadTrigger({
             <input
               ref={inputRef}
               type="file"
+              multiple
               style={{ display: "none" }}
               accept={ALLOWED_DOC_EXTENSIONS.map((e) => `.${e}`).join(",")}
               onChange={(e) => {
-                pickFile(e.target.files?.[0] ?? null);
+                pickFiles(e.target.files);
                 e.target.value = "";
               }}
             />
             <UploadCloud size={26} color="#176b4d" style={{ marginBottom: 6 }} />
             <div style={{ fontWeight: 600, color: "#143328" }}>
-              {selectedFile
-                ? `${selectedFile.name}（${formatFileSize(selectedFile.size)}）`
-                : "点击或拖拽文件到此区域"}
+              {selectedFiles.length > 0
+                ? `已选择 ${selectedFiles.length} 份文档（点击可继续追加，单批最多 ${MAX_BATCH_UPLOAD_FILES} 份）`
+                : "点击或拖拽 1~5 份文档到此区域（也可直接拖入底部输入框自动上传）"}
             </div>
             <div style={{ fontSize: 12, color: "#536c59", marginTop: 4 }}>
               支持 PDF / DOCX / PPTX / TXT / Markdown / 图片 · 严格限制 ≤ {MAX_USER_DOC_BYTES / (1024 * 1024)} MB · 大于 2 MB 自动 1 MB 分块并发续传
             </div>
           </div>
+
+          {selectedFiles.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {selectedFiles.map((f, idx) => (
+                <div
+                  key={`${f.name}-${f.size}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "6px 10px",
+                    borderRadius: 8,
+                    border: "1px solid #dce7e0",
+                    background: uploading && idx === currentFileIdx ? "#eef8f2" : "#fff",
+                    fontSize: 12,
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <FileText size={13} color="#176b4d" />
+                    <strong>{f.name}</strong>
+                    <span style={{ color: "#64748b" }}>({formatFileSize(f.size)})</span>
+                  </span>
+                  {!uploading && (
+                    <button
+                      type="button"
+                      aria-label={`移除 ${f.name}`}
+                      onClick={() => setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                      style={{ border: "none", background: "transparent", cursor: "pointer", color: "#64748b", padding: 2 }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
           <div style={{ background: "#f8faf9", borderRadius: 8, padding: "10px 12px", border: "1px solid #e4ece7" }}>
             <div style={{ fontSize: 12, fontWeight: 600, color: "#143328", marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
@@ -380,8 +577,8 @@ export function CopilotDocumentUploadTrigger({
             </div>
           )}
 
-          {error && <Alert type="error" showIcon message={error} />}
-          {hint && <Alert type="success" showIcon message={hint} />}
+          {error && <Alert type="error" showIcon title={error} />}
+          {hint && <Alert type="success" showIcon title={hint} />}
 
           <div style={{ fontSize: 11.5, color: "#64748b", display: "flex", alignItems: "center", gap: 6 }}>
             <ShieldCheck size={13} color="#176b4d" />

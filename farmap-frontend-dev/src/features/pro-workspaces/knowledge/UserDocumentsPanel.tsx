@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Card, Empty, Image, Modal, Popconfirm, Progress, Radio, Spin, Tag, Typography } from "antd";
+import { Alert, Button, Card, Empty, Image, Modal, Popconfirm, Progress, Radio, Skeleton, Spin, Tag, Typography } from "antd";
 import {
+  AlertTriangle,
   ArrowDownCircle,
   CheckCircle2,
   Eye,
@@ -8,6 +9,7 @@ import {
   Images,
   Loader2,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -15,20 +17,72 @@ import {
 } from "lucide-react";
 import {
   ALLOWED_DOC_EXTENSIONS,
+  MEDIA_FALLBACK_SVG,
   deleteUserDocument,
   downgradeUserDocumentToSession,
+  formatDocStatusMeta,
   formatFileSize,
+  formatMediaTypeLabel,
+  formatTrackLabel,
   getUserDocumentDetail,
   listUserDocuments,
+  retryUserDocumentOcr,
+  sanitizeMediaText,
   subscribeUserDocumentEvents,
   uploadUserDocument,
   validateUserDocFile,
   type RequestedUploadMode,
   type UploadProgressState,
+  type UserDocMediaUnit,
   type UserDocumentItem,
 } from "@/features/copilot/documentUploadService";
 
 const { Text } = Typography;
+
+type ParsedTableData = { headers: string[]; rows: string[][] };
+
+/** Parses structuredDataJson or raw Markdown pipe table into headers + rows for compact table rendering (N4). */
+function parseStructuredTable(unit: UserDocMediaUnit): ParsedTableData | null {
+  if (unit.structuredDataJson) {
+    try {
+      const parsed = JSON.parse(unit.structuredDataJson) as {
+        columns?: unknown[];
+        rows?: unknown[];
+      };
+      if (Array.isArray(parsed.columns) && parsed.columns.length >= 2) {
+        const headers = parsed.columns.map((c) => String(c ?? "").replace(/[\u0000-\u001F\uFFFD]/g, "").trim());
+        const rows = Array.isArray(parsed.rows)
+          ? parsed.rows
+              .filter((r): r is unknown[] => Array.isArray(r))
+              .map((r) => headers.map((_, idx) => String(r[idx] ?? "").replace(/[\u0000-\u001F\uFFFD]/g, "").trim()))
+          : [];
+        if (headers.some(Boolean)) return { headers, rows };
+      }
+    } catch {
+      /* fall through to Markdown parsing */
+    }
+  }
+  const raw = (unit.detailedDescription ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/g, "");
+  if (!raw.includes("|")) return null;
+  const pipeLines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("|") && line.endsWith("|") && line.split("|").length >= 4);
+  if (pipeLines.length < 2) return null;
+  const parsedRows: string[][] = [];
+  for (const line of pipeLines) {
+    if (/^\|[\s:\-|]+\|$/.test(line)) continue;
+    const cells = line
+      .slice(1, -1)
+      .split("|")
+      .map((cell) => cell.replace(/\\\|/g, "|").trim());
+    if (cells.length >= 2) parsedRows.push(cells);
+  }
+  if (parsedRows.length < 1) return null;
+  const headers = parsedRows[0];
+  const rows = parsedRows.slice(1).map((r) => headers.map((_, idx) => r[idx] ?? ""));
+  return { headers, rows };
+}
 
 type Props = {
   onGraphChanged?: () => void;
@@ -153,6 +207,17 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
     }
   };
 
+  const handleRetryOcr = async (doc: UserDocumentItem) => {
+    try {
+      setError(undefined);
+      const res = await retryUserDocumentOcr(doc.docId);
+      setNotice(res.message || `已重新提交《${doc.fileName}》进行 OCR 识别。`);
+      await loadDocs();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重试 OCR 失败");
+    }
+  };
+
   const overlayDocs = docs.filter((d) => d.track === "USER_OVERLAY");
   const sessionDocs = docs.filter((d) => d.track === "SESSION_ONLY");
 
@@ -222,13 +287,13 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
         </div>
       </Card>
 
-      {error && <Alert type="error" showIcon closable onClose={() => setError(undefined)} message={error} />}
-      {notice && <Alert type="success" showIcon closable onClose={() => setNotice(undefined)} message={notice} />}
+      {error && <Alert type="error" showIcon closable onClose={() => setError(undefined)} title={error} />}
+      {notice && <Alert type="success" showIcon closable onClose={() => setNotice(undefined)} title={notice} />}
 
       <Card
         size="small"
         style={{ borderRadius: 12, borderColor: "#dce7e0" }}
-        title={<span>农事叠加知识库文档（USER_OVERLAY · {overlayDocs.length} 篇）</span>}
+        title={<span>我的农事叠加知识库（{overlayDocs.length} 篇）</span>}
       >
         {loading ? (
           <div style={{ padding: 24, textAlign: "center" }}><Spin /></div>
@@ -236,7 +301,9 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
           <Empty description="暂无个人农事叠加文档，上传脆李种植/病虫害/施肥资料后将自动叠加到您的专属知识图谱。" />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {overlayDocs.map((doc) => (
+            {overlayDocs.map((doc) => {
+              const statusMeta = formatDocStatusMeta(doc);
+              return (
               <div
                 key={doc.docId}
                 style={{
@@ -256,16 +323,17 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                     <FileText size={15} color="#176b4d" />
                     <strong style={{ color: "#143328" }}>{doc.fileName}</strong>
                     <Tag color="green">农事叠加 · {doc.cropScope === "plum" ? "巫山脆李" : "通用农艺"}</Tag>
-                    <Tag color={doc.status === "OVERLAY_INDEXED" ? "success" : "processing"}>
-                      {doc.status === "OVERLAY_INDEXED" ? (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <CheckCircle2 size={11} /> 图文与图谱已就绪
-                        </span>
-                      ) : (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <Loader2 size={11} /> {doc.status}
-                        </span>
-                      )}
+                    <Tag color={statusMeta.color}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        {statusMeta.spinning ? (
+                          <Loader2 size={11} />
+                        ) : statusMeta.needsRetry ? (
+                          <AlertTriangle size={11} />
+                        ) : (
+                          <CheckCircle2 size={11} />
+                        )}
+                        {statusMeta.label}
+                      </span>
                     </Tag>
                   </div>
                   <div style={{ fontSize: 12, color: "#536c59" }}>
@@ -274,6 +342,11 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  {statusMeta.needsRetry && (
+                    <Button size="small" type="primary" ghost icon={<RotateCcw size={13} />} onClick={() => void handleRetryOcr(doc)}>
+                      重新 OCR 解析
+                    </Button>
+                  )}
                   <Button size="small" icon={<Eye size={13} />} onClick={() => void handleInspect(doc.docId)}>
                     图文详情
                   </Button>
@@ -289,6 +362,9 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   <Popconfirm
                     title="降级为仅会话临时文档？"
                     description="将从个人农事叠加图谱移除。"
+                    okText="确认降级"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
                     onConfirm={() => void handleDowngrade(doc)}
                   >
                     <Button size="small" icon={<ArrowDownCircle size={13} />}>仅会话</Button>
@@ -296,6 +372,8 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   <Popconfirm
                     title="彻底删除该文档？"
                     description="将同步清理个人叠加图谱、Milvus 向量以及腾讯云 COS 中的原始文档和裁切配图（系统基座图谱完全不受影响）。"
+                    okText="确认删除"
+                    cancelText="取消"
                     okButtonProps={{ danger: true }}
                     onConfirm={() => void handleDelete(doc)}
                   >
@@ -303,7 +381,8 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   </Popconfirm>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
@@ -312,14 +391,17 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
         <Card
           size="small"
           style={{ borderRadius: 12, borderColor: "#e2e8f0" }}
-          title={<span>会话级临时文档（SESSION_ONLY · {sessionDocs.length} 篇 · 不写入知识图谱，到期自动清理）</span>}
+          title={<span>仅当前会话临时文档（{sessionDocs.length} 篇 · 不写入知识图谱，到期自动清理）</span>}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {sessionDocs.map((doc) => (
+            {sessionDocs.map((doc) => {
+              const statusMeta = formatDocStatusMeta(doc);
+              return (
               <div
                 key={doc.docId}
                 style={{
                   display: "flex",
+                  flexWrap: "wrap",
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 10,
@@ -329,22 +411,38 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   background: "#f8fafc",
                 }}
               >
-                <div>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                   <strong>{doc.fileName}</strong>
-                  <Tag style={{ marginLeft: 8 }} color="geekblue">仅会话临时态</Tag>
-                  <span style={{ fontSize: 12, color: "#64748b", marginLeft: 6 }}>
+                  <Tag color="geekblue">仅当前会话</Tag>
+                  <Tag color={statusMeta.color}>{statusMeta.label}</Tag>
+                  <span style={{ fontSize: 12, color: "#64748b" }}>
                     {formatFileSize(doc.fileSize)} · {doc.classificationReason || "已物理隔离于农业图谱"}
                   </span>
                 </div>
-                <Popconfirm
-                  title="删除临时文档及 COS 文件？"
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => void handleDelete(doc)}
-                >
-                  <Button size="small" danger icon={<Trash2 size={13} />}>删除</Button>
-                </Popconfirm>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {statusMeta.needsRetry && (
+                    <Button size="small" icon={<RotateCcw size={13} />} onClick={() => void handleRetryOcr(doc)}>
+                      重新 OCR 解析
+                    </Button>
+                  )}
+                  {(doc.mediaCount ?? 0) > 0 && (
+                    <Button size="small" icon={<Eye size={13} />} onClick={() => void handleInspect(doc.docId)}>
+                      图文详情
+                    </Button>
+                  )}
+                  <Popconfirm
+                    title="删除临时文档及云端文件？"
+                    okText="确认删除"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => void handleDelete(doc)}
+                  >
+                    <Button size="small" danger icon={<Trash2 size={13} />}>删除</Button>
+                  </Popconfirm>
+                </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </Card>
       )}
@@ -365,44 +463,133 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
           <div style={{ padding: 24, textAlign: "center" }}><Spin /></div>
         ) : detailDoc ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ fontSize: 12, color: "#475569", display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <Tag color={detailDoc.track === "USER_OVERLAY" ? "green" : "geekblue"}>{detailDoc.track}</Tag>
-              <Tag>{detailDoc.status}</Tag>
-              <span>COS 路径：{detailDoc.cosPrefix}</span>
+            <div style={{ fontSize: 12, color: "#475569", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <Tag color={detailDoc.track === "USER_OVERLAY" ? "green" : "geekblue"}>
+                {formatTrackLabel(detailDoc.track)}
+              </Tag>
+              <Tag color={formatDocStatusMeta(detailDoc).color}>
+                {formatDocStatusMeta(detailDoc).label}
+              </Tag>
+              <span>
+                {formatFileSize(detailDoc.fileSize)}
+                {detailDoc.pageCount ? ` · 共 ${detailDoc.pageCount} 页` : ""}
+                {` · ${detailDoc.chunkCount ?? 0} 条切片 · ${detailDoc.mediaUnits?.length ?? detailDoc.mediaCount ?? 0} 个视觉/表格单元`}
+              </span>
               {detailDoc.downloadUrl && (
                 <a href={detailDoc.downloadUrl} target="_blank" rel="noreferrer">下载原文件</a>
               )}
             </div>
             {(detailDoc.mediaUnits?.length ?? 0) === 0 ? (
-              <Empty description="该文档暂无提取的图片/图表单元（纯文本或仍在深度解析中）。" />
+              detailDoc.status === "DEEP_PROCESSING" || detailDoc.status === "OCR_PROCESSING" ? (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12 }}>
+                  {[0, 1].map((idx) => (
+                    <Card key={idx} size="small" style={{ borderRadius: 10 }}>
+                      <Skeleton.Image active style={{ width: "100%", height: 120 }} />
+                      <Skeleton active paragraph={{ rows: 2 }} title={false} style={{ marginTop: 10 }} />
+                    </Card>
+                  ))}
+                </div>
+              ) : (
+                <Empty description="该文档暂无提取的图片/图表单元（纯文本或扫描件待重试）。" />
+              )
             ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12 }}>
-                {detailDoc.mediaUnits!.map((m) => (
-                  <Card key={m.mediaId} size="small" style={{ borderRadius: 10 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                      <Tag color="teal">{m.mediaType}</Tag>
-                      <Text type="secondary" style={{ fontSize: 11 }}>第 {m.pageNum} 页</Text>
-                    </div>
-                    {m.imageUrl && (
-                      <Image
-                        src={m.imageUrl}
-                        alt={m.captionText || m.mediaType}
-                        style={{ width: "100%", maxHeight: 150, objectFit: "cover", borderRadius: 6 }}
-                      />
-                    )}
-                    <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6 }}>{m.captionText || m.labelCn}</div>
-                    {m.detailedDescription && (
-                      <p style={{ fontSize: 12, color: "#475569", marginTop: 4, marginBottom: 4 }}>
-                        {m.detailedDescription.slice(0, 180)}
-                        {m.detailedDescription.length > 180 ? "…" : ""}
-                      </p>
-                    )}
-                    {m.bboxJson && (
-                      <Text type="secondary" style={{ fontSize: 11 }}>坐标 bbox：{m.bboxJson}</Text>
-                    )}
-                  </Card>
-                ))}
-              </div>
+              <Image.PreviewGroup>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12 }}>
+                  {detailDoc.mediaUnits!.map((m) => {
+                    const cleanCaption = sanitizeMediaText(m.captionText || m.labelCn, detailDoc.fileName);
+                    const parsedTable = m.mediaType === "TABLE" ? parseStructuredTable(m) : null;
+                    const cleanDesc = parsedTable ? "" : sanitizeMediaText(m.detailedDescription, detailDoc.fileName);
+                    return (
+                      <Card
+                        key={m.mediaId}
+                        size="small"
+                        style={{
+                          borderRadius: 10,
+                          gridColumn: parsedTable ? "1 / -1" : undefined,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                          <Tag color={m.mediaType === "TABLE" ? "purple" : m.mediaType === "CHART" ? "blue" : "cyan"}>
+                            {formatMediaTypeLabel(m.mediaType)}
+                          </Tag>
+                          <Text type="secondary" style={{ fontSize: 11 }}>第 {m.pageNum} 页</Text>
+                        </div>
+                        {m.imageUrl && (
+                          <Image
+                            src={m.imageUrl}
+                            alt={cleanCaption || formatMediaTypeLabel(m.mediaType)}
+                            fallback={MEDIA_FALLBACK_SVG}
+                            style={{ width: "100%", maxHeight: 150, objectFit: "cover", borderRadius: 6 }}
+                            preview={{ mask: "放大" }}
+                          />
+                        )}
+                        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6 }}>
+                          {cleanCaption || formatMediaTypeLabel(m.mediaType)}
+                        </div>
+                        {parsedTable ? (
+                          <div style={{ marginTop: 8, overflowX: "auto", borderRadius: 8, border: "1px solid #dce7e0" }}>
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                fontSize: 12,
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              <thead>
+                                <tr style={{ background: "#edf5f0" }}>
+                                  {parsedTable.headers.map((col, colIdx) => (
+                                    <th
+                                      key={`h-${colIdx}`}
+                                      style={{
+                                        textAlign: "left",
+                                        padding: "6px 10px",
+                                        color: "#143328",
+                                        fontWeight: 600,
+                                        borderBottom: "1px solid #cfe0d6",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {col}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {parsedTable.rows.map((row, rowIdx) => (
+                                  <tr
+                                    key={`r-${rowIdx}`}
+                                    style={{ background: rowIdx % 2 === 1 ? "#f8fbf9" : "#ffffff" }}
+                                  >
+                                    {row.map((cell, cellIdx) => (
+                                      <td
+                                        key={`c-${rowIdx}-${cellIdx}`}
+                                        style={{
+                                          padding: "6px 10px",
+                                          color: "#334155",
+                                          borderBottom: rowIdx < parsedTable.rows.length - 1 ? "1px solid #e8f0ec" : "none",
+                                          verticalAlign: "top",
+                                        }}
+                                      >
+                                        {cell}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : cleanDesc ? (
+                          <p style={{ fontSize: 12, color: "#475569", marginTop: 4, marginBottom: 4 }}>
+                            {cleanDesc.slice(0, 220)}
+                            {cleanDesc.length > 220 ? "…" : ""}
+                          </p>
+                        ) : null}
+                      </Card>
+                    );
+                  })}
+                </div>
+              </Image.PreviewGroup>
             )}
           </div>
         ) : null}

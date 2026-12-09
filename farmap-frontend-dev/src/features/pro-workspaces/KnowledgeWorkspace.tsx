@@ -38,6 +38,7 @@ import { KnowledgeEntityInspector } from "./knowledge/KnowledgeEntityInspector";
 import { KnowledgeSearchResults } from "./knowledge/KnowledgeSearchResults";
 import { KnowledgeReviewArchive } from "./knowledge/KnowledgeReviewArchive";
 import { UserDocumentsPanel } from "./knowledge/UserDocumentsPanel";
+import { listUserDocuments } from "@/features/copilot/documentUploadService";
 import { PLUM_PHENOLOGY_STAGES, getCurrentPlumStageKey } from "./knowledge/knowledgePrescription";
 import "./knowledge-center.css";
 
@@ -56,16 +57,26 @@ const TOPICS: Topic[] = [
   { key: "action", label: "农事措施", category: "action", query: "农事措施" },
 ];
 
-function statusLabel(status?: string): string {
-  if (status === "READY") return "知识库运行正常";
-  if (status === "DEGRADED") return "知识库部分降级";
+function statusLabel(
+  status?: string,
+  hasLocalDocs?: boolean,
+  userOverlayCount?: number,
+): string {
+  const overlaySuffix =
+    userOverlayCount && userOverlayCount > 0 ? ` · 含个人叠加 ${userOverlayCount} 篇` : "";
+  if (status === "READY") return `混合检索就绪${overlaySuffix}`;
+  if (status === "DEGRADED") {
+    return hasLocalDocs
+      ? `本地混合检索就绪${overlaySuffix}`
+      : "知识库离线降级";
+  }
   if (status === "EMPTY") return "知识库暂无内容";
   return "知识库读取中";
 }
 
 function technicalStatus(status?: string | null): string {
   if (status === "READY") return "正常";
-  if (status === "DEGRADED") return "部分降级";
+  if (status === "DEGRADED") return "本地 BM25 + 多模态就绪（外部向量服务离线）";
   if (status === "EMPTY" || status === "READY_EMPTY") return "暂无内容";
   if (status === "UNAVAILABLE") return "不可用";
   return status ?? "—";
@@ -90,6 +101,7 @@ export default function KnowledgeWorkspace() {
 
   const [graph, setGraph] = useState<BusinessGraph>();
   const [ontologyGraph, setOntologyGraph] = useState<BusinessGraph>();
+  const [userOverlayDocCount, setUserOverlayDocCount] = useState<number>(0);
   const [graphMode, setGraphMode] = useState<"ontology" | "provenance">("ontology");
   const [loading, setLoading] = useState(false);
   const [graphError, setGraphError] = useState<string>();
@@ -131,6 +143,9 @@ export default function KnowledgeWorkspace() {
       });
       const next = buildBusinessGraph(raw, profile?.corpusFolder ?? source?.name);
       setGraph(next);
+      void listUserDocuments({ track: "USER_OVERLAY" })
+        .then((docs) => setUserOverlayDocCount(docs.filter((d) => d.status !== "DELETING" && d.status !== "DELETED").length))
+        .catch(() => setUserOverlayDocCount(0));
       void getAgronomyOntologyGraph(source?.sourceId)
         .then((ontoRaw) => {
           if (ontoRaw && (ontoRaw.nodes?.length ?? 0) > 0) {
@@ -300,21 +315,26 @@ export default function KnowledgeWorkspace() {
     setSearchError(undefined);
   };
 
+  const documentCount = graph?.summary.documentCount;
+  const hasLocalSearchableDocs =
+    (documentCount ?? 0) > 0 || (graph?.summary.productionChunkCount ?? 0) > 0 || userOverlayDocCount > 0;
   const statusTone =
     graph?.status === "READY"
       ? "ready"
       : graph?.status === "DEGRADED"
-        ? "degraded"
+        ? hasLocalSearchableDocs
+          ? "hybrid"
+          : "degraded"
         : graph?.status === "EMPTY"
           ? "empty"
           : "loading";
-  const documentCount = graph?.summary.documentCount;
   const statusContent = (
     <div className="kc-status-popover">
       <strong>知识库索引状态</strong>
       <dl>
         <div><dt>知识来源</dt><dd>{graph?.summary.sourceCount ?? "—"}</dd></div>
-        <div><dt>当前文档</dt><dd>{graph?.summary.documentCount ?? "—"}</dd></div>
+        <div><dt>系统文档</dt><dd>{graph?.summary.documentCount ?? "—"}</dd></div>
+        <div><dt>个人叠加</dt><dd>{userOverlayDocCount} 篇</dd></div>
         <div><dt>知识切片</dt><dd>{graph?.summary.productionChunkCount ?? "—"}</dd></div>
         <div><dt>向量数量</dt><dd>{graph?.summary.productionVectorCount ?? "—"}</dd></div>
         <div><dt>检索状态</dt><dd>{technicalStatus(graph?.raw.retrieval?.status)}</dd></div>
@@ -343,8 +363,8 @@ export default function KnowledgeWorkspace() {
           <Popover content={statusContent} trigger="click" placement="bottomRight">
             <button type="button" className={`kc-status-pill is-${statusTone}`}>
               <i />
-              {statusLabel(graph?.status)}
-              {documentCount !== undefined && documentCount !== null ? ` · ${documentCount} 篇` : ""}
+              {statusLabel(graph?.status, hasLocalSearchableDocs, userOverlayDocCount)}
+              {documentCount !== undefined && documentCount !== null ? ` · 系统 ${documentCount} 篇` : ""}
             </button>
           </Popover>
         </div>

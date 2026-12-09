@@ -34,9 +34,12 @@ class CopilotConversationHistoryTest {
         service.commit(handle, request, routed);
 
         List<CopilotConversationListItem> ownerHistory = service.list(42L, 24);
-        assertEquals(1, ownerHistory.size());
-        assertEquals(ownerConversation.getConversationId(), ownerHistory.get(0).getConversationId());
-        assertTrue(ownerHistory.get(0).getTitle().contains("L-01"));
+        List<CopilotConversationListItem> userChats = ownerHistory.stream()
+                .filter(item -> !CopilotConversationService.isProactiveReminderConversation(item.getConversationId()))
+                .toList();
+        assertEquals(1, userChats.size());
+        assertEquals(ownerConversation.getConversationId(), userChats.get(0).getConversationId());
+        assertTrue(userChats.get(0).getTitle().contains("L-01"));
         assertFalse(ownerHistory.stream().anyMatch(item -> item.getConversationId().equals(otherConversation.getConversationId())));
 
         CopilotConversationView resumed = service.resume(ownerConversation.getConversationId(), 42L);
@@ -60,16 +63,18 @@ class CopilotConversationHistoryTest {
         CopilotConversationService service = new CopilotConversationService(new InMemoryCopilotConversationRepository());
         CopilotConversationSnapshot conversation = service.create(42L);
 
-        for (int index = 0; index < 12; index++) {
+        for (int index = 0; index < 90; index++) {
             service.appendAssistantAnswer(conversation.getConversationId(), 42L,
                     CopilotIntent.KNOWLEDGE_QUERY, "history-trace-" + index, "历史回答 " + index);
         }
 
         CopilotConversationView view = service.resume(conversation.getConversationId(), 42L);
-        assertEquals(10, view.getRecentTurns().size(), "模型上下文仍保持最近窗口");
-        assertEquals(12, view.getHistoryTurns().size(), "历史面板应可查看完整会话");
+        assertEquals(80, view.getRecentTurns().size(), "模型上下文保持最近 80 条安全阀窗口");
+        assertEquals(90, view.getHistoryTurns().size(), "历史面板应可查看完整会话");
         assertEquals("历史回答 0", view.getHistoryTurns().get(0).getMessage());
-        assertEquals("历史回答 11", view.getHistoryTurns().get(11).getMessage());
+        assertEquals("历史回答 89", view.getHistoryTurns().get(89).getMessage());
+        assertEquals("历史回答 10", view.getRecentTurns().get(0).getMessage(), "倒序保留最新 80 条而非留旧丢新");
+        assertEquals("历史回答 89", view.getRecentTurns().get(79).getMessage());
     }
 
     @Test

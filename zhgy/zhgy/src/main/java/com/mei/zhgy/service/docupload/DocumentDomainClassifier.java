@@ -44,6 +44,25 @@ public class DocumentDomainClassifier {
             "巫山脆李", "青脆李", "脆李", "蜂糖李", "李树", "李子", "李袋果病", "李红点病", "李实蜂", "李食蜂"
     );
 
+    private static final List<String> PLUM_EN_TERMS = List.of(
+            "wushan crisp plum", "crisp plum", "prunus salicina", "chinese plum", "plum orchard",
+            "plum tree", "plum fruit", "plum", "monilinia fructicola", "monilinia",
+            "brown rot", "shot-hole", "shot hole", "bacterial spot", "gummosis", "plum sawfly"
+    );
+
+    private static final List<String> AGRI_EN_LEXICON = List.of(
+            "citrus", "orchard", "fungicide", "insecticide", "acaricide", "pesticide", "herbicide",
+            "difenoconazole", "tebuconazole", "pyraclostrobin", "azoxystrobin", "mancozeb",
+            "carbendazim", "thiophanate", "lime sulfur", "bordeaux mixture", "copper hydroxide",
+            "fertilizer", "fertilization", "foliar spray", "fertigation", "phenology", "dormancy",
+            "blossom", "bloom", "petal fall", "fruit set", "fruit cracking", "pre-harvest interval",
+            "pruning", "thinning", "irrigation", "drainage", "soil moisture", "soil ph", "cultivar",
+            "rootstock", "agronomy", "horticulture", "pest management", "disease control", "canopy",
+            "yield", "harvest", "aphid", "spider mite", "fruit borer", "scale insect", "anthracnose",
+            "leaf spot", "leaf blight", "powdery mildew", "canker", "lesion", "foliar",
+            "leaf", "blight", "chlorosis", "pest", "disease", "crop", "fruit tree", "wushan"
+    );
+
     private static final List<String> AGRI_LEXICON = List.of(
             // Phenology
             "物候期", "休眠期", "萌动期", "萌芽期", "露白期", "初花期", "盛花期", "谢花期",
@@ -178,9 +197,34 @@ public class DocumentDomainClassifier {
             for (String t : AGRI_LEXICON) {
                 if (text.contains(t)) agriHits.add(t);
             }
+            String lower = text.toLowerCase(Locale.ROOT);
+            // Tokenize filename separators (_ - / .) into spaces so e.g. "photo_brown_rot_leaf.png" matches "brown rot" + "leaf" (N5)
+            String normalizedEn = lower.replaceAll("[_\\-/\\\\\\.]+", " ");
+            for (String t : PLUM_EN_TERMS) {
+                if (containsEnglishWordOrPhrase(normalizedEn, t) || containsEnglishWordOrPhrase(lower, t)) {
+                    plumHits.add(t);
+                }
+            }
+            for (String t : AGRI_EN_LEXICON) {
+                if (containsEnglishWordOrPhrase(normalizedEn, t) || containsEnglishWordOrPhrase(lower, t)) {
+                    agriHits.add(t);
+                }
+            }
         }
         int score = plumHits.size() * 3 + agriHits.size();
         return new RuleMatch(plumHits, agriHits, score);
+    }
+
+    private boolean containsEnglishWordOrPhrase(String lowerText, String phrase) {
+        int idx = lowerText.indexOf(phrase);
+        while (idx >= 0) {
+            boolean leftOk = idx == 0 || !Character.isLetterOrDigit(lowerText.charAt(idx - 1));
+            int end = idx + phrase.length();
+            boolean rightOk = end >= lowerText.length() || !Character.isLetterOrDigit(lowerText.charAt(end));
+            if (leftOk && rightOk) return true;
+            idx = lowerText.indexOf(phrase, idx + 1);
+        }
+        return false;
     }
 
     private ClassificationResult callSemanticClassifier(String title, String head) {

@@ -112,7 +112,7 @@ public class UserOverlayKnowledgeGraphService {
                             resolvedByName.put(normName(ve.name()), re);
                             if (!re.isSystem()) {
                                 upsertUserOverlayEntityRow(conn, ownerUserId, re, docTitle, "", now);
-                                existingUserEntities.put(normName(re.canonicalName()), new OverlayEntityRef(re.entityId(), re.canonicalName(), re.category()));
+                                existingUserEntities.put(normName(re.canonicalName()), new OverlayEntityRef(re.entityId(), re.canonicalName(), re.category(), re.aliases()));
                                 touchedUserEntityIds.add(re.entityId());
                             }
                         }
@@ -129,7 +129,7 @@ public class UserOverlayKnowledgeGraphService {
                         // Stage 1: match canonical SYSTEM ontology terms (never modify SYSTEM row!)
                         for (var term : systemTerms) {
                             if (matchesAny(hay, term.aliases())) {
-                                ResolvedEntity re = new ResolvedEntity(term.id(), term.label(), term.category(), true);
+                                ResolvedEntity re = new ResolvedEntity(term.id(), term.label(), term.category(), true, term.aliases());
                                 if (matchedIdsInChunk.add(re.entityId())) {
                                     matchedInChunk.add(re);
                                     resolvedByName.putIfAbsent(normName(re.canonicalName()), re);
@@ -142,7 +142,7 @@ public class UserOverlayKnowledgeGraphService {
                             if (existing.canonicalName() != null && !existing.canonicalName().isBlank()
                                     && hay.contains(existing.canonicalName())
                                     && matchedIdsInChunk.add(existing.entityId())) {
-                                ResolvedEntity re = new ResolvedEntity(existing.entityId(), existing.canonicalName(), existing.category(), false);
+                                ResolvedEntity re = new ResolvedEntity(existing.entityId(), existing.canonicalName(), existing.category(), false, existing.aliases());
                                 matchedInChunk.add(re);
                                 resolvedByName.putIfAbsent(normName(re.canonicalName()), re);
                             }
@@ -169,7 +169,7 @@ public class UserOverlayKnowledgeGraphService {
                                 resolvedByName.putIfAbsent(normName(candidate), re);
                                 if (!re.isSystem()) {
                                     upsertUserOverlayEntityRow(conn, ownerUserId, re, docTitle, excerptFor(chunk.content(), candidate), now);
-                                    existingUserEntities.put(normName(re.canonicalName()), new OverlayEntityRef(re.entityId(), re.canonicalName(), re.category()));
+                                    existingUserEntities.put(normName(re.canonicalName()), new OverlayEntityRef(re.entityId(), re.canonicalName(), re.category(), re.aliases()));
                                     touchedUserEntityIds.add(re.entityId());
                                 }
                                 customCap++;
@@ -209,12 +209,12 @@ public class UserOverlayKnowledgeGraphService {
                         if (src == null || tgt == null || src.entityId().equals(tgt.entityId())) continue;
                         if (!src.isSystem()) {
                             upsertUserOverlayEntityRow(conn, ownerUserId, src, docTitle, rel.source() + " " + rel.relation() + " " + rel.target(), now);
-                            existingUserEntities.put(normName(src.canonicalName()), new OverlayEntityRef(src.entityId(), src.canonicalName(), src.category()));
+                            existingUserEntities.put(normName(src.canonicalName()), new OverlayEntityRef(src.entityId(), src.canonicalName(), src.category(), src.aliases()));
                             touchedUserEntityIds.add(src.entityId());
                         }
                         if (!tgt.isSystem()) {
                             upsertUserOverlayEntityRow(conn, ownerUserId, tgt, docTitle, rel.source() + " " + rel.relation() + " " + rel.target(), now);
-                            existingUserEntities.put(normName(tgt.canonicalName()), new OverlayEntityRef(tgt.entityId(), tgt.canonicalName(), tgt.category()));
+                            existingUserEntities.put(normName(tgt.canonicalName()), new OverlayEntityRef(tgt.entityId(), tgt.canonicalName(), tgt.category(), tgt.aliases()));
                             touchedUserEntityIds.add(tgt.entityId());
                         }
                         String label = rel.relation().length() > 32 ? rel.relation().substring(0, 32) : rel.relation();
@@ -434,7 +434,7 @@ public class UserOverlayKnowledgeGraphService {
 
             // 2. Attributions enriching SYSTEM entities (never mutates SYSTEM rows!)
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT a.entity_id, a.doc_title, a.excerpt "
+                    "SELECT a.entity_id, a.doc_title, a.excerpt, a.chunk_id "
                             + "FROM kg_entity_chunk_attr a JOIN user_documents d ON a.doc_id = d.doc_id "
                             + "WHERE a.scope = 'USER_OVERLAY' AND a.owner_user_id = ? AND d.status NOT IN ('DELETING','DELETED') "
                             + "ORDER BY a.created_at DESC LIMIT 300")) {
@@ -443,11 +443,16 @@ public class UserOverlayKnowledgeGraphService {
                     while (rs.next()) {
                         String eid = rs.getString("entity_id");
                         String title = safeStr(rs.getString("doc_title"));
-                        String excerpt = safeStr(rs.getString("excerpt"));
+                        String chunkId = safeStr(rs.getString("chunk_id"));
+                        String excerpt = sanitizeMediaExcerpt(safeStr(rs.getString("excerpt")), title);
+                        boolean isMediaDesc = chunkId.startsWith("med-");
                         SystemEntityEnrichment enr = enrichments.computeIfAbsent(eid, k -> new SystemEntityEnrichment());
                         enr.chunkCount++;
                         if (!title.isEmpty()) enr.docTitles.add(title);
-                        if (enr.excerpt.isEmpty() && !excerpt.isEmpty()) enr.excerpt = excerpt;
+                        if (!excerpt.isEmpty() && (enr.excerpt.isEmpty() || (enr.excerptFromMedia && !isMediaDesc))) {
+                            enr.excerpt = excerpt;
+                            enr.excerptFromMedia = isMediaDesc;
+                        }
                     }
                 }
             }
@@ -466,14 +471,18 @@ public class UserOverlayKnowledgeGraphService {
                     while (rs.next()) {
                         String eid = rs.getString("entity_id");
                         String cosKey = rs.getString("cos_key");
+                        String docTitle = safeStr(rs.getString("file_name"));
+                        String cleanCaption = sanitizeMediaExcerpt(safeStr(rs.getString("caption_text")), docTitle);
+                        String cleanDesc = sanitizeMediaExcerpt(safeStr(rs.getString("detailed_description")), docTitle);
                         Map<String, Object> m = new LinkedHashMap<>();
                         m.put("mediaId", rs.getString("media_id"));
                         m.put("docId", rs.getString("doc_id"));
-                        m.put("docTitle", rs.getString("file_name"));
+                        m.put("docTitle", docTitle);
                         m.put("mediaType", rs.getString("media_type"));
                         m.put("pageNum", rs.getInt("page_num"));
-                        m.put("captionText", safeStr(rs.getString("caption_text")));
-                        m.put("detailedDescription", truncate(safeStr(rs.getString("detailed_description")), 240));
+                        m.put("caption", cleanCaption);
+                        m.put("captionText", cleanCaption);
+                        m.put("detailedDescription", truncate(cleanDesc, 240));
                         m.put("bboxJson", rs.getString("bbox_json"));
                         m.put("imageUrl", (cosKey != null && !cosKey.isBlank() && cosStorage != null)
                                 ? cosStorage.generateSignedGetUrl(cosKey, Duration.ofMinutes(45)) : null);
@@ -560,6 +569,151 @@ public class UserOverlayKnowledgeGraphService {
         return rels;
     }
 
+    /**
+     * Cross-language (CN <-> EN) overlay KG expansion for both text-driven and image-driven queries (P1 #7).
+     * Resolves matching entities via bilingual canonical aliases, user overlay entity names/aliases,
+     * retrieved USER_OVERLAY document attributions, and matched media links, then returns 1-hop overlay
+     * relations and entity-document supplement entries.
+     */
+    public List<Map<String, Object>> expandOverlayForQueryAndDocs(
+            Long ownerUserId,
+            String query,
+            java.util.Collection<String> matchedDocIds,
+            java.util.Collection<String> matchedMediaIds) {
+        if (dataSource == null || ownerUserId == null || ownerUserId <= 0) return List.of();
+        schema.ensureSchema();
+        List<Map<String, Object>> out = new ArrayList<>();
+        Set<String> dedupKeys = new LinkedHashSet<>();
+
+        try (Connection conn = dataSource.getConnection()) {
+            Set<String> seedEntityIds = new LinkedHashSet<>();
+            Map<String, String> labels = new LinkedHashMap<>();
+            List<AgronomyOntologyGraphService.CanonicalTerm> systemTerms = AgronomyOntologyGraphService.canonicalTerms();
+            for (var t : systemTerms) labels.put(t.id(), t.label());
+
+            Map<String, OverlayEntityRef> userEntities = loadUserOverlayEntities(conn, ownerUserId);
+            for (var ref : userEntities.values()) labels.put(ref.entityId(), ref.canonicalName());
+
+            // 1. Seed from query matching bilingual canonical terms & user overlay entities/aliases
+            if (query != null && !query.isBlank()) {
+                for (var t : systemTerms) {
+                    if (matchesAny(query, t.aliases())) {
+                        seedEntityIds.add(t.id());
+                    }
+                }
+                String lowerQuery = query.toLowerCase(Locale.ROOT);
+                for (var ref : userEntities.values()) {
+                    if (ref.canonicalName() != null && lowerQuery.contains(ref.canonicalName().toLowerCase(Locale.ROOT))) {
+                        seedEntityIds.add(ref.entityId());
+                        continue;
+                    }
+                    for (String al : ref.aliases()) {
+                        if (al != null && al.length() >= 2 && lowerQuery.contains(al.toLowerCase(Locale.ROOT))) {
+                            seedEntityIds.add(ref.entityId());
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Seed from retrieved USER_OVERLAY media links
+            if (matchedMediaIds != null && !matchedMediaIds.isEmpty()) {
+                for (String mid : matchedMediaIds) {
+                    if (mid == null || mid.isBlank()) continue;
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT DISTINCT entity_id FROM kg_entity_media_links WHERE owner_user_id = ? AND scope = 'USER_OVERLAY' AND media_id = ?")) {
+                        ps.setLong(1, ownerUserId);
+                        ps.setString(2, mid);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) seedEntityIds.add(rs.getString(1));
+                        }
+                    }
+                }
+            }
+
+            // 3. Seed from retrieved USER_OVERLAY documents' entity attributions
+            if (matchedDocIds != null && !matchedDocIds.isEmpty()) {
+                for (String docId : matchedDocIds) {
+                    if (docId == null || docId.isBlank()) continue;
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT DISTINCT entity_id FROM kg_entity_chunk_attr WHERE owner_user_id = ? AND scope = 'USER_OVERLAY' AND doc_id = ? LIMIT 8")) {
+                        ps.setLong(1, ownerUserId);
+                        ps.setString(2, docId);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) seedEntityIds.add(rs.getString(1));
+                        }
+                    }
+                }
+            }
+
+            if (seedEntityIds.isEmpty()) return List.of();
+
+            // 4. Expand 1-hop USER_OVERLAY edges around seed entities
+            for (String eid : seedEntityIds) {
+                if (out.size() >= 12) break;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT source_entity_id, target_entity_id, relation_label, weight FROM kg_edges "
+                                + "WHERE owner_user_id = ? AND scope = 'USER_OVERLAY' AND invalid_at IS NULL "
+                                + "AND (source_entity_id = ? OR target_entity_id = ?) ORDER BY weight DESC LIMIT 6")) {
+                    ps.setLong(1, ownerUserId);
+                    ps.setString(2, eid);
+                    ps.setString(3, eid);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next() && out.size() < 12) {
+                            String s = rs.getString("source_entity_id");
+                            String t = rs.getString("target_entity_id");
+                            String r = rs.getString("relation_label");
+                            String key = s + "|" + r + "|" + t;
+                            if (!dedupKeys.add(key)) continue;
+                            Map<String, Object> edge = new LinkedHashMap<>();
+                            edge.put("fromId", s);
+                            edge.put("fromLabel", labels.getOrDefault(s, s));
+                            edge.put("relation", r);
+                            edge.put("toId", t);
+                            edge.put("toLabel", labels.getOrDefault(t, t));
+                            edge.put("weight", rs.getInt("weight"));
+                            edge.put("scope", SCOPE_USER_OVERLAY);
+                            out.add(edge);
+                        }
+                    }
+                }
+            }
+
+            // 5. If user overlay has entity attributions without co-occurrence edges yet, emit entity-doc supplement links
+            if (out.isEmpty()) {
+                for (String eid : seedEntityIds) {
+                    if (out.size() >= 6) break;
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT doc_id, doc_title, excerpt FROM kg_entity_chunk_attr "
+                                    + "WHERE owner_user_id = ? AND scope = 'USER_OVERLAY' AND entity_id = ? "
+                                    + "ORDER BY created_at DESC LIMIT 2")) {
+                        ps.setLong(1, ownerUserId);
+                        ps.setString(2, eid);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next() && out.size() < 6) {
+                                String docTitle = safeStr(rs.getString("doc_title"));
+                                String key = eid + "|doc|" + docTitle;
+                                if (!dedupKeys.add(key)) continue;
+                                Map<String, Object> item = new LinkedHashMap<>();
+                                item.put("fromId", eid);
+                                item.put("fromLabel", labels.getOrDefault(eid, eid));
+                                item.put("relation", "文档补充依据");
+                                item.put("toId", rs.getString("doc_id"));
+                                item.put("toLabel", docTitle);
+                                item.put("excerpt", truncate(safeStr(rs.getString("excerpt")), 140));
+                                item.put("scope", SCOPE_USER_OVERLAY);
+                                out.add(item);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("expandOverlayForQueryAndDocs failed: {}", ex.getMessage());
+        }
+        return out;
+    }
+
     // ==================== Helpers ====================
 
     private ResolvedEntity resolveEntity3Stage(
@@ -573,37 +727,67 @@ public class UserOverlayKnowledgeGraphService {
         String norm = normName(clean);
         if (norm.length() < 2) return null;
 
-        // Stage 1: match canonical SYSTEM entity -> reuse exact SYSTEM entity_id
+        // Build bilingual candidate fragments from e.g. "李小食心虫 (Plum Fruit Moth)" or "Brown Rot / 褐腐病"
+        List<String> variants = splitBilingualVariants(clean);
+
+        // Stage 1: match canonical SYSTEM entity (CN + EN + Latin aliases) -> reuse exact SYSTEM entity_id
         for (var term : systemTerms) {
-            if (normName(term.label()).equals(norm)) {
-                return new ResolvedEntity(term.id(), term.label(), term.category(), true);
-            }
-            for (String alias : term.aliases()) {
-                if (normName(alias).equals(norm)) {
-                    return new ResolvedEntity(term.id(), term.label(), term.category(), true);
+            String termNorm = normName(term.label());
+            for (String v : variants) {
+                String vn = normName(v);
+                if (vn.equals(termNorm)) {
+                    return new ResolvedEntity(term.id(), term.label(), term.category(), true, variants);
+                }
+                for (String alias : term.aliases()) {
+                    String an = normName(alias);
+                    if (vn.equals(an) || (an.length() >= 4 && vn.contains(an))) {
+                        return new ResolvedEntity(term.id(), term.label(), term.category(), true, variants);
+                    }
                 }
             }
         }
-        // Stage 2: match user's existing USER_OVERLAY entity
-        OverlayEntityRef existing = existingUserEntities.get(norm);
-        if (existing != null) {
-            return new ResolvedEntity(existing.entityId(), existing.canonicalName(), existing.category(), false);
+        // Stage 2: match user's existing USER_OVERLAY entity (canonical name or bilingual alias)
+        for (String v : variants) {
+            OverlayEntityRef existing = existingUserEntities.get(normName(v));
+            if (existing != null) {
+                return new ResolvedEntity(existing.entityId(), existing.canonicalName(), existing.category(), false, variants);
+            }
         }
-        // Stage 3: allocate deterministic USER_OVERLAY entity_id
+        // Stage 3: allocate deterministic USER_OVERLAY entity_id preserving bilingual aliases
         String cat = (category == null || category.isBlank()) ? "source" : category;
         String eid = "usr-onto-" + ownerUserId + "-" + shortHash(norm);
-        return new ResolvedEntity(eid, clean, cat, false);
+        return new ResolvedEntity(eid, clean, cat, false, variants);
+    }
+
+    private List<String> splitBilingualVariants(String raw) {
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        if (raw == null || raw.isBlank()) return List.of();
+        set.add(raw.trim());
+        // Split on parentheses, slashes, pipes: "李小食心虫 (Plum Fruit Moth)" -> ["李小食心虫", "Plum Fruit Moth"]
+        String[] parts = raw.split("[\\(\\)（）/／|]+");
+        for (String p : parts) {
+            String t = p.trim();
+            if (t.length() >= 2) set.add(t);
+        }
+        return new ArrayList<>(set);
     }
 
     private Map<String, OverlayEntityRef> loadUserOverlayEntities(Connection conn, Long ownerUserId) throws Exception {
         Map<String, OverlayEntityRef> map = new LinkedHashMap<>();
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT entity_id, canonical_name, category FROM kg_entities WHERE scope = 'USER_OVERLAY' AND owner_user_id = ? AND invalid_at IS NULL")) {
+                "SELECT entity_id, canonical_name, category, aliases_json FROM kg_entities WHERE scope = 'USER_OVERLAY' AND owner_user_id = ? AND invalid_at IS NULL")) {
             ps.setLong(1, ownerUserId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String name = rs.getString("canonical_name");
-                    map.put(normName(name), new OverlayEntityRef(rs.getString("entity_id"), name, rs.getString("category")));
+                    List<String> aliases = parseStringList(rs.getString("aliases_json"));
+                    OverlayEntityRef ref = new OverlayEntityRef(rs.getString("entity_id"), name, rs.getString("category"), aliases);
+                    map.put(normName(name), ref);
+                    for (String al : aliases) {
+                        if (al != null && al.trim().length() >= 2) {
+                            map.putIfAbsent(normName(al), ref);
+                        }
+                    }
                 }
             }
         }
@@ -617,19 +801,21 @@ public class UserOverlayKnowledgeGraphService {
                 "SELECT COUNT(*) FROM kg_entities WHERE scope = 'USER_OVERLAY' AND owner_user_id = ? AND entity_id = ?",
                 ownerUserId, entity.entityId()) > 0;
         if (!exists) {
+            List<String> aliasList = entity.aliases() == null ? List.of() : entity.aliases();
             try (PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO kg_entities (row_id, entity_id, scope, owner_user_id, canonical_name, category, aliases_json, summary, excerpt, chunk_count, doc_count, source_docs_json, created_at, updated_at) "
-                            + "VALUES (?, ?, 'USER_OVERLAY', ?, ?, ?, '[]', ?, ?, 1, 1, ?, ?, ?)")) {
+                            + "VALUES (?, ?, 'USER_OVERLAY', ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)")) {
                 ps.setString(1, rowId);
                 ps.setString(2, entity.entityId());
                 ps.setLong(3, ownerUserId);
                 ps.setString(4, entity.canonicalName());
                 ps.setString(5, entity.category());
-                ps.setString(6, "用户农事文档叠加实体 · 源自《" + safeStr(docTitle) + "》");
-                ps.setString(7, truncate(excerpt, 300));
-                ps.setString(8, mapper.writeValueAsString(docTitle == null ? List.of() : List.of(docTitle)));
-                ps.setTimestamp(9, Timestamp.from(now));
+                ps.setString(6, mapper.writeValueAsString(aliasList));
+                ps.setString(7, "用户农事文档叠加实体 · 源自《" + safeStr(docTitle) + "》");
+                ps.setString(8, truncate(excerpt, 300));
+                ps.setString(9, mapper.writeValueAsString(docTitle == null ? List.of() : List.of(docTitle)));
                 ps.setTimestamp(10, Timestamp.from(now));
+                ps.setTimestamp(11, Timestamp.from(now));
                 ps.executeUpdate();
             }
         }
@@ -792,8 +978,9 @@ public class UserOverlayKnowledgeGraphService {
 
     private boolean matchesAny(String text, List<String> aliases) {
         if (text == null || aliases == null) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
         for (String a : aliases) {
-            if (a != null && !a.isBlank() && text.contains(a)) return true;
+            if (a != null && !a.isBlank() && lower.contains(a.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
     }
@@ -813,12 +1000,23 @@ public class UserOverlayKnowledgeGraphService {
 
     private String excerptFor(String content, String needle) {
         if (content == null || content.isBlank()) return "";
-        String clean = content.replaceAll("\\s+", " ").trim();
+        String clean = sanitizeMediaExcerpt(content.replaceAll("\\s+", " ").trim(), "");
         int idx = needle == null ? -1 : clean.indexOf(needle);
         if (idx < 0) return truncate(clean, 140);
         int start = Math.max(0, idx - 30);
         int end = Math.min(clean.length(), idx + 110);
         return clean.substring(start, end);
+    }
+
+    private String sanitizeMediaExcerpt(String raw, String docTitle) {
+        if (raw == null || raw.isBlank()) return "";
+        String s = raw.replaceAll("^\\[(?:PHOTO|CHART|DIAGRAM|TABLE)\\s*·\\s*第\\d+页\\]\\s*", "").trim();
+        if (docTitle != null && !docTitle.isBlank()) {
+            String escaped = Pattern.quote(docTitle);
+            s = s.replaceAll("《" + escaped + "》[：:\\s]*《?" + escaped + "》?", "《" + docTitle + "》");
+            s = s.replaceAll("(?:" + escaped + "\\s*){2,}", docTitle + " ");
+        }
+        return s.replaceAll("\\s+", " ").trim();
     }
 
     private String normName(String s) {
@@ -848,8 +1046,8 @@ public class UserOverlayKnowledgeGraphService {
     private String safeStr(String s) { return s == null ? "" : s.trim(); }
     private String truncate(String s, int max) { return s == null ? "" : (s.length() <= max ? s : s.substring(0, max)); }
 
-    private record OverlayEntityRef(String entityId, String canonicalName, String category) {}
-    private record ResolvedEntity(String entityId, String canonicalName, String category, boolean isSystem) {}
+    private record OverlayEntityRef(String entityId, String canonicalName, String category, List<String> aliases) {}
+    private record ResolvedEntity(String entityId, String canonicalName, String category, boolean isSystem, List<String> aliases) {}
 
     public record ChunkInput(String chunkId, int pageNum, String content) {}
     public record MediaInput(String mediaId, String mediaType, String caption, String description) {}
@@ -860,6 +1058,7 @@ public class UserOverlayKnowledgeGraphService {
         public int chunkCount = 0;
         public final LinkedHashSet<String> docTitles = new LinkedHashSet<>();
         public String excerpt = "";
+        public boolean excerptFromMedia = false;
     }
 
     public record UserOverlayGraphData(

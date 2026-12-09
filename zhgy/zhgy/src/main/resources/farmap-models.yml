@@ -157,8 +157,8 @@ farmap:
       mode: ${RAG_GENERATION_MODE:qwen}
       evidence-synthesis-enabled: ${FARMAP_EVIDENCE_SYNTHESIS_ENABLED:false}
       global-max-output-tokens: ${FARMAP_AI_GLOBAL_MAX_OUTPUT_TOKENS:8192}
-      copilot-max-output-tokens: ${FARMAP_COPILOT_MAX_OUTPUT_TOKENS:2048}
-      diagnosis-max-output-tokens: ${FARMAP_DIAGNOSIS_MAX_OUTPUT_TOKENS:3072}
+      copilot-max-output-tokens: ${FARMAP_COPILOT_MAX_OUTPUT_TOKENS:5500}
+      diagnosis-max-output-tokens: ${FARMAP_DIAGNOSIS_MAX_OUTPUT_TOKENS:5500}
     local-vision:
       enabled: ${FARMAP_LOCAL_VISION_ENABLED:true}
     legacy-java-clip:

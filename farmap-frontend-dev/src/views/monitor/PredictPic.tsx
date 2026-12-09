@@ -25,7 +25,7 @@ export default function PredictPic() {
         type="info"
         showIcon
         icon={<RobotOutlined />}
-        message="图像分析统一由 FarMap Agent 完成"
+        title="图像分析统一由 FarMap Agent 完成"
         description="Agent 会把现场图片与当前农场、地块、摄像头、物候、天气和知识库一起分析，并保留证据与不确定性。"
       />
 

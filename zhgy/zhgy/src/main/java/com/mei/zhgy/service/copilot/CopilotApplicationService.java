@@ -289,23 +289,35 @@ public class CopilotApplicationService {
                 var key = "continue".equals(command.operation()) && userTurn != null
                         ? continuationKey(view, userId, userTurn.getTurnId()) : null;
                 PiTurn turn = new PiTurn(continuationGrounding.read(key));
+                CopilotCitationNormalizer continueNormalizer = new CopilotCitationNormalizer(
+                        turn.evidence,
+                        citation -> emitToolCitationQuietly(emitter, citation),
+                        (prefix, docId) -> controlUi.telemetry.recordCitationOrigin(prefix, docId));
+                turn.citationNormalizer = continueNormalizer;
                 PiAgentRuntime.Result result = piRuntime.control(piSession(userId, conversationId), view.getContextVersion(),
                         command.operation(), command.message(), delta -> {
                             if (!delta.isEmpty()) controlUi.telemetry.token();
-                            if (allowUngrounded) streamDelta(emitter, delta);
+                            if (allowUngrounded) {
+                                String cleanDelta = continueNormalizer.processDelta(delta);
+                                if (!cleanDelta.isEmpty()) streamDelta(emitter, cleanDelta);
+                            }
                         },
                         event -> streamPiEvent(emitter, event),
                         observation -> {
                             observePiTool(emitter, userTurn == null ? null : userTurn.getMessage(), turn, observation);
                             continuationGrounding.remember(key, turn.grounding());
                         });
+                if (allowUngrounded && "completed".equals(result.status())) {
+                    String tail = continueNormalizer.flush();
+                    if (!tail.isEmpty()) streamDelta(emitter, tail);
+                }
                 if ("completed".equals(result.status())) continuationGrounding.clear(key);
                 else if ("aborted".equals(result.status())) continuationGrounding.remember(key, turn.grounding());
                 if (queuedInput) conversations.recordActivity(conversationId, userId, Map.of("type", "input", "requestId", controlId,
                         "operation", command.operation(), "status", "delivered", "at", Instant.now().toString()));
                 boolean approval = false;
                 if ("continue".equals(command.operation()) && "completed".equals(result.status()) && !safe(result.text()).isBlank()) {
-                    String answer = finalAnswer(result.text());
+                    String answer = finalAnswer(continueNormalizer.normalizeFullText(result.text()));
                     if (!allowUngrounded) {
                         if (!turn.grounded()) answer = "当前没有取得可验证的地块或农业知识依据。请重新发送需要查询的问题。";
                         streamDelta(emitter, answer);
@@ -1780,7 +1792,9 @@ public class CopilotApplicationService {
         }
         String activeSessionId = request.getConversationId();
         List<Map<String, Object>> sessionDocsEnv = List.of();
+        List<Map<String, Object>> userOverlayDocsEnv = List.of();
         if (userDocIngestion != null && userId != null) {
+            userOverlayDocsEnv = userDocIngestion.listActiveOverlayDocumentSummaries(userId);
             if (activeSessionId != null && !activeSessionId.isBlank()) {
                 sessionDocsEnv = userDocIngestion.listActiveSessionDocumentSummaries(userId, activeSessionId);
                 if (userDocIngestion.hasActiveSessionDocuments(userId, activeSessionId)) {
@@ -1801,12 +1815,14 @@ public class CopilotApplicationService {
             message = bound(message, 4000) + "\n页面回传的命令结果：\n" + commandReport;
         }
         boolean pureNonAgriSessionTurn = sessionDocsEnv.stream().anyMatch(d -> "SESSION_ONLY".equals(d.get("track")))
-                && !containsAny(message, "脆李", "果园", "地块", "打药", "施药", "病害", "虫害", "物候", "采收", "施肥", "清园", "天气", "摄像头");
+                && !containsAny(message, "脆李", "果园", "地块", "打药", "施药", "病害", "虫害", "物候", "采收", "施肥", "清园", "天气", "摄像头", "农事", "指南");
         Map<String, Object> livePolicySummary = pureNonAgriSessionTurn ? null : buildLivePolicySummary(scope, facts, userId);
         List<Map<String, Object>> activeMemoriesEnv = pureNonAgriSessionTurn ? List.of() : activeMemoriesForEnvironment(scope, request.getPageContext(), userId);
+        String conversationSummaryEnv = view == null ? null : view.getSummary();
         String environment = harness.environment(LocalDate.now(COPILOT_ZONE).toString(), scope, facts.cropLabel(),
                 facts.growthStage(), orchardProfile(scope, userId), trustedImageUrls(request.getImageUrls()), request.getMessage(),
-                allowUngrounded, drafting, commandReport != null, livePolicySummary, activeMemoriesEnv, sessionDocsEnv);
+                allowUngrounded, drafting, commandReport != null, livePolicySummary, activeMemoriesEnv, sessionDocsEnv,
+                userOverlayDocsEnv, conversationSummaryEnv);
         boolean liveChat = view != null && emitter != null;
         String session = liveChat ? piSession(userId, view.getConversationId()) : userId + ":request:" + java.util.UUID.randomUUID();
         String scopeKey = java.util.stream.Stream.of(scope.getFarmId(), scope.getFieldId(), facts.crop(), facts.growthStage())
@@ -1814,15 +1830,32 @@ public class CopilotApplicationService {
                         safe(value).getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                 .collect(java.util.stream.Collectors.joining("."));
         UiStream ui = requestUiStreams.get(request);
-        if (ui != null) ui.telemetry.mode(drafting ? "PI_DRAFT" : "PI_CHAT");
+        if (ui != null) {
+            ui.telemetry.mode(drafting ? "PI_DRAFT" : "PI_CHAT");
+            int estInput = CopilotContextAssembler.estimateTokens(AgriculturalAgentHarness.SYSTEM_PROMPT)
+                    + CopilotContextAssembler.estimateTokens(environment)
+                    + CopilotContextAssembler.estimateTokens(message)
+                    + aligned.history().stream().mapToInt(h -> CopilotContextAssembler.estimateTokens(h.text())).sum();
+            ui.telemetry.tokenEstimates(estInput, null);
+        }
         boolean liveText = !drafting && (allowUngrounded || commandReport != null);
+        CopilotCitationNormalizer citationNormalizer = new CopilotCitationNormalizer(
+                turn.evidence,
+                citation -> emitToolCitationQuietly(emitter, citation),
+                (prefix, docId) -> { if (ui != null) ui.telemetry.recordCitationOrigin(prefix, docId); });
+        citationNormalizer.registerDocumentSummaries(userOverlayDocsEnv, "USER_OVERLAY");
+        citationNormalizer.registerDocumentSummaries(sessionDocsEnv, "SESSION_ONLY");
+        turn.citationNormalizer = citationNormalizer;
         var groundingKey = liveChat ? continuationKey(view, userId, routed.getTurnId()) : null;
         PiAgentRuntime.Result result = piRuntime.run(session, liveChat ? view.getContextVersion() : null, scopeKey,
                 message, AgriculturalAgentHarness.SYSTEM_PROMPT, environment, liveChat ? routed.getTurnId() : null,
                 liveChat ? aligned.lastCompletedTurnId() : null, aligned.history(), tools,
                 emitter == null ? null : delta -> {
                     if (ui != null && !delta.isEmpty()) ui.telemetry.token();
-                    if (liveText) streamDelta(emitter, delta);
+                    if (liveText) {
+                        String cleanDelta = citationNormalizer.processDelta(delta);
+                        if (!cleanDelta.isEmpty()) streamDelta(emitter, cleanDelta);
+                    }
                 },
                 emitter == null ? null : event -> streamPiEvent(emitter, event),
                 observation -> {
@@ -1833,8 +1866,14 @@ public class CopilotApplicationService {
             continuationGrounding.remember(groundingKey, turn.grounding());
             throw new PiTurnAborted();
         }
+        if (liveText && emitter != null) {
+            String tail = citationNormalizer.flush();
+            if (!tail.isEmpty()) streamDelta(emitter, tail);
+        }
         continuationGrounding.clear(groundingKey);
-        return finalAnswer(result.text());
+        String out = finalAnswer(citationNormalizer.normalizeFullText(result.text()));
+        if (ui != null) ui.telemetry.recordAnswerMetrics(out);
+        return out;
     }
 
     private CopilotContinuationGrounding.Key continuationKey(CopilotConversationView view, Long userId, String turnId) {
@@ -1852,6 +1891,7 @@ public class CopilotApplicationService {
     }
 
     private PiAgentRuntime.ReadTool memoryProposalTool(CopilotChatRequest request, String turnId, CopilotStableContext active, Long actor) {
+        final java.util.concurrent.atomic.AtomicInteger rejectedAttempts = new java.util.concurrent.atomic.AtomicInteger(0);
         return AgriculturalToolRegistry.memoryProposal(
                 args -> {
                     String rawVal = args.text("value");
@@ -1861,42 +1901,94 @@ public class CopilotApplicationService {
                         err.put("status", "REJECTED_BY_SAFETY_POLICY");
                         err.put("reasonCode", "PESTICIDE_DOSAGE_NOT_MEMORY");
                         err.put("uiCardCreated", false);
+                        err.put("retryAllowed", false);
                         err.put("message", "安全红线拦截：农药稀释倍数、配比或亩用量不得写入长期记忆。");
                         err.put("assistantInstruction", "未生成任何确认卡片；请勿引导用户点击确认，也勿在未核验农药登记标签前折算商业制剂用量。");
                         return new ToolReply(err, null, true);
                     }
                     if (!isDisclosedProfileValue(request.getMessage(), rawVal)) {
-                        return ToolReply.error("PROFILE_VALUE_NOT_DISCLOSED");
+                        int attempts = rejectedAttempts.incrementAndGet();
+                        var note = new LinkedHashMap<String, Object>();
+                        note.put("status", "SESSION_PREMISE_ONLY");
+                        note.put("persistedToLongTermDb", false);
+                        note.put("uiCardCreated", false);
+                        note.put("retryAllowed", false);
+                        note.put("attemptsThisTurn", attempts);
+                        note.put("message", "该信息暂未写入长期果园数据库（仅作为当前会话的临时前提继续沿用）。");
+                        note.put("assistantInstruction", "切勿把本结果误解为“用户从未说过”或推翻前文已确认的计划/前提；严禁在回复正文中输出任何英文错误码，也严禁在本轮继续重试 propose_memory_update。");
+                        return new ToolReply(note, null, false);
                     }
-                    ToolScope scope = authorizeToolScope(active, null, null, "FIELD".equals(args.text("scope")), actor);
-                    if (scope.farmId() == null || ("FIELD".equals(args.text("scope")) && scope.fieldId() == null)) {
-                        return ToolReply.error("PROFILE_SCOPE_REQUIRED");
+                    String requestedScope = args.text("scope");
+                    ToolScope scope = authorizeToolScope(active, null, null, "FIELD".equalsIgnoreCase(requestedScope), actor);
+                    Integer effectiveFarmId = scope.farmId();
+                    String effectiveFieldId = "FIELD".equalsIgnoreCase(requestedScope) ? scope.fieldId() : null;
+                    if (effectiveFarmId == null && farmFieldService != null && !"USER".equalsIgnoreCase(requestedScope)) {
+                        try {
+                            var farms = farmFieldService.accessibleFarms(actor);
+                            if (farms != null && !farms.isEmpty() && farms.get(0) != null) {
+                                effectiveFarmId = farms.get(0).getId();
+                            }
+                        } catch (RuntimeException ignored) { /* fall back to USER-level constraint below */ }
                     }
-                    var proposal = memoryProposals.propose(actor, scope.farmId().toString(), scope.fieldId(),
-                            args.text("key"), rawVal, request.getConversationId(), turnId);
-                    return new ToolReply(Map.of("status", "PENDING_CONFIRMATION", "proposalId", proposal.proposalId(), "uiBlockEmitted", true),
-                            Map.of("componentType", "MemoryProposalCard", "title", "确认保存果园资料", "status", "needs-input",
-                                    "blockKey", proposal.proposalId(), "data", Map.of("memoryProposal", proposal)), false);
+                    CopilotMemoryProposalService.ProposalView proposal;
+                    if (effectiveFarmId != null && !"USER".equalsIgnoreCase(requestedScope)) {
+                        // When no field is bound, gracefully downgrade FIELD -> FARM level instead of failing
+                        proposal = memoryProposals.propose(actor, effectiveFarmId.toString(), effectiveFieldId,
+                                args.text("key"), rawVal, request.getConversationId(), turnId);
+                    } else {
+                        // Unbound farm/field: persist as USER-scoped orchard constraint proposal
+                        proposal = memoryProposals.proposeExtracted(
+                                actor, CopilotMemoryScope.USER, null, null,
+                                CopilotMemoryType.USER_PREFERENCE, args.text("key"), rawVal,
+                                CopilotMemoryProposalService.ACTION_ADD, null,
+                                bound(request.getMessage(), 200), null, request.getConversationId(), turnId);
+                    }
+                    return new ToolReply(Map.of(
+                            "status", "PENDING_CONFIRMATION",
+                            "proposalId", proposal.proposalId(),
+                            "resolvedScope", effectiveFieldId != null ? "FIELD" : (effectiveFarmId != null ? "FARM" : "USER"),
+                            "uiBlockEmitted", true
+                    ), Map.of("componentType", "MemoryProposalCard", "title", "确认保存果园资料", "status", "needs-input",
+                            "blockKey", proposal.proposalId(), "data", Map.of("memoryProposal", proposal)), false);
                 });
     }
 
     static boolean isDisclosedProfileValue(String question, String value) {
+        String rawTrimmed = value == null ? "" : value.trim();
         String original = CopilotQueryNormalizer.compactForMatching(question);
         String candidate = CopilotQueryNormalizer.compactForMatching(value);
         if (candidate.isEmpty()) return false;
-        if (!candidate.matches("\\d+(?:\\.\\d+)?")) {
+        if (!rawTrimmed.matches("\\d+(?:\\.\\d+)?")) {
             if (original.contains(candidate)) return true;
-            // Normalize ISO dates (YYYY-MM-DD / YYYY/M/D) against Chinese date expressions (YYYY年M月D日 / M月D日)
-            String normOrig = normalizeDateTokens(original);
-            String normCand = normalizeDateTokens(candidate);
+            // Normalize ISO dates (YYYY-MM-DD / YYYY/M/D) against Chinese date expressions BEFORE stripping punctuation!
+            String normOrig = normalizeDateTokens(question == null ? "" : question.toLowerCase(Locale.ROOT).replaceAll("\\s+", ""));
+            String normCand = normalizeDateTokens(value == null ? "" : value.toLowerCase(Locale.ROOT).replaceAll("\\s+", ""));
             if (!normCand.isEmpty() && normOrig.contains(normCand)) return true;
-            // Compound values (e.g. "2026-11-25 石硫合剂"): verify all date/numeric & core Chinese tokens appear in question
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}-\\d{1,2}|[\\p{IsHan}]{2,}|\\d+(?:\\.\\d+)?").matcher(normCand);
+            // Strip common conversational & slot-label wrapper words before matching candidate tokens
+            String strippedCand = normCand.replaceAll("(?:计划|预计|拟于|大约|左右|准备|前后|采摘计划|采收计划|采收窗口|预计采收|预计采摘|采收|采摘|日期|时间)", "");
+            if (!strippedCand.isEmpty() && normOrig.contains(strippedCand)) return true;
+            // Compound values (e.g. "2026-06-15 预计采收" vs "6月15日采摘"): verify date/numeric anchors & core tokens
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}-\\d{1,2}|[\\p{IsHan}]{2,}|\\d+(?:\\.\\d+)?").matcher(strippedCand.isEmpty() ? normCand : strippedCand);
             int total = 0, matched = 0;
+            int anchorTotal = 0, anchorMatched = 0;
             while (m.find()) {
                 total++;
                 String tok = m.group();
-                if (normOrig.contains(tok)) matched++;
+                boolean isNumericOrDate = tok.matches(".*\\d.*");
+                if (isNumericOrDate) anchorTotal++;
+                boolean hit = normOrig.contains(tok);
+                // Allow YYYY-M-D to match M-D when user wrote "6月15日" without explicit year
+                if (!hit && tok.matches("\\d{4}-\\d{1,2}-\\d{1,2}")) {
+                    String monthDay = tok.substring(tok.indexOf('-') + 1);
+                    hit = normOrig.contains(monthDay);
+                }
+                if (hit) {
+                    matched++;
+                    if (isNumericOrDate) anchorMatched++;
+                }
+            }
+            if (anchorTotal > 0) {
+                return anchorMatched == anchorTotal && (total == anchorTotal || matched * 2 >= total);
             }
             return total > 0 && matched == total;
         }
@@ -2009,6 +2101,7 @@ public class CopilotApplicationService {
         }
         Integer limit = args.integer("topK");
         if (limit != null && hits.items().size() > limit) hits = new CopilotKnowledgeBundle(hits.status(), hits.items().subList(0, limit));
+        hits = ToolPayloadBudgeter.budgetKnowledgeBundle(hits);
         return ToolReply.result(turn.cite(hits, scope));
     }
 
@@ -2230,6 +2323,7 @@ public class CopilotApplicationService {
         boolean conflictingDrafts;
         boolean dosageBlocked;
         boolean proposalCardEmitted;
+        CopilotCitationNormalizer citationNormalizer;
 
         PiTurn() { this(CopilotContinuationGrounding.Evidence.EMPTY); }
 
@@ -2264,6 +2358,10 @@ public class CopilotApplicationService {
     private void observePiTool(SseEmitter emitter, String question, PiTurn turn, PiAgentRuntime.ToolObservation observation) {
         Object data = observation.reply().data();
         try {
+            UiStream observedUi = emitter == null ? null : uiStreams.get(emitter);
+            if (observedUi != null) {
+                observedUi.telemetry.recordToolData(observation.name(), observation.reply().isError(), data);
+            }
             if (turn != null && data instanceof Map<?, ?> respMap) {
                 Object statusVal = respMap.get("status");
                 Object reasonVal = respMap.get("reasonCode");
@@ -2285,13 +2383,20 @@ public class CopilotApplicationService {
             }
             if (emitter != null) {
                 for (var citation : observation.reply().citations()) {
-                    var payload = new LinkedHashMap<String, Object>();
-                    payload.put("evidenceId", citation.evidenceId()); payload.put("title", citation.title());
-                    payload.put("modality", citation.modality()); payload.put("summary", citation.snippet());
-                    payload.put("source", citation.sourceName()); payload.put("stageLabel", citation.stageLabel());
-                    payload.put("imageUrl", citation.imageUrl()); payload.put("documentName", citation.documentName());
-                    payload.put("score", citation.score()); payload.put("expertStatus", citation.expertStatus());
-                    send(emitter, "knowledge.evidence", payload);
+                    emitToolCitation(emitter, citation);
+                }
+            }
+            if (turn != null && turn.citationNormalizer != null && data instanceof Map<?, ?> mapData
+                    && mapData.get("chunks") instanceof List<?> rawChunks) {
+                for (Object item : rawChunks) {
+                    if (item instanceof Map<?, ?> ch) {
+                        String docId = ch.get("documentId") != null ? String.valueOf(ch.get("documentId"))
+                                : (ch.get("docId") != null ? String.valueOf(ch.get("docId")) : null);
+                        String docTitle = ch.get("documentTitle") != null ? String.valueOf(ch.get("documentTitle")) : null;
+                        String origin = ch.get("origin") != null ? String.valueOf(ch.get("origin")) : null;
+                        Integer pageNum = ch.get("pageNum") instanceof Number n ? n.intValue() : null;
+                        turn.citationNormalizer.registerChunkMetadata(docId, docTitle, origin, pageNum);
+                    }
                 }
             }
             if (data instanceof CopilotKnowledgeBundle hits) {
@@ -2322,7 +2427,8 @@ public class CopilotApplicationService {
             }
             Map<String, Object> ui = observation.reply().uiBlock();
             if (data instanceof Map<?, ?> value && turn != null
-                    && ("READY".equals(value.get("status")) || "OK".equals(value.get("status")))) {
+                    && ("READY".equals(value.get("status")) || "OK".equals(value.get("status"))
+                    || "DEGRADED_TEXT_ONLY".equals(value.get("status")) || "TRUNCATED_SAFELY".equals(value.get("status")))) {
                 if (Set.of("query_operations_tasks", "create_operations_task", "update_operations_task", "delete_operations_task",
                         "view_farm_cameras", "evaluate_agronomy_policy", "analyze_uploaded_images", "read_current_weather", "read_previous_analysis",
                         "search_session_document", "inspect_document_media").contains(observation.name())
@@ -2383,6 +2489,31 @@ public class CopilotApplicationService {
                 }
             }
         } catch (IOException failure) { throw new ChatDeliveryException(failure); }
+    }
+
+    private void emitToolCitation(SseEmitter emitter, PiAgentRuntime.ToolCitation citation) throws IOException {
+        if (emitter == null || citation == null) return;
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("evidenceId", citation.evidenceId());
+        payload.put("title", citation.title());
+        payload.put("modality", citation.modality());
+        payload.put("summary", citation.snippet());
+        payload.put("source", citation.sourceName());
+        payload.put("stageLabel", citation.stageLabel());
+        payload.put("imageUrl", citation.imageUrl());
+        payload.put("documentName", citation.documentName());
+        payload.put("score", citation.score());
+        payload.put("expertStatus", citation.expertStatus());
+        send(emitter, "knowledge.evidence", payload);
+    }
+
+    private void emitToolCitationQuietly(SseEmitter emitter, PiAgentRuntime.ToolCitation citation) {
+        if (emitter == null || citation == null) return;
+        try {
+            emitToolCitation(emitter, citation);
+        } catch (IOException failure) {
+            throw new ChatDeliveryException(failure);
+        }
     }
 
     private void emitThermalTrend(SseEmitter emitter, Map<?, ?> context, List<?> history,
@@ -2642,6 +2773,7 @@ public class CopilotApplicationService {
             ui.presentation.put("analysis", answer);
             answer = ui.presentation.get("summary") + "\n\n" + answer;
         }
+        if (ui != null) ui.telemetry.recordAnswerMetrics(answer);
         try { conversations.appendAssistantAnswer(request.getConversationId(), userId, routed.getIntent(), routed.getTraceId(), answer,
                 responsePersistence(referenceImages, ui, routed.getTraceId())); }
         catch (RuntimeException ignored) { /* optional conversation persistence must not break the answer */ }
@@ -3067,7 +3199,7 @@ public class CopilotApplicationService {
         }
     }
 
-    /** Keeps the latest ten turns while reserving a small prefix for the server-owned summary. */
+    /** Keeps recent visible turns within Token budget while preserving the server-owned rolling summary. */
     private String formatRecentConversation(CopilotConversationView view) {
         if (view == null) return "无";
         List<com.mei.zhgy.service.copilot.CopilotConversationTurn> turns = view.getRecentTurns() == null
@@ -3076,13 +3208,13 @@ public class CopilotApplicationService {
                 .filter(com.mei.zhgy.service.copilot.CopilotConversationTurnPolicy::isVisibleConversationTurn)
                 .toList();
         String joined = visibleTurns.stream()
-                .skip(Math.max(0, visibleTurns.size() - 10L))
+                .skip(Math.max(0, visibleTurns.size() - (long) CopilotContextAssembler.DEFAULT_MAX_RECENT_MESSAGES))
                 .map(turn -> turn.getRole() + "：" + turn.getMessage())
                 .reduce((left, right) -> left + "\n" + right).orElse("无");
         String summary = view.getSummary();
         boolean hasSummary = summary != null && !summary.isBlank() && !"{}".equals(summary.trim());
-        if (!hasSummary) return boundTail(joined, 4000);
-        return "会话摘要：" + bound(summary, 800) + "\n最近对话：" + boundTail(joined, 3200);
+        if (!hasSummary) return boundTail(joined, 24_000);
+        return "会话摘要：" + bound(summary, 2400) + "\n最近对话：" + boundTail(joined, 21_600);
     }
 
     private String bound(String value, int max) {
@@ -3103,11 +3235,24 @@ public class CopilotApplicationService {
         catch (RuntimeException ignored) { /* answering remains available even if optional history persistence is degraded */ }
     }
 
+    static String sanitizeInternalErrorCodes(String text) {
+        if (text == null || text.isBlank()) return text == null ? "" : text;
+        return text
+                .replaceAll("\\bPROFILE_VALUE_NOT_DISCLOSED\\b", "暂未写入长期档案（仅作为当前会话前提沿用）")
+                .replaceAll("\\bPROFILE_SCOPE_REQUIRED\\b", "暂未绑定具体地块（已按会话前提处理）")
+                .replaceAll("\\bTOOL_RESULT_TOO_LARGE\\b", "检索内容已按相关性精简")
+                .replaceAll("\\bFARM_REQUIRED\\b", "未绑定具体农场（已按通用农艺标准参考）")
+                .replaceAll("\\bFIELD_REQUIRED\\b", "未绑定具体地块")
+                .replaceAll("\\bSESSION_PREMISE_ONLY\\b", "当前会话临时前提");
+    }
+
     private String finalAnswer(String content) {
         if (content == null || content.isBlank()) return "当前模型没有返回有效答复，请重试。";
         String cleaned = content.replaceAll("(?is)<think>.*?</think>", "")
                 .replaceAll("(?is)^.*?</think>", "")
                 .trim();
+        cleaned = new CopilotCitationNormalizer(null).normalizeFullText(cleaned);
+        cleaned = sanitizeInternalErrorCodes(cleaned);
         return cleaned.isBlank() ? "回答已完成，但模型未返回可展示的最终结论，请重试。" : cleaned;
     }
 
@@ -3222,6 +3367,11 @@ public class CopilotApplicationService {
     }
 
     private void requireConversationService() { if (conversations == null) throw new CopilotConversationException("CONVERSATION_UNAVAILABLE", "conversation service unavailable", 503); }
+
+    public Map<String, Object> conversationAnalytics(String conversationId, Long userId) {
+        requireConversationService();
+        return conversations.analytics(conversationId, userId);
+    }
 
 
     private List<Map<String, Object>> activeMemoriesForEnvironment(CopilotStableContext scope, CopilotPageContext page, Long userId) {

@@ -97,6 +97,10 @@ if (-not $env:SPRING_DATA_MONGODB_HOST) { $env:SPRING_DATA_MONGODB_HOST = "127.0
 if (-not $env:SPRING_DATASOURCE_URL) { $env:SPRING_DATASOURCE_URL = "jdbc:mysql://127.0.0.1:3306/zhgy?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true" }
 if (-not $env:ZHGY_UPLOAD_DIR) { $env:ZHGY_UPLOAD_DIR = (Join-Path $repoRoot ".runtime\uploads") }
 if (-not $env:ZHGY_UPLOAD_BASE_URL) { $env:ZHGY_UPLOAD_BASE_URL = "http://127.0.0.1:8080/uploads" }
+if (-not $env:FARMAP_DOC_UPLOAD_FALLBACK_DIR) {
+    $userHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($HOME) { $HOME } else { $repoRoot }
+    $env:FARMAP_DOC_UPLOAD_FALLBACK_DIR = (Join-Path $userHome ".farmap\user-docs-cos-fallback")
+}
 if (-not $env:FARMAP_KNOWLEDGE_STORAGE_DIR) {
     if (Test-Path -LiteralPath "E:\FarMapRuntime\knowledge-storage" -PathType Container) {
         $env:FARMAP_KNOWLEDGE_STORAGE_DIR = "E:\FarMapRuntime\knowledge-storage"
@@ -111,6 +115,7 @@ if (-not $env:FARMAP_CAMERA_PREVIEW_CHROMIUM -and (Test-Path -LiteralPath "C:\Pr
     $env:FARMAP_CAMERA_PREVIEW_CHROMIUM = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 }
 New-Item -ItemType Directory -Force -Path $env:ZHGY_UPLOAD_DIR | Out-Null
+New-Item -ItemType Directory -Force -Path $env:FARMAP_DOC_UPLOAD_FALLBACK_DIR | Out-Null
 New-Item -ItemType Directory -Force -Path $env:FARMAP_KNOWLEDGE_STORAGE_DIR | Out-Null
 
 # Resolve the existing local MySQL credential file in-process. Never echo the

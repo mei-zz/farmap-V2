@@ -274,11 +274,46 @@ public class MultimodalKnowledgeSearchService {
             }
         }
 
-        // Load linked media for retrieved USER_OVERLAY chunks so hitting text also surfaces bound charts/figures!
-        Map<String, List<UserDocumentVectorStore.UserMediaHit>> mediaByUserChunk = Map.of();
+        // Load linked media for retrieved USER_OVERLAY chunks (both via doc_chunk_media_links AND direct mediaId)
+        Map<String, List<UserDocumentVectorStore.UserMediaHit>> mediaByUserChunk = new LinkedHashMap<>();
         if (userDocVectors != null && actorId != null && !rawUsrHits.isEmpty()) {
             List<String> usrChunkIds = rawUsrHits.stream().map(h -> h.chunkId).distinct().toList();
-            mediaByUserChunk = userDocVectors.loadLinkedMediaForChunks(actorId, usrChunkIds);
+            Map<String, List<UserDocumentVectorStore.UserMediaHit>> linkedMap = userDocVectors.loadLinkedMediaForChunks(actorId, usrChunkIds);
+            for (var e : linkedMap.entrySet()) {
+                mediaByUserChunk.put(e.getKey(), new ArrayList<>(e.getValue()));
+            }
+            // Also resolve direct mediaId on MEDIA_DESC / TABLE chunks if not already in link table
+            List<String> directMediaIds = rawUsrHits.stream()
+                    .map(h -> h.mediaId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct().toList();
+            if (!directMediaIds.isEmpty()) {
+                Map<String, UserDocumentVectorStore.UserMediaHit> directMap = userDocVectors.loadMediaMapByIds(actorId, directMediaIds);
+                for (var h : rawUsrHits) {
+                    if (h.mediaId != null && directMap.containsKey(h.mediaId)) {
+                        List<UserDocumentVectorStore.UserMediaHit> list = mediaByUserChunk.computeIfAbsent(h.chunkId, k -> new ArrayList<>());
+                        boolean exists = list.stream().anyMatch(m -> h.mediaId.equals(m.mediaId));
+                        if (!exists) list.add(directMap.get(h.mediaId));
+                    }
+                }
+            }
+            // Document-level reverse media fallback ("顺藤摸瓜补图") for chunks on documents that have figures/charts
+            Map<String, List<UserDocumentVectorStore.UserMediaHit>> docMediaCache = new HashMap<>();
+            for (var h : rawUsrHits) {
+                List<UserDocumentVectorStore.UserMediaHit> cur = mediaByUserChunk.get(h.chunkId);
+                if (cur != null && !cur.isEmpty()) continue;
+                List<UserDocumentVectorStore.UserMediaHit> docMedia = docMediaCache.computeIfAbsent(
+                        h.docId, id -> userDocVectors.listMediaByDoc(actorId, id));
+                if (docMedia.isEmpty()) continue;
+                List<UserDocumentVectorStore.UserMediaHit> matched = docMedia.stream()
+                        .filter(m -> !"TABLE".equals(m.mediaType) && m.imageUrl != null && !m.imageUrl.isBlank())
+                        .filter(m -> m.pageNum == h.pageNum || Math.abs(m.pageNum - h.pageNum) <= 1)
+                        .limit(2)
+                        .toList();
+                if (!matched.isEmpty()) {
+                    mediaByUserChunk.put(h.chunkId, new ArrayList<>(matched));
+                }
+            }
         }
 
         // 4. Slot-Protected Fusion (SYSTEM guaranteed >=2 slots + free competition + maxChunksPerDocument=2 + 4-gram dedup + token budget)
@@ -288,6 +323,38 @@ public class MultimodalKnowledgeSearchService {
                 chunkLimit, docCap, tokenBudget, userMediaOnlyMatch);
 
         List<Map<String, Object>> knowledgeChunks = fused.chunks;
+
+        // 4b. Cross-language Overlay KG Expansion for BOTH text-driven and image-driven queries (P1 #7)
+        if (userOverlayKg != null && actorId != null && actorId > 0 && (!hasImage || !"LOW_REJECTED".equals(confidenceLevel))) {
+            Set<String> matchedUsrDocIds = new LinkedHashSet<>();
+            Set<String> matchedUsrMediaIds = new LinkedHashSet<>();
+            for (Map<String, Object> ch : knowledgeChunks) {
+                if ("USER_OVERLAY".equals(ch.get("origin"))) {
+                    String did = str(ch.get("documentId"));
+                    if (!did.isBlank()) matchedUsrDocIds.add(did);
+                    String mid = str(ch.get("mediaId"));
+                    if (!mid.isBlank()) matchedUsrMediaIds.add(mid);
+                }
+            }
+            for (var um : userMediaHits) {
+                if ("USER_OVERLAY".equals(um.scope) && um.mediaId != null && !um.mediaId.isBlank()) {
+                    matchedUsrMediaIds.add(um.mediaId);
+                    if (um.docId != null && !um.docId.isBlank()) matchedUsrDocIds.add(um.docId);
+                }
+            }
+            List<Map<String, Object>> expanded = userOverlayKg.expandOverlayForQueryAndDocs(
+                    actorId, effectiveTextQuery, matchedUsrDocIds, matchedUsrMediaIds);
+            if (!expanded.isEmpty()) {
+                Set<String> seenKeys = new LinkedHashSet<>();
+                for (Map<String, Object> ex : overlayKgExpansion) {
+                    seenKeys.add(str(ex.get("fromId")) + "|" + str(ex.get("relation")) + "|" + str(ex.get("toId")));
+                }
+                for (Map<String, Object> item : expanded) {
+                    String k = str(item.get("fromId")) + "|" + str(item.get("relation")) + "|" + str(item.get("toId"));
+                    if (seenKeys.add(k)) overlayKgExpansion.add(item);
+                }
+            }
+        }
 
         // 5. Visual Output Assembly (RRF cross-modal text-to-chart fusion + partitioned SYSTEM_ATLAS & USER_DOC_MEDIA)
         List<Map<String, Object>> userMediaCards = buildRrfUserMediaCards(
@@ -565,12 +632,14 @@ public class MultimodalKnowledgeSearchService {
             cards.putIfAbsent(hit.mediaId, hit.toMap());
         }
 
-        // Path A: linked media from kept USER_OVERLAY chunks (TEXT + MEDIA_DESC)
+        // Path A: linked media from kept USER_OVERLAY chunks (TEXT + MEDIA_DESC + TABLE)
         int tRank = 0;
         for (Map<String, Object> ch : keptChunks) {
             if (!"USER_OVERLAY".equals(ch.get("origin"))) continue;
             String cid = str(ch.get("chunkId"));
             for (var lm : mediaByUserChunk.getOrDefault(cid, List.of())) {
+                // Only push visual media cards with renderable imageUrl into userDocMedia / referenceImages
+                if (lm.imageUrl == null || lm.imageUrl.isBlank()) continue;
                 tRank++;
                 rrf.merge(lm.mediaId, 1.0 / (60.0 + tRank), Double::sum);
                 cards.putIfAbsent(lm.mediaId, lm.toMap());
@@ -807,7 +876,7 @@ public class MultimodalKnowledgeSearchService {
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint))
-                .timeout(Duration.ofSeconds(12))
+                .timeout(Duration.ofSeconds(8))
                 .header("Authorization", "Bearer " + bailianApiKey.trim())
                 .header("Content-Type", "application/json")
                 .header("User-Agent", "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)")

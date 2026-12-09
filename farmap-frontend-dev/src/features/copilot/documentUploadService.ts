@@ -13,7 +13,10 @@ export type DocumentLifecycleStatus =
   | "INITIATED"
   | "UPLOADING"
   | "FAST_READY"
+  | "SESSION_READY"
+  | "SESSION_MEDIA_READY"
   | "OCR_PROCESSING"
+  | "OCR_DEGRADED"
   | "DEEP_PROCESSING"
   | "MEDIA_AND_KG_READY"
   | "OVERLAY_INDEXED"
@@ -21,6 +24,94 @@ export type DocumentLifecycleStatus =
   | "DELETED"
   | "FAILED"
   | string;
+
+/** Clean inline SVG fallback for broken or temporarily unavailable document/reference images. */
+export const MEDIA_FALLBACK_SVG =
+  "data:image/svg+xml;charset=utf-8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160">` +
+      `<rect width="240" height="160" rx="10" fill="#f1f5f3"/>` +
+      `<rect x="88" y="42" width="64" height="48" rx="6" fill="none" stroke="#94a89d" stroke-width="2.2"/>` +
+      `<circle cx="106" cy="58" r="5" fill="#94a89d"/>` +
+      `<path d="M94 84 L112 66 L124 77 L134 68 L146 84" fill="none" stroke="#94a89d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<text x="120" y="114" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="12">图片暂不可用</text>` +
+    `</svg>`,
+  );
+
+export function formatTrackLabel(track?: string | null): string {
+  if (track === "USER_OVERLAY") return "农事叠加层";
+  if (track === "SESSION_ONLY") return "仅当前会话";
+  return "文档处理中";
+}
+
+export function formatMediaTypeLabel(type?: string | null): string {
+  const key = (type || "").toUpperCase();
+  if (key === "PHOTO") return "实拍配图";
+  if (key === "CHART") return "统计图表";
+  if (key === "DIAGRAM") return "流程图/示意图";
+  if (key === "TABLE") return "结构化表格";
+  return "文档配图";
+}
+
+export function formatDocStatusMeta(
+  doc: Pick<UserDocumentItem, "status" | "track" | "mediaCount" | "errorMessage">,
+): { label: string; color: string; spinning?: boolean; needsRetry?: boolean } {
+  const st = doc.status;
+  const mediaSuffix = doc.mediaCount && doc.mediaCount > 0 ? ` · ${doc.mediaCount} 图/表` : "";
+  if (st === "OVERLAY_INDEXED") {
+    return { label: `图文与图谱已就绪${mediaSuffix}`, color: "success" };
+  }
+  if (st === "SESSION_READY") {
+    return { label: "已就绪（仅当前会话）", color: "success" };
+  }
+  if (st === "SESSION_MEDIA_READY") {
+    return { label: `图文已就绪（仅当前会话）${mediaSuffix}`, color: "success" };
+  }
+  if (st === "MEDIA_AND_KG_READY") {
+    return doc.track === "SESSION_ONLY"
+      ? { label: `图文已就绪（仅当前会话）${mediaSuffix}`, color: "success" }
+      : { label: `图文与图谱已就绪${mediaSuffix}`, color: "success" };
+  }
+  if (st === "OCR_DEGRADED") {
+    return { label: "扫描件 OCR 降级，待重试", color: "warning", needsRetry: true };
+  }
+  if (st === "OCR_PROCESSING") {
+    return { label: "扫描件加速 OCR 中…", color: "gold", spinning: true };
+  }
+  if (st === "DEEP_PROCESSING") {
+    return { label: "已可提问 · 后台解析配图与图谱中…", color: "processing", spinning: true };
+  }
+  if (st === "FAST_READY") {
+    return doc.track === "USER_OVERLAY"
+      ? { label: "已可提问 · 后台增强图文与图谱中…", color: "processing", spinning: true }
+      : { label: "已就绪（仅当前会话）", color: "success" };
+  }
+  if (st === "DELETING") {
+    return { label: "正在清理图谱与云端存储…", color: "warning", spinning: true };
+  }
+  if (st === "FAILED") {
+    return { label: doc.errorMessage || "处理失败，可重试", color: "error", needsRetry: true };
+  }
+  return { label: "处理中…", color: "default", spinning: true };
+}
+
+/** Strips internal [PHOTO · 第N页] prefixes and deduplicates repeated document titles. */
+export function sanitizeMediaText(raw?: string | null, docTitle?: string | null): string {
+  if (!raw) return "";
+  let s = raw
+    .replace(/^\[(?:PHOTO|CHART|DIAGRAM|TABLE)\s*·\s*第\d+页\]\s*/i, "")
+    .trim();
+  if (docTitle && docTitle.trim()) {
+    const cleanTitle = docTitle.trim();
+    const escaped = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    s = s.replace(new RegExp(`《${escaped}》[：:\\s]*《?${escaped}》?`, "g"), `《${cleanTitle}》`);
+    s = s.replace(new RegExp(`(?:${escaped}\\s*){2,}`, "g"), `${cleanTitle} `);
+    if (s === cleanTitle || s === `《${cleanTitle}》`) {
+      return "";
+    }
+  }
+  return s.replace(/\s+/g, " ").trim();
+}
 
 export interface UserDocMediaUnit {
   mediaId: string;
@@ -563,6 +654,21 @@ export async function downgradeUserDocumentToSession(
     authHeaders(),
   );
   if (!res.data) throw new Error(res.msg || "降级文档失败");
+  return res.data;
+}
+
+export async function retryUserDocumentOcr(
+  docId: string,
+): Promise<{ docId: string; status: DocumentLifecycleStatus; message?: string; document?: UserDocumentItem }> {
+  const res = await req.post<
+    Record<string, never>,
+    ApiResult<{ docId: string; status: DocumentLifecycleStatus; message?: string; document?: UserDocumentItem }>
+  >(
+    `/api/v2/agentd/uploads/${encodeURIComponent(docId)}/retry-ocr`,
+    {},
+    authHeaders(),
+  );
+  if (!res.data) throw new Error(res.msg || "重新触发 OCR 失败");
   return res.data;
 }
 

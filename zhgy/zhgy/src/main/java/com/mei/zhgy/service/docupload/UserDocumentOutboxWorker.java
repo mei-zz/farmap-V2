@@ -73,12 +73,18 @@ public class UserDocumentOutboxWorker {
         t.setDaemon(true);
         return t;
     });
-    private final ExecutorService realtimePool = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "farmap-doc-realtime");
+    // Dedicated priority pools so long OCR/VLM jobs NEVER block COS deletion or other users' uploads
+    private final ExecutorService cleanupPool = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "farmap-doc-cleanup");
         t.setDaemon(true);
         return t;
     });
-    private final ExecutorService deepPool = Executors.newFixedThreadPool(2, r -> {
+    private final ExecutorService realtimePool = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "farmap-doc-realtime-ocr");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService deepPool = Executors.newFixedThreadPool(3, r -> {
         Thread t = new Thread(r, "farmap-doc-deep");
         t.setDaemon(true);
         return t;
@@ -116,7 +122,7 @@ public class UserDocumentOutboxWorker {
     public void start() {
         if (!workerEnabled || dataSource == null) return;
         poller.scheduleWithFixedDelay(this::pollOnceSafe, 2000, Math.max(500, pollIntervalMs), TimeUnit.MILLISECONDS);
-        poller.scheduleWithFixedDelay(this::cleanupEphemeralSafe, 10, 60, TimeUnit.MINUTES);
+        poller.scheduleWithFixedDelay(this::cleanupEphemeralSafe, 2, 24 * 60, TimeUnit.MINUTES);
     }
 
     public void wakeUp() {
@@ -162,9 +168,11 @@ public class UserDocumentOutboxWorker {
         if (stopped || dataSource == null || !polling.compareAndSet(false, true)) return;
         try {
             schema.ensureSchema();
-            List<OutboxEvent> due = claimDueOutboxEvents(6);
+            List<OutboxEvent> due = claimDueOutboxEvents(12);
             for (OutboxEvent evt : due) {
-                if ("COS_DELETE_PREFIX".equals(evt.eventType) || "ENQUEUE_REALTIME_OCR".equals(evt.eventType)) {
+                if ("COS_DELETE_PREFIX".equals(evt.eventType)) {
+                    cleanupPool.execute(() -> handleEvent(evt));
+                } else if ("ENQUEUE_REALTIME_OCR".equals(evt.eventType)) {
                     realtimePool.execute(() -> handleEvent(evt));
                 } else {
                     deepPool.execute(() -> handleEvent(evt));
@@ -247,6 +255,9 @@ public class UserDocumentOutboxWorker {
 
         StringBuilder ocrAll = new StringBuilder();
         List<DocumentLayoutExtractor.PageText> ocrPages = new ArrayList<>();
+        Map<Integer, DocumentVisionAnalyzer.MediaAnalysisResult> precomputedVisualAnalysis = new LinkedHashMap<>();
+        boolean isStandaloneImage = DocumentLayoutExtractor.isImageExtension(doc.fileName);
+
         int idx = 0;
         for (var visual : layout.visuals()) {
             if (isDocDeleting(evt.docId, evt.ownerUserId)) {
@@ -260,15 +271,68 @@ public class UserDocumentOutboxWorker {
             sseHub.publish(evt.ownerUserId, "OCR_PROGRESS", Map.of(
                     "docId", evt.docId, "progressPct", pct, "stageMessage", "正在识别第 " + visual.pageNum() + " 页内容…"
             ));
-            String pageOcr = visionAnalyzer.ocrPage(visual.jpegBytes(), visual.mimeType(), visual.pageNum());
+            String pageOcr = DocumentLayoutExtractor.sanitizeControlChars(
+                    visionAnalyzer.ocrPage(visual.jpegBytes(), visual.mimeType(), visual.pageNum())).trim();
             if (!pageOcr.isBlank()) {
                 ocrPages.add(new DocumentLayoutExtractor.PageText(visual.pageNum(), pageOcr));
                 if (ocrAll.length() > 0) ocrAll.append("\n\n");
                 ocrAll.append(pageOcr);
             }
+            // N5: For standalone images (e.g., orchard disease photos with no text), run VLM visual analysis
+            // so the second-pass domain gate can classify & promote agricultural photos to USER_OVERLAY.
+            if (isStandaloneImage && idx == 1) {
+                DocumentVisionAnalyzer.MediaAnalysisResult vlmRes = visionAnalyzer.analyzeMedia(
+                        visual.jpegBytes(), visual.mimeType(), doc.fileName, pageOcr, doc.track);
+                precomputedVisualAnalysis.put(0, vlmRes);
+                if (vlmRes != null) {
+                    StringBuilder vlmSignal = new StringBuilder();
+                    if (vlmRes.caption() != null && !vlmRes.caption().isBlank()) vlmSignal.append(vlmRes.caption()).append('\n');
+                    if (vlmRes.detailedDescription() != null && !vlmRes.detailedDescription().isBlank()) {
+                        vlmSignal.append(vlmRes.detailedDescription()).append('\n');
+                    }
+                    if (vlmRes.ocrText() != null && !vlmRes.ocrText().isBlank()) vlmSignal.append(vlmRes.ocrText()).append('\n');
+                    for (var ent : vlmRes.entities()) {
+                        if (ent.name() != null && !ent.name().isBlank()) vlmSignal.append(ent.name()).append(' ');
+                    }
+                    String vs = DocumentLayoutExtractor.sanitizeControlChars(vlmSignal.toString()).trim();
+                    if (!vs.isBlank()) {
+                        if (ocrAll.length() > 0) ocrAll.append("\n\n");
+                        ocrAll.append(vs);
+                    }
+                }
+            }
         }
 
-        // Re-run domain classifier on OCR'd text so scanned agricultural docs properly enter USER_OVERLAY
+        int meaningfulOcrChars = ocrAll.toString().replaceAll("\\s+", "").length();
+
+        // Guard [B-P1-3]: Scanned PDF/document with <15 OCR chars must NOT silently pretend to be OVERLAY_INDEXED
+        if (!isStandaloneImage && meaningfulOcrChars < 15) {
+            String errMsg = "检测到纯图扫描件，当前视觉 OCR 服务未返回有效文字，请检查 VLM 配置后点击“重新 OCR 解析”。";
+            Instant degradedAt = Instant.now();
+            try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE user_documents SET status = 'OCR_DEGRADED', error_message = ?, "
+                            + "version = version + 1, updated_at = ? "
+                            + "WHERE doc_id = ? AND owner_user_id = ? AND status NOT IN ('DELETING','DELETED')")) {
+                ps.setString(1, errMsg);
+                ps.setTimestamp(2, Timestamp.from(degradedAt));
+                ps.setString(3, evt.docId);
+                ps.setLong(4, evt.ownerUserId);
+                ps.executeUpdate();
+            }
+            updateJobProgress(jobId, "FAILED", 100, errMsg);
+            markOutboxDone(evt.eventId);
+            Map<String, Object> docView = ingestionService.getDocumentSummary(evt.ownerUserId, evt.docId);
+            sseHub.publish(evt.ownerUserId, "OCR_DEGRADED", Map.of(
+                    "docId", evt.docId,
+                    "status", "OCR_DEGRADED",
+                    "error", errMsg,
+                    "message", errMsg,
+                    "document", docView == null ? Map.of("docId", evt.docId, "status", "OCR_DEGRADED") : docView
+            ));
+            return;
+        }
+
+        // Re-run domain classifier on OCR + VLM visual signal so scanned docs & agricultural photos promote cleanly to USER_OVERLAY
         DocumentDomainClassifier.ClassificationResult gate =
                 domainClassifier.classify(doc.fileName, ocrAll.toString(), doc.requestedMode);
 
@@ -280,7 +344,7 @@ public class UserDocumentOutboxWorker {
             String targetRawKey = targetPrefix + "raw/" + doc.fileName;
             try {
                 cosStorage.copyObject(doc.cosRawKey, targetRawKey);
-                cosStorage.deleteObject(doc.cosRawKey);
+                cosStorage.deletePrefix(doc.cosPrefix);
                 finalPrefix = targetPrefix;
                 finalRawKey = targetRawKey;
             } catch (Exception ignored) { }
@@ -307,6 +371,13 @@ public class UserDocumentOutboxWorker {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                // Clean previous chunks for this doc so retryOcr is strictly idempotent (no duplicate PKs or doubled chunks)
+                try (PreparedStatement del = conn.prepareStatement(
+                        "DELETE FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ?")) {
+                    del.setString(1, evt.docId);
+                    del.setLong(2, evt.ownerUserId);
+                    del.executeUpdate();
+                }
                 insertChunks(conn, ocrChunks, now);
                 try (PreparedStatement ps = conn.prepareStatement(
                         "UPDATE user_documents SET track = ?, domain_classification = ?, crop_scope = ?, "
@@ -338,11 +409,12 @@ public class UserDocumentOutboxWorker {
         sseHub.publish(evt.ownerUserId, "FAST_READY", Map.of(
                 "docId", evt.docId, "status", "FAST_READY", "track", finalTrack,
                 "domainClassification", gate.domain(), "cropScope", gate.cropScope(),
-                "message", "扫描件 OCR 已就绪，可立即提问 · 正在后台完成图文对齐与向量索引"
+                "message", "扫描件/图片解析已就绪，可立即提问 · 正在后台完成图文对齐与向量索引"
         ));
 
-        // Continue seamlessly into deep multimodal & KG indexing
-        runDeepMultimodalPipeline(evt.docId, evt.ownerUserId, jobId, rawBytes, layout, ocrPages, finalTrack, gate.cropScope(), finalPrefix, doc.fileName, doc.sessionId);
+        // Continue seamlessly into deep multimodal & KG indexing (reusing precomputed standalone VLM result)
+        runDeepMultimodalPipeline(evt.docId, evt.ownerUserId, jobId, rawBytes, layout, ocrPages, finalTrack,
+                gate.cropScope(), finalPrefix, doc.fileName, doc.sessionId, precomputedVisualAnalysis);
         markOutboxDone(evt.eventId);
     }
 
@@ -362,6 +434,23 @@ public class UserDocumentOutboxWorker {
             return;
         }
 
+        // Strict idempotency guard: skip duplicate deep extraction when the document is already
+        // in a completed deep-indexed state (OVERLAY_INDEXED / SESSION_MEDIA_READY / MEDIA_AND_KG_READY)
+        // with unchanged raw SHA-256, unless an explicit forceReindex/retry flag was requested.
+        boolean forceReindex = payload.path("forceReindex").asBoolean(false)
+                || payload.path("retry").asBoolean(false);
+        String payloadSha = payload.path("sha256").asText("");
+        boolean sameRawContent = payloadSha.isBlank() || payloadSha.equalsIgnoreCase(doc.sha256 == null ? "" : doc.sha256);
+        boolean alreadyDeepIndexed = "OVERLAY_INDEXED".equals(doc.status)
+                || "SESSION_MEDIA_READY".equals(doc.status)
+                || "MEDIA_AND_KG_READY".equals(doc.status);
+        if (!forceReindex && alreadyDeepIndexed && sameRawContent) {
+            log.info("Skipping duplicate deep ingest for already-indexed docId={} status={}", evt.docId, doc.status);
+            updateJobProgress(jobId, "COMPLETED", 100, "文档已完成深度索引，跳过重复提取");
+            markOutboxDone(evt.eventId);
+            return;
+        }
+
         updateJobProgress(jobId, "RUNNING", 15, "正在提取文档版面、配图与表格结构");
         updateDocStatusOnly(evt.docId, evt.ownerUserId, "DEEP_PROCESSING");
 
@@ -369,7 +458,7 @@ public class UserDocumentOutboxWorker {
         DocumentLayoutExtractor.DeepLayoutResult layout = layoutExtractor.extractDeepLayout(doc.fileName, rawBytes, maxVisualUnitsPerDoc);
 
         runDeepMultimodalPipeline(evt.docId, evt.ownerUserId, jobId, rawBytes, layout, layout.pageTexts(),
-                doc.track, doc.cropScope, doc.cosPrefix, doc.fileName, doc.sessionId);
+                doc.track, doc.cropScope, doc.cosPrefix, doc.fileName, doc.sessionId, Map.of());
         markOutboxDone(evt.eventId);
     }
 
@@ -378,7 +467,8 @@ public class UserDocumentOutboxWorker {
             byte[] rawBytes,
             DocumentLayoutExtractor.DeepLayoutResult layout,
             List<DocumentLayoutExtractor.PageText> effectivePages,
-            String track, String cropScope, String cosPrefix, String fileName, String sessionId) throws Exception {
+            String track, String cropScope, String cosPrefix, String fileName, String sessionId,
+            Map<Integer, DocumentVisionAnalyzer.MediaAnalysisResult> precomputedVisualAnalysis) throws Exception {
 
         if (isDocDeleting(docId, ownerUserId)) {
             abortJob(jobId);
@@ -388,19 +478,59 @@ public class UserDocumentOutboxWorker {
         boolean isOverlay = DocumentDomainClassifier.TRACK_USER_OVERLAY.equals(track);
         Instant now = Instant.now();
 
+        // N2 Recovery: If any PDF pages had subset-font \u0000 glyph corruption (losing dosages/PHI digits),
+        // render those pages and invoke VLM OCR to recover clean numeric text and Markdown tables.
+        List<DocumentLayoutExtractor.PageText> resolvedPages = effectivePages == null
+                ? new ArrayList<>() : new ArrayList<>(effectivePages);
+        List<DocumentLayoutExtractor.ExtractedTable> resolvedTables = layout.tables() == null
+                ? new ArrayList<>() : new ArrayList<>(layout.tables());
+        if ("pdf".equals(DocumentLayoutExtractor.extensionOf(fileName))
+                && layout.corruptedPages() != null && !layout.corruptedPages().isEmpty()
+                && rawBytes != null && rawBytes.length > 0) {
+            log.info("Detected PDF subset-font glyph corruption on docId={} pages={}, attempting VLM OCR numeric recovery",
+                    docId, layout.corruptedPages());
+            for (Integer badPage : layout.corruptedPages()) {
+                if (isDocDeleting(docId, ownerUserId)) {
+                    abortJob(jobId);
+                    return;
+                }
+                var rendered = layoutExtractor.renderPdfPage(rawBytes, badPage, 180);
+                if (rendered == null) continue;
+                String ocrText = DocumentLayoutExtractor.sanitizeControlChars(
+                        visionAnalyzer.ocrPage(rendered.bytes(), "image/jpeg", badPage)).trim();
+                if (!ocrText.isBlank() && ocrText.matches("(?s).*\\d+.*")) {
+                    boolean replaced = false;
+                    for (int pi = 0; pi < resolvedPages.size(); pi++) {
+                        if (resolvedPages.get(pi).pageNum() == badPage) {
+                            resolvedPages.set(pi, new DocumentLayoutExtractor.PageText(badPage, ocrText));
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced) {
+                        resolvedPages.add(new DocumentLayoutExtractor.PageText(badPage, ocrText));
+                    }
+                    List<DocumentLayoutExtractor.ExtractedTable> ocrTables = layoutExtractor.extractMarkdownTables(ocrText, badPage);
+                    if (!ocrTables.isEmpty()) {
+                        resolvedTables.removeIf(t -> t.pageNum() == badPage);
+                        resolvedTables.addAll(ocrTables);
+                    }
+                }
+            }
+        }
+
         // 1. Build clean Deep-Lane text & intact table chunks
         List<ChunkRow> deepChunks = new ArrayList<>();
         List<DocumentLayoutExtractor.ChunkCandidate> linkChunkCandidates = new ArrayList<>();
         int chunkIdx = 0;
-        if (effectivePages != null) {
-            for (var p : effectivePages) {
-                if (p.text() == null || p.text().isBlank()) continue;
-                for (String piece : KnowledgeChunker.chunk(p.text(), 1000, 120)) {
-                    String cid = docId + "-d-" + (++chunkIdx);
-                    deepChunks.add(new ChunkRow(cid, docId, ownerUserId, track, sessionId, cropScope,
-                            "TEXT", null, chunkIdx, p.pageNum(), piece, sha256Hex(piece), false));
-                    linkChunkCandidates.add(new DocumentLayoutExtractor.ChunkCandidate(cid, p.pageNum(), piece));
-                }
+        for (var p : resolvedPages) {
+            String cleanPageText = DocumentLayoutExtractor.sanitizeControlChars(p.text()).trim();
+            if (cleanPageText.isBlank()) continue;
+            for (String piece : KnowledgeChunker.chunk(cleanPageText, 1000, 120)) {
+                String cid = docId + "-d-" + (++chunkIdx);
+                deepChunks.add(new ChunkRow(cid, docId, ownerUserId, track, sessionId, cropScope,
+                        "TEXT", null, chunkIdx, p.pageNum(), piece, sha256Hex(piece), false));
+                linkChunkCandidates.add(new DocumentLayoutExtractor.ChunkCandidate(cid, p.pageNum(), piece));
             }
         }
 
@@ -410,20 +540,21 @@ public class UserDocumentOutboxWorker {
         List<DocumentVisionAnalyzer.ExtractedEntity> allVlmEntities = new ArrayList<>();
         List<DocumentVisionAnalyzer.ExtractedRelation> allVlmRelations = new ArrayList<>();
 
-        // Preserve intact TABLE units
-        if (layout.tables() != null) {
-            for (var tbl : layout.tables()) {
-                if (tbl.markdown() == null || tbl.markdown().isBlank()) continue;
-                String mid = "med-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-                String cid = docId + "-t-" + (++chunkIdx);
-                String tableContent = (tbl.caption() == null ? "" : tbl.caption() + "\n") + tbl.markdown();
-                mediaRows.add(new MediaRow(mid, docId, ownerUserId, track, sessionId, cropScope, "TABLE",
-                        tbl.pageNum(), "[0,0,1,1]", tbl.caption(), tableContent, null, null, null, null));
-                deepChunks.add(new ChunkRow(cid, docId, ownerUserId, track, sessionId, cropScope,
-                        "TABLE", mid, chunkIdx, tbl.pageNum(), tableContent, sha256Hex(tableContent), false));
-                linkChunkCandidates.add(new DocumentLayoutExtractor.ChunkCandidate(cid, tbl.pageNum(), tableContent));
-                linkMediaCandidates.add(new DocumentLayoutExtractor.MediaRefCandidate(mid, tbl.pageNum(), "TABLE", tbl.caption()));
-            }
+        // Preserve intact TABLE units with structured JSON (columns + rows)
+        for (var tbl : resolvedTables) {
+            String cleanMd = DocumentLayoutExtractor.sanitizeControlChars(tbl.markdown()).trim();
+            if (cleanMd.isBlank()) continue;
+            String mid = "med-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            String cid = docId + "-t-" + (++chunkIdx);
+            String cleanCap = DocumentLayoutExtractor.sanitizeControlChars(tbl.caption()).trim();
+            String tableContent = (cleanCap.isEmpty() ? "" : cleanCap + "\n") + cleanMd;
+            String tableJson = DocumentLayoutExtractor.markdownTableToStructuredJson(cleanMd);
+            mediaRows.add(new MediaRow(mid, docId, ownerUserId, track, sessionId, cropScope, "TABLE",
+                    tbl.pageNum(), "[0,0,1,1]", cleanCap.isEmpty() ? "结构化表格" : cleanCap, tableContent, tableJson, null, null, null));
+            deepChunks.add(new ChunkRow(cid, docId, ownerUserId, track, sessionId, cropScope,
+                    "TABLE", mid, chunkIdx, tbl.pageNum(), tableContent, sha256Hex(tableContent), false));
+            linkChunkCandidates.add(new DocumentLayoutExtractor.ChunkCandidate(cid, tbl.pageNum(), tableContent));
+            linkMediaCandidates.add(new DocumentLayoutExtractor.MediaRefCandidate(mid, tbl.pageNum(), "TABLE", cleanCap));
         }
 
         // 2. Process visual elements (PHOTO / CHART / DIAGRAM / TABLE screenshots):
@@ -446,15 +577,20 @@ public class UserDocumentOutboxWorker {
             String derivedKey = cosPrefix + "derived/figures/" + mid + ".jpg";
             cosStorage.putBytes(derivedKey, vis.jpegBytes(), vis.mimeType());
 
-            // VLM analysis (OpenCode GLM-5.3-flash today, pluggable to local Qwen3-VL-4B later)
-            DocumentVisionAnalyzer.MediaAnalysisResult vlm = visionAnalyzer.analyzeMedia(
-                    vis.jpegBytes(), vis.mimeType(), vis.caption(), vis.surroundingText(), track);
+            // Reuse precomputed standalone-image VLM analysis when available; otherwise call VLM now
+            DocumentVisionAnalyzer.MediaAnalysisResult vlm = precomputedVisualAnalysis.get(i);
+            if (vlm == null) {
+                vlm = visionAnalyzer.analyzeMedia(
+                        vis.jpegBytes(), vis.mimeType(), vis.caption(), vis.surroundingText(), track);
+            }
 
-            String caption = !vlm.caption().isBlank() ? vlm.caption() : vis.caption();
+            String caption = DocumentLayoutExtractor.sanitizeControlChars(
+                    !vlm.caption().isBlank() ? vlm.caption() : vis.caption()).trim();
+            String cleanVlmDesc = DocumentLayoutExtractor.sanitizeControlChars(vlm.detailedDescription()).trim();
             String bboxJson = String.format("[%.3f,%.3f,%.3f,%.3f]", vis.bbox()[0], vis.bbox()[1], vis.bbox()[2], vis.bbox()[3]);
 
             mediaRows.add(new MediaRow(mid, docId, ownerUserId, track, sessionId, cropScope, vlm.mediaType(),
-                    vis.pageNum(), bboxJson, caption, vlm.detailedDescription(), vlm.structuredDataJson(),
+                    vis.pageNum(), bboxJson, caption, cleanVlmDesc, vlm.structuredDataJson(),
                     derivedKey, vis.width(), vis.height()));
             linkMediaCandidates.add(new DocumentLayoutExtractor.MediaRefCandidate(mid, vis.pageNum(), vlm.mediaType(), caption));
 
@@ -463,11 +599,16 @@ public class UserDocumentOutboxWorker {
                 allVlmRelations.addAll(vlm.relations());
             }
 
-            // Build MEDIA_DESC chunk for text semantic space (1024-dim)
+            // Build clean MEDIA_DESC chunk for text semantic space (1024-dim) without duplicate filename noise
             StringBuilder descBuf = new StringBuilder();
-            descBuf.append("[").append(vlm.mediaType()).append(" · 第").append(vis.pageNum()).append("页]");
-            if (caption != null && !caption.isBlank()) descBuf.append(" ").append(caption);
-            if (!vlm.detailedDescription().isBlank()) descBuf.append("\n").append(vlm.detailedDescription());
+            String cleanCap = caption == null ? "" : caption.trim();
+            String cleanDesc = vlm.detailedDescription() == null ? "" : vlm.detailedDescription().trim();
+            if (!cleanCap.isEmpty()) descBuf.append(cleanCap);
+            if (!cleanDesc.isEmpty() && !cleanDesc.equals(cleanCap)) {
+                if (descBuf.length() > 0) descBuf.append("：");
+                descBuf.append(cleanDesc);
+            }
+            if (descBuf.length() == 0) descBuf.append("第").append(vis.pageNum()).append("页配图");
             if (!vlm.ocrText().isBlank()) descBuf.append("\n图中文字：").append(vlm.ocrText());
             if (vlm.structuredDataJson() != null && !vlm.structuredDataJson().isBlank() && !"{}".equals(vlm.structuredDataJson())) {
                 descBuf.append("\n结构化数据：").append(truncate(vlm.structuredDataJson(), 800));
@@ -508,8 +649,14 @@ public class UserDocumentOutboxWorker {
             }
         }
 
-        // 4. Persist deep chunks, media units, and links atomically, and clean up fast-lane temp chunks
+        // 4. Atomically replace prior media_units, chunk-media links, and chunks for this docId
+        //    so re-ingest / retry / duplicate outbox delivery can NEVER double doc_media_units or chunks.
         updateJobProgress(jobId, "RUNNING", 75, "正在写入图文映射与双空间向量索引");
+        List<String> staleDerivedCosKeys = new ArrayList<>();
+        java.util.Set<String> newDerivedCosKeys = new java.util.HashSet<>();
+        for (MediaRow m : mediaRows) {
+            if (m.cosKey != null && !m.cosKey.isBlank()) newDerivedCosKeys.add(m.cosKey);
+        }
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
@@ -518,11 +665,38 @@ public class UserDocumentOutboxWorker {
                     abortJob(jobId);
                     return;
                 }
+                // Capture prior derived figure keys so we can prune orphaned files after commit
+                try (PreparedStatement sel = conn.prepareStatement(
+                        "SELECT cos_key FROM doc_media_units WHERE doc_id = ? AND owner_user_id = ? AND cos_key IS NOT NULL")) {
+                    sel.setString(1, docId);
+                    sel.setLong(2, ownerUserId);
+                    try (ResultSet rs = sel.executeQuery()) {
+                        while (rs.next()) {
+                            String oldKey = rs.getString(1);
+                            if (oldKey != null && oldKey.contains("/derived/") && !newDerivedCosKeys.contains(oldKey)) {
+                                staleDerivedCosKeys.add(oldKey);
+                            }
+                        }
+                    }
+                }
+                // Strictly wipe prior links & media units for this docId before inserting the fresh batch
+                try (PreparedStatement delLinks = conn.prepareStatement(
+                        "DELETE FROM doc_chunk_media_links WHERE doc_id = ? AND owner_user_id = ?")) {
+                    delLinks.setString(1, docId);
+                    delLinks.setLong(2, ownerUserId);
+                    delLinks.executeUpdate();
+                }
+                try (PreparedStatement delMedia = conn.prepareStatement(
+                        "DELETE FROM doc_media_units WHERE doc_id = ? AND owner_user_id = ?")) {
+                    delMedia.setString(1, docId);
+                    delMedia.setLong(2, ownerUserId);
+                    delMedia.executeUpdate();
+                }
                 insertMediaUnits(conn, mediaRows, now);
                 if (!deepChunks.isEmpty()) {
-                    // Delete fast-lane duplicate text chunks and replace with complete deep chunks
+                    // Replace all prior fast-lane or stale deep chunks for this docId cleanly
                     try (PreparedStatement del = conn.prepareStatement(
-                            "DELETE FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ? AND is_fast_lane = TRUE")) {
+                            "DELETE FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ?")) {
                         del.setString(1, docId);
                         del.setLong(2, ownerUserId);
                         del.executeUpdate();
@@ -536,9 +710,16 @@ public class UserDocumentOutboxWorker {
                 throw ex;
             }
         }
+        // Best-effort cleanup of replaced derived figure blobs so old med-* crops do not linger in COS/fallback dir
+        for (String oldKey : staleDerivedCosKeys) {
+            try {
+                cosStorage.deleteObject(oldKey);
+            } catch (Exception ignored) { }
+        }
 
-        // 5. Dual Vector Space Milvus Writes (1024-dim text/MEDIA_DESC + 1152-dim visual media)
+        // 5. Dual Vector Space Milvus Writes (clean prior vectors for docId first for strict idempotency)
         if (vectorStore.isMilvusAvailable()) {
+            vectorStore.deleteByDoc(docId, ownerUserId);
             if (!mediaVecRows.isEmpty()) {
                 vectorStore.upsertUserMediaVectors(mediaVecRows);
             }
@@ -569,12 +750,13 @@ public class UserDocumentOutboxWorker {
             return;
         }
 
-        // 6. Overlay KG Indexing ONLY for AGRI_RELEVANT (USER_OVERLAY) — NEVER for SESSION_ONLY!
+        // 6. Overlay KG Indexing ONLY for AGRI_RELEVANT (USER_OVERLAY) — replace prior doc attributions first!
         int kgAttrs = 0;
         int kgEdges = 0;
         int kgMediaLinks = 0;
         if (isOverlay) {
             updateJobProgress(jobId, "RUNNING", 90, "正在增量构建个人农事叠加知识图谱");
+            overlayKg.removeDocumentFromOverlayKg(docId, ownerUserId);
             List<UserOverlayKnowledgeGraphService.ChunkInput> kgChunks = deepChunks.stream()
                     .map(c -> new UserOverlayKnowledgeGraphService.ChunkInput(c.chunkId, c.pageNum, c.content))
                     .toList();
@@ -588,12 +770,14 @@ public class UserDocumentOutboxWorker {
             kgMediaLinks = kgSummary.mediaLinks();
         }
 
-        // 7. Finalize status & push SSE completion event
-        String finalStatus = isOverlay ? "OVERLAY_INDEXED" : "MEDIA_AND_KG_READY";
+        // 7. Finalize status & push SSE completion event (SESSION_ONLY never uses _KG_ naming!)
+        String finalStatus = isOverlay
+                ? "OVERLAY_INDEXED"
+                : (mediaRows.isEmpty() ? "SESSION_READY" : "SESSION_MEDIA_READY");
         Instant doneAt = Instant.now();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(
                 "UPDATE user_documents SET status = ?, deep_ready_at = ?, chunk_count = ?, media_count = ?, "
-                        + "version = version + 1, updated_at = ? "
+                        + "error_message = NULL, version = version + 1, updated_at = ? "
                         + "WHERE doc_id = ? AND owner_user_id = ? AND status NOT IN ('DELETING','DELETED')")) {
             ps.setString(1, finalStatus);
             ps.setTimestamp(2, Timestamp.from(doneAt));
@@ -616,7 +800,7 @@ public class UserDocumentOutboxWorker {
                 "kgAttributions", kgAttrs,
                 "kgEdges", kgEdges,
                 "kgMediaLinks", kgMediaLinks,
-                "message", isOverlay ? "已完成图文与农事知识图谱升级" : "图文图表已就绪（仅当前会话）",
+                "message", isOverlay ? "已完成图文与农事知识图谱升级" : "已就绪（仅当前会话）",
                 "document", docView == null ? Map.of("docId", docId, "status", finalStatus) : docView
         ));
     }
@@ -748,14 +932,14 @@ public class UserDocumentOutboxWorker {
 
     private DocRow loadDoc(String docId, Long ownerUserId) throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT doc_id, owner_user_id, session_id, file_name, track, requested_mode, crop_scope, cos_prefix, cos_raw_key, status "
+                "SELECT doc_id, owner_user_id, session_id, file_name, track, requested_mode, crop_scope, cos_prefix, cos_raw_key, status, sha256 "
                         + "FROM user_documents WHERE doc_id = ? AND owner_user_id = ?")) {
             ps.setString(1, docId);
             ps.setLong(2, ownerUserId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
                 return new DocRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4),
-                        rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10));
+                        rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11));
             }
         }
     }
@@ -855,6 +1039,7 @@ public class UserDocumentOutboxWorker {
     public void shutdown() {
         stopped = true;
         poller.shutdownNow();
+        cleanupPool.shutdownNow();
         realtimePool.shutdownNow();
         deepPool.shutdownNow();
     }
@@ -863,7 +1048,7 @@ public class UserDocumentOutboxWorker {
                               String payloadJson, int priority, int attempts) {}
 
     private record DocRow(String docId, Long ownerUserId, String sessionId, String fileName, String track,
-                          String requestedMode, String cropScope, String cosPrefix, String cosRawKey, String status) {}
+                          String requestedMode, String cropScope, String cosPrefix, String cosRawKey, String status, String sha256) {}
 
     private record ChunkRow(String chunkId, String docId, Long ownerUserId, String scope, String sessionId,
                             String cropScope, String unitType, String mediaId, int chunkIndex, int pageNum,

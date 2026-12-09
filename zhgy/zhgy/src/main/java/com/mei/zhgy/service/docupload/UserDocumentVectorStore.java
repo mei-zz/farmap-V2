@@ -24,6 +24,7 @@ import io.milvus.response.SearchResultsWrapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
@@ -67,6 +68,9 @@ public class UserDocumentVectorStore {
     private final TencentCosStorageService cosStorage;
     private final UserDocumentSchemaInitializer schema;
     private final Set<String> readyCollections = ConcurrentHashMap.newKeySet();
+
+    @Value("${farmap.knowledge.lexical-degraded-min-score:0.20}")
+    private double lexicalDegradedMinScore = 0.20;
 
     @Autowired
     public UserDocumentVectorStore(
@@ -573,69 +577,206 @@ public class UserDocumentVectorStore {
                                                String cropScope, String query, int limit) {
         if (dataSource == null) return List.of();
         schema.ensureSchema();
-        StringBuilder sql = new StringBuilder(
-                "SELECT c.chunk_id, c.doc_id, d.file_name, c.owner_user_id, c.scope, c.session_id, "
-                        + "c.crop_scope, c.unit_type, c.media_id, c.chunk_index, c.page_num, c.content "
-                        + "FROM user_doc_chunks c JOIN user_documents d ON c.doc_id = d.doc_id "
-                        + "WHERE c.owner_user_id = ? AND c.scope = ? AND d.status NOT IN ('DELETING','DELETED') ");
-        List<Object> params = new ArrayList<>();
-        params.add(ownerUserId);
-        params.add(scope);
-        if ("SESSION_ONLY".equals(scope)) {
-            sql.append("AND c.session_id = ? ");
-            params.add(sessionId);
-        } else if (cropScope != null && !cropScope.isBlank() && !"all".equalsIgnoreCase(cropScope)) {
-            sql.append("AND (c.crop_scope = ? OR c.crop_scope = 'general_agri') ");
-            params.add(cropScope);
-        }
-        sql.append("ORDER BY c.created_at DESC LIMIT 400");
+        CrossLingualAgronomyQueryExpander.ExpandedQuery expanded = CrossLingualAgronomyQueryExpander.expand(query);
+        List<String> queryTokens = extractLexicalTokens(expanded.expandedText());
+        List<String> addedEnTerms = expanded.addedTerms();
+        Integer pageHint = expanded.pageHint();
 
         Map<String, UserChunkHit> all = new LinkedHashMap<>();
-        List<KnowledgeBm25.Document> docs = new ArrayList<>();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
-            for (int i = 0; i < params.size(); i++) {
-                Object v = params.get(i);
-                if (v instanceof Long l) ps.setLong(i + 1, l);
-                else ps.setString(i + 1, String.valueOf(v));
+        // Pass 1: SQL keyword candidate pre-fetch across ALL documents (CN + expanded EN terms + explicit page hint)
+        // so one large doc or cross-lingual query never misses deep pages of 80+ page English PDFs!
+        if (!queryTokens.isEmpty() || pageHint != null) {
+            LinkedHashSet<String> likeSet = new LinkedHashSet<>();
+            // Prioritize expanded English terms & specific alphanumeric tokens alongside Chinese terms
+            for (String en : addedEnTerms) {
+                if (en.length() >= 3) likeSet.add(en);
+                if (likeSet.size() >= 12) break;
             }
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    UserChunkHit hit = readChunkRow(rs);
-                    all.put(hit.chunkId, hit);
-                    docs.add(new KnowledgeBm25.Document(hit.chunkId, hit.docTitle + " " + hit.content));
+            for (String tok : queryTokens) {
+                if (tok.length() >= 2) likeSet.add(tok);
+                if (likeSet.size() >= 20) break;
+            }
+            List<String> likeTokens = new ArrayList<>(likeSet);
+            if (!likeTokens.isEmpty() || pageHint != null) {
+                StringBuilder kwSql = new StringBuilder(
+                        "SELECT c.chunk_id, c.doc_id, d.file_name, c.owner_user_id, c.scope, c.session_id, "
+                                + "c.crop_scope, c.unit_type, c.media_id, c.chunk_index, c.page_num, c.content "
+                                + "FROM user_doc_chunks c JOIN user_documents d ON c.doc_id = d.doc_id "
+                                + "WHERE c.owner_user_id = ? AND c.scope = ? AND d.status NOT IN ('DELETING','DELETED') ");
+                List<Object> kwParams = new ArrayList<>();
+                kwParams.add(ownerUserId);
+                kwParams.add(scope);
+                if ("SESSION_ONLY".equals(scope)) {
+                    kwSql.append("AND c.session_id = ? ");
+                    kwParams.add(sessionId);
+                } else if (cropScope != null && !cropScope.isBlank() && !"all".equalsIgnoreCase(cropScope)) {
+                    kwSql.append("AND (c.crop_scope = ? OR c.crop_scope = 'general_agri') ");
+                    kwParams.add(cropScope);
                 }
+                kwSql.append("AND (");
+                int condIdx = 0;
+                if (pageHint != null) {
+                    kwSql.append("c.page_num = ?");
+                    kwParams.add(pageHint);
+                    condIdx++;
+                }
+                for (String lt : likeTokens) {
+                    if (condIdx > 0) kwSql.append(" OR ");
+                    kwSql.append("LOWER(c.content) LIKE ? OR LOWER(d.file_name) LIKE ?");
+                    String pattern = "%" + lt.toLowerCase(java.util.Locale.ROOT) + "%";
+                    kwParams.add(pattern);
+                    kwParams.add(pattern);
+                    condIdx++;
+                }
+                kwSql.append(") ORDER BY CASE WHEN c.unit_type IN ('TABLE','TEXT') THEN 0 ELSE 1 END, c.created_at DESC LIMIT 360");
+                loadChunkCandidates(kwSql.toString(), kwParams, all);
             }
-        } catch (Exception ex) {
-            log.debug("searchMysqlBm25 failed: {}", ex.getMessage());
-            return List.of();
         }
+
+        // Pass 2: Recent chunks fallback (capped per-query) so broad/blank queries still have candidates
+        if (all.size() < 200) {
+            StringBuilder sql = new StringBuilder(
+                    "SELECT c.chunk_id, c.doc_id, d.file_name, c.owner_user_id, c.scope, c.session_id, "
+                            + "c.crop_scope, c.unit_type, c.media_id, c.chunk_index, c.page_num, c.content "
+                            + "FROM user_doc_chunks c JOIN user_documents d ON c.doc_id = d.doc_id "
+                            + "WHERE c.owner_user_id = ? AND c.scope = ? AND d.status NOT IN ('DELETING','DELETED') ");
+            List<Object> params = new ArrayList<>();
+            params.add(ownerUserId);
+            params.add(scope);
+            if ("SESSION_ONLY".equals(scope)) {
+                sql.append("AND c.session_id = ? ");
+                params.add(sessionId);
+            } else if (cropScope != null && !cropScope.isBlank() && !"all".equalsIgnoreCase(cropScope)) {
+                sql.append("AND (c.crop_scope = ? OR c.crop_scope = 'general_agri') ");
+                params.add(cropScope);
+            }
+            sql.append("ORDER BY c.created_at DESC LIMIT 250");
+            loadChunkCandidates(sql.toString(), params, all);
+        }
+
         if (all.isEmpty()) return List.of();
 
         // If query is blank (e.g., "summarize the uploaded document"), return initial ordered chunks
         if (query == null || query.isBlank()) {
             List<UserChunkHit> ordered = new ArrayList<>(all.values());
             ordered.sort(Comparator.comparingInt((UserChunkHit h) -> h.pageNum).thenComparingInt(h -> h.chunkIndex));
-            return ordered.size() > limit ? ordered.subList(0, limit) : ordered;
+            return ordered.size() > limit ? new ArrayList<>(ordered.subList(0, limit)) : ordered;
         }
 
+        List<KnowledgeBm25.Document> docs = new ArrayList<>(all.size());
+        for (UserChunkHit hit : all.values()) {
+            docs.add(new KnowledgeBm25.Document(hit.chunkId, hit.docTitle + " " + hit.content));
+        }
         KnowledgeBm25.Bm25Corpus corpus = new KnowledgeBm25().buildCorpus(docs);
+        Map<String, Double> bm25Map = new LinkedHashMap<>();
+        double maxBm25 = 0.0;
+        String bm25Query = expanded.expandedText();
+        for (KnowledgeBm25.ScoredDocument sd : corpus.scoreAgainst(bm25Query, Math.max(limit * 4, 32))) {
+            if (sd.score() > 0) {
+                bm25Map.put(sd.document().id(), sd.score());
+                if (sd.score() > maxBm25) maxBm25 = sd.score();
+            }
+        }
+
+        // Hybrid lexical calibration: normalize BM25 + bilingual anchor coverage + explicit page hint boost
         List<UserChunkHit> scoredOut = new ArrayList<>();
-        for (KnowledgeBm25.ScoredDocument sd : corpus.scoreAgainst(query, limit)) {
-            if (sd.score() <= 0) continue;
-            UserChunkHit hit = all.get(sd.document().id());
-            if (hit != null) {
-                hit.bm25Score = sd.score();
+        for (UserChunkHit hit : all.values()) {
+            String hayLower = ((hit.docTitle == null ? "" : hit.docTitle) + " " + (hit.content == null ? "" : hit.content))
+                    .toLowerCase(java.util.Locale.ROOT);
+            double normBm25 = maxBm25 > 0 ? (bm25Map.getOrDefault(hit.chunkId, 0.0) / maxBm25) : 0.0;
+            double tokenCoverage = computeAnchorOverlap(hayLower, queryTokens);
+            double enCoverage = addedEnTerms.isEmpty() ? 0.0 : computeAnchorOverlap(hayLower, addedEnTerms);
+            double effectiveCoverage = Math.max(tokenCoverage, enCoverage * 0.92);
+            boolean pageMatch = pageHint != null && hit.pageNum == pageHint;
+            if (normBm25 <= 0 && effectiveCoverage <= 0 && !pageMatch) continue;
+
+            double calibrated = Math.min(0.95, normBm25 * 0.55 + effectiveCoverage * 0.55);
+            if (pageMatch) {
+                calibrated = Math.min(0.96, calibrated + 0.16);
+            }
+            if ("TABLE".equals(hit.unitType) && (hayLower.contains("|") && (query.contains("表") || query.contains("配比") || query.contains("PHI") || query.contains("REI")))) {
+                calibrated = Math.min(0.96, calibrated + 0.10);
+            }
+            if ("MEDIA_DESC".equals(hit.unitType) && (query.contains("图") || query.contains("折线") || query.contains("柱状"))) {
+                calibrated = Math.min(0.96, calibrated + 0.08);
+            }
+            if (calibrated >= lexicalDegradedMinScore) {
+                hit.bm25Score = calibrated;
                 scoredOut.add(hit);
             }
         }
+        scoredOut.sort(Comparator.comparingDouble((UserChunkHit h) -> h.bm25Score).reversed());
+        if (scoredOut.size() > limit) {
+            scoredOut = new ArrayList<>(scoredOut.subList(0, limit));
+        }
+
         // For SESSION_ONLY, if user asked a generic question ("这份文档讲了什么"), return leading chunks
         if (scoredOut.isEmpty() && "SESSION_ONLY".equals(scope)) {
             List<UserChunkHit> ordered = new ArrayList<>(all.values());
             ordered.sort(Comparator.comparingInt((UserChunkHit h) -> h.pageNum).thenComparingInt(h -> h.chunkIndex));
             for (UserChunkHit h : ordered) h.bm25Score = 0.25;
-            return ordered.size() > limit ? ordered.subList(0, limit) : ordered;
+            return ordered.size() > limit ? new ArrayList<>(ordered.subList(0, limit)) : ordered;
         }
         return scoredOut;
+    }
+
+    private void loadChunkCandidates(String sql, List<Object> params, Map<String, UserChunkHit> target) {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < params.size(); i++) {
+                Object v = params.get(i);
+                if (v instanceof Long l) ps.setLong(i + 1, l);
+                else if (v instanceof Integer n) ps.setInt(i + 1, n);
+                else ps.setString(i + 1, String.valueOf(v));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    UserChunkHit hit = readChunkRow(rs);
+                    target.putIfAbsent(hit.chunkId, hit);
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("loadChunkCandidates failed: {}", ex.getMessage());
+        }
+    }
+
+    private List<String> extractLexicalTokens(String query) {
+        if (query == null || query.isBlank()) return List.of();
+        LinkedHashSet<String> tokens = new LinkedHashSet<>();
+        // 1. Whitespace/punctuation split terms (preserves codes like MM_QA_DOCX_REDLINE_2026, 1500倍液, 18.6%, 128mm, PHI, 表1)
+        for (String raw : query.split("[\\s,，。；;、？?!！()（）\\[\\]《》\"'：:]+")) {
+            String t = raw.trim();
+            if (t.length() >= 2) tokens.add(t);
+        }
+        // 2. Also extract distinct alphanumeric/unit anchors and CJK 2-4 char sub-phrases
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[A-Za-z0-9_\\-.%]+(?:[\\u4e00-\\u9fa5]{1,3})?|[\\u4e00-\\u9fa5]{2,8}")
+                .matcher(query);
+        while (m.find()) {
+            String tok = m.group().trim();
+            if (tok.length() >= 2) tokens.add(tok);
+            // If long CJK span (>4 chars), add leading/trailing 2-3 char anchors
+            if (tok.matches("[\\u4e00-\\u9fa5]{5,}")) {
+                tokens.add(tok.substring(0, 3));
+                tokens.add(tok.substring(tok.length() - 3));
+            }
+        }
+        return new ArrayList<>(tokens);
+    }
+
+    private double computeAnchorOverlap(String hayLower, List<String> tokens) {
+        if (tokens == null || tokens.isEmpty() || hayLower == null || hayLower.isBlank()) return 0.0;
+        double weightedHits = 0.0;
+        double totalWeight = 0.0;
+        for (String tok : tokens) {
+            String lower = tok.toLowerCase(java.util.Locale.ROOT);
+            // Give stronger weight to specific identifiers, dosage numbers, and domain nouns
+            boolean specific = lower.matches(".*[0-9_].*") || lower.length() >= 3;
+            double w = specific ? 1.5 : 1.0;
+            totalWeight += w;
+            if (hayLower.contains(lower)) {
+                weightedHits += w;
+            }
+        }
+        return totalWeight <= 0 ? 0.0 : (weightedHits / totalWeight);
     }
 
     private List<UserChunkHit> fuseChunkHits(List<UserChunkHit> dense, List<UserChunkHit> lexical, int limit) {

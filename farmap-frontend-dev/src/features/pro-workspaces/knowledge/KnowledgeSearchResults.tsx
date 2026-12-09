@@ -33,6 +33,11 @@ import {
   calculatePlotDosage,
   parseAgronomyCard,
 } from "./knowledgePrescription";
+import {
+  MEDIA_FALLBACK_SVG,
+  formatMediaTypeLabel,
+  sanitizeMediaText,
+} from "@/features/copilot/documentUploadService";
 import { useAIContextStore } from "@/store/aiContext";
 
 type SourceFilter = "all" | "standard" | "disease" | "case" | "user";
@@ -239,7 +244,13 @@ export function KnowledgeSearchResults({
                         : "系统标准病害"}
                     {img.score != null && img.score > 0.25 ? ` · ${Math.round(img.score * 100)}%` : ""}
                   </span>
-                  <Image src={img.imageUrl} alt={img.labelCn} loading="lazy" preview={{ mask: "放大" }} />
+                  <Image
+                    src={img.imageUrl}
+                    alt={img.labelCn}
+                    fallback={MEDIA_FALLBACK_SVG}
+                    loading="lazy"
+                    preview={{ mask: "放大" }}
+                  />
                   <div className="kc-mm-card-foot">
                     <strong>{img.labelCn || img.diseaseKey || img.stageCode || img.docTitle}</strong>
                     <span>
@@ -378,6 +389,7 @@ export function KnowledgeSearchResults({
                                 : "官方种植规范"}
                         </span>
                         <span
+                          title={result.citationTag || undefined}
                           style={{
                             fontSize: 11,
                             fontWeight: 600,
@@ -387,7 +399,7 @@ export function KnowledgeSearchResults({
                             color: result.origin === "USER_OVERLAY" ? "#1d4ed8" : "#156245",
                           }}
                         >
-                          {result.citationTag || (result.origin === "USER_OVERLAY" ? "USR" : "SYS")}
+                          {result.origin === "USER_OVERLAY" ? "个人文档" : "官方依据"}
                         </span>
                         <span className="kc-card-kind-pill">{CARD_KIND_LABEL[card.kind]}</span>
                       </div>
@@ -530,7 +542,7 @@ export function KnowledgeSearchResults({
                         </div>
                         <div className="kc-dosage-calc-result">
                           <strong>{plotEstimate.summary}</strong>
-                          <small>{plotEstimate.detail}</small>
+                          <small>{plotEstimate.detail} · {plotEstimate.disclaimer}</small>
                         </div>
                       </div>
                     )}
@@ -607,7 +619,8 @@ export function KnowledgeSearchResults({
                                 {m.imageUrl && (
                                   <Image
                                     src={m.imageUrl}
-                                    alt={m.captionText || m.mediaType || "文档配图"}
+                                    alt={sanitizeMediaText(m.captionText, result.documentTitle) || formatMediaTypeLabel(m.mediaType)}
+                                    fallback={MEDIA_FALLBACK_SVG}
                                     width={112}
                                     height={76}
                                     style={{ objectFit: "cover" }}
@@ -615,7 +628,8 @@ export function KnowledgeSearchResults({
                                   />
                                 )}
                                 <div style={{ padding: "3px 6px", fontSize: 10.5, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                  {m.pageNum ? `P${m.pageNum} · ` : ""}{m.captionText || m.mediaType || "配图"}
+                                  {m.pageNum ? `P${m.pageNum} · ` : ""}
+                                  {sanitizeMediaText(m.captionText, result.documentTitle) || formatMediaTypeLabel(m.mediaType)}
                                 </div>
                               </div>
                             ))}

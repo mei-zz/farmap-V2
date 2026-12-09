@@ -205,19 +205,24 @@ function CollapsibleProcessStrip({
   const [open, setOpen] = useState(pending);
   useEffect(() => { setOpen(pending); }, [pending]);
   if (!thinkingParts.length && !toolParts.length) return null;
+  const isBenignNoMatch = (t: MessageToolCallPart) =>
+    Boolean(t.summary && /(?:未命中|命中\s*0\s*条|无匹配|未找到匹配|暂未写入)/.test(t.summary));
   const runningTools = toolParts.filter((t) => t.status === "running");
-  const doneTools = toolParts.filter((t) => t.status === "done");
-  const failedTools = toolParts.filter((t) => t.status === "failed");
+  const noMatchTools = toolParts.filter((t) => t.status !== "running" && isBenignNoMatch(t));
+  const doneTools = toolParts.filter((t) => t.status === "done" && !isBenignNoMatch(t));
+  const failedTools = toolParts.filter((t) => t.status === "failed" && !isBenignNoMatch(t));
   const isRunning = pending && (runningTools.length > 0 || thinkingParts.some((t) => t.status === "running"));
   const activeLabel = runningTools[0]
     ? (runningTools[0].label || chatToolLabel(runningTools[0].toolName))
     : thinkingParts[thinkingParts.length - 1]?.label;
   const summaryText = isRunning
     ? (toolParts.length > 0
-      ? `正在核验农情（已完成 ${doneTools.length}/${toolParts.length}：${activeLabel ?? "处理中"}）`
+      ? `正在核验农情（已完成 ${doneTools.length + noMatchTools.length}/${toolParts.length}：${activeLabel ?? "处理中"}）`
       : (activeLabel || "正在结合你的农场情况…"))
     : toolParts.length > 0
-      ? `已完成 ${doneTools.length} 项农情核验${failedTools.length > 0 ? `（${failedTools.length} 项跳过）` : ""}`
+      ? (failedTools.length === 0 && noMatchTools.length > 0 && doneTools.length === 0
+        ? "已完成核验 · 未命中匹配文档"
+        : `已完成 ${doneTools.length} 项农情核验${noMatchTools.length > 0 ? `（${noMatchTools.length} 项未命中）` : ""}${failedTools.length > 0 ? `（${failedTools.length} 项跳过）` : ""}`)
       : (thinkingParts[thinkingParts.length - 1]?.label || "分析完成");
 
   return (

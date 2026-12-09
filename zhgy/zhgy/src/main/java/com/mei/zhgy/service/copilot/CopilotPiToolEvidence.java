@@ -160,7 +160,8 @@ final class CopilotPiToolEvidence {
                         "用户已授权的业务记录", "FarMap 业务台账", toolName, farmId, fieldId);
             }
             case "search_multimodal_knowledge" -> {
-                if (("OK".equals(status) || "READY".equals(status)) && data.get("chunks") instanceof List<?> chunks) {
+                if (!"ERROR".equalsIgnoreCase(status) && !"REJECTED_OUT_OF_DOMAIN".equalsIgnoreCase(status)
+                        && data.get("chunks") instanceof List<?> chunks) {
                     List<String> aliases = new ArrayList<>();
                     List<Map<String, Object>> citedChunks = new ArrayList<>();
                     var citations = new ArrayList<PiAgentRuntime.ToolCitation>();
@@ -168,6 +169,8 @@ final class CopilotPiToolEvidence {
                         var copy = new LinkedHashMap<String, Object>();
                         candidate.forEach((key, value) -> { if (key instanceof String name) copy.put(name, value); });
                         String cid = mapText(copy, "chunkId");
+                        String docId = mapText(copy, "documentId");
+                        String rawTag = mapText(copy, "citationTag");
                         String title = mapText(copy, "documentTitle");
                         String origin = mapText(copy, "origin");
                         String srcName = "USER_OVERLAY".equals(origin) ? "我的农事文档（叠加层）" : "系统农艺规范";
@@ -179,6 +182,16 @@ final class CopilotPiToolEvidence {
                             if (evidence != null) {
                                 copy.put("evidenceId", evidence.alias());
                                 copy.put("citationMarker", "[" + evidence.alias().substring(1) + "]");
+                                if (rawTag != null) {
+                                    ledger.registerExternalTag(rawTag, evidence);
+                                }
+                                String prefix = "USER_OVERLAY".equals(origin) ? "USR" : "SYS";
+                                if (docId != null) {
+                                    ledger.registerExternalTag("[" + prefix + "#" + docId + "#" + cid + "]", evidence);
+                                    ledger.registerExternalTag("[" + prefix + "#" + docId + "]", evidence);
+                                }
+                                // Remove raw internal tag from LLM-facing payload so the model cites via [1]/[2] only.
+                                copy.remove("citationTag");
                                 aliases.add(evidence.alias());
                                 Double score = copy.get("score") instanceof Number n ? n.doubleValue() : null;
                                 citations.add(toolCitation(evidence, "knowledge", origin, null, title, score, null));
@@ -200,6 +213,8 @@ final class CopilotPiToolEvidence {
                         var copy = new LinkedHashMap<String, Object>();
                         candidate.forEach((key, value) -> { if (key instanceof String name) copy.put(name, value); });
                         String cid = mapText(copy, "chunkId");
+                        String docId = mapText(copy, "docId");
+                        if (docId == null) docId = mapText(copy, "documentId");
                         String title = mapText(copy, "documentTitle");
                         String content = mapText(copy, "content");
                         if (cid != null) {
@@ -209,8 +224,14 @@ final class CopilotPiToolEvidence {
                             if (evidence != null) {
                                 copy.put("evidenceId", evidence.alias());
                                 copy.put("citationMarker", "[" + evidence.alias().substring(1) + "]");
+                                if (docId != null) {
+                                    ledger.registerExternalTag("[SES#" + docId + "#" + cid + "]", evidence);
+                                    ledger.registerExternalTag("[SES#" + docId + "]", evidence);
+                                    ledger.registerExternalTag("[USR#" + docId + "#" + cid + "]", evidence);
+                                }
+                                copy.remove("citationTag");
                                 aliases.add(evidence.alias());
-                                citations.add(toolCitation(evidence, "session_document", "SESSION_ONLY", null, title, null, null));
+                                citations.add(toolCitation(evidence, "knowledge", "SESSION_ONLY", null, title, null, null));
                             }
                         }
                         citedChunks.add(copy);

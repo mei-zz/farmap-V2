@@ -198,12 +198,41 @@ function edgePath(
 
 export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", onSelect }: Props) {
   const [hidden, setHidden] = useState<Set<KnowledgeCategory>>(new Set());
+  const [onlyOverlay, setOnlyOverlay] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [hoveredId, setHoveredId] = useState<string>();
   const selected = graph.nodes.find((node) => node.id === selectedId);
 
+  const hasOverlay = useMemo(
+    () =>
+      graph.nodes.some((n) => {
+        const sc = String(n.metadata?.scope ?? "");
+        return sc === "USER_OVERLAY" || sc === "SYSTEM_WITH_OVERLAY";
+      }) || graph.edges.some((e) => e.type === "USER_OVERLAY"),
+    [graph.nodes, graph.edges],
+  );
+
   const visibleNodes = useMemo(() => {
-    const base = graph.nodes.filter((node) => !hidden.has(node.category));
+    let base = graph.nodes.filter((node) => !hidden.has(node.category));
+    if (onlyOverlay && hasOverlay) {
+      const overlayIds = new Set(
+        base
+          .filter((n) => {
+            const sc = String(n.metadata?.scope ?? "");
+            return sc === "USER_OVERLAY" || sc === "SYSTEM_WITH_OVERLAY";
+          })
+          .map((n) => n.id),
+      );
+      graph.edges.forEach((edge) => {
+        if (edge.type === "USER_OVERLAY") {
+          overlayIds.add(edge.source);
+          overlayIds.add(edge.target);
+        }
+      });
+      if (overlayIds.size > 0) {
+        base = base.filter((n) => overlayIds.has(n.id));
+      }
+    }
     if (activeCategory === "all") return base;
     const primaryIds = new Set(base.filter((n) => n.category === activeCategory).map((n) => n.id));
     if (primaryIds.size === 0) return base;
@@ -213,7 +242,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
       if (primaryIds.has(edge.target)) keepIds.add(edge.source);
     });
     return base.filter((n) => keepIds.has(n.id));
-  }, [graph.nodes, graph.edges, hidden, activeCategory]);
+  }, [graph.nodes, graph.edges, hidden, activeCategory, onlyOverlay, hasOverlay]);
   const visibleIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
   const visibleEdges = useMemo(
     () =>
@@ -277,6 +306,16 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
             >
               <path d="M0,0 L8,4 L0,8 z" fill="#2E7D5B" />
             </marker>
+            <marker
+              id="kc-arrow-overlay"
+              markerWidth="8"
+              markerHeight="8"
+              refX="7"
+              refY="4"
+              orient="auto"
+            >
+              <path d="M0,0 L8,4 L0,8 z" fill="#7C3AED" />
+            </marker>
           </defs>
           <g
             transform={`translate(${(layout.width * (1 - zoom)) / 2} ${
@@ -288,6 +327,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
               const to = layout.positions.get(edge.target);
               if (!from || !to) return null;
               const active = selectedEdges.some((item) => item.id === edge.id);
+              const isOverlayEdge = edge.type === "USER_OVERLAY";
               const dimmed = Boolean(selected && !active);
               const path = edgePath(
                 from,
@@ -301,7 +341,16 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                   <path
                     d={path.d}
                     className={active ? "kc-graph-edge is-active" : "kc-graph-edge"}
-                    markerEnd={`url(#${active ? "kc-arrow-active" : "kc-arrow"})`}
+                    style={
+                      isOverlayEdge
+                        ? {
+                            stroke: "#7C3AED",
+                            strokeDasharray: "6 4",
+                            strokeWidth: active ? 2.4 : 1.7,
+                          }
+                        : undefined
+                    }
+                    markerEnd={`url(#${isOverlayEdge ? "kc-arrow-overlay" : active ? "kc-arrow-active" : "kc-arrow"})`}
                   />
                   {(active ||
                     Boolean(
@@ -312,6 +361,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                       x={path.label.x}
                       y={path.label.y - 3}
                       className="kc-graph-edge-label"
+                      style={isOverlayEdge ? { fill: "#6D28D9", fontWeight: 600 } : undefined}
                     >
                       {edge.label}
                     </text>
@@ -326,8 +376,16 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
               const radius = layout.radii.get(node.id) ?? 15;
               const isSelected = node.id === selectedId;
               const isRelated = !selected || related?.has(node.id);
+              const scope = String(node.metadata?.scope ?? "SYSTEM");
+              const isUserOverlay = scope === "USER_OVERLAY";
+              const isSystemWithOverlay = scope === "SYSTEM_WITH_OVERLAY";
               const label = displayLabel(node);
               const lines = wrapLabel(label);
+              const scopeLabel = isUserOverlay
+                ? "我的文档叠加实体（仅本人可见）"
+                : isSystemWithOverlay
+                  ? "系统农艺基座 + 个人文档补充"
+                  : "系统农艺基座（只读）";
               return (
                 <Fragment key={node.id}>
                   <g
@@ -343,22 +401,34 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                       if (event.key === "Enter" || event.key === " ") onSelect(node);
                     }}
                   >
-                    <title>{`${label} · ${node.summary}`}</title>
+                    <title>{`${label} · ${scopeLabel} · ${node.summary}`}</title>
                     {isSelected && (
                       <circle
                         cx={point.x}
                         cy={point.y}
                         r={radius + 9}
-                        fill={category.color}
+                        fill={isUserOverlay ? "#7C3AED" : category.color}
                         opacity="0.18"
                         className="kc-graph-node__halo"
+                      />
+                    )}
+                    {(isUserOverlay || isSystemWithOverlay) && (
+                      <circle
+                        cx={point.x}
+                        cy={point.y}
+                        r={radius + 4.5}
+                        fill="none"
+                        stroke="#7C3AED"
+                        strokeWidth={2}
+                        strokeDasharray={isUserOverlay ? "4 2.5" : undefined}
+                        opacity={0.92}
                       />
                     )}
                     <circle
                       cx={point.x}
                       cy={point.y}
                       r={radius}
-                      fill={category.color}
+                      fill={isUserOverlay ? "#7C3AED" : category.color}
                       stroke={isSelected ? "#D4A017" : "#FFFFFF"}
                       strokeWidth={isSelected ? 3 : 2}
                     />
@@ -371,9 +441,10 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                     />
                     <text
                       x={point.x}
-                      y={point.y + radius + 15}
+                      y={point.y + radius + 16}
                       textAnchor="middle"
                       className="kc-graph-node__label"
+                      style={isUserOverlay ? { fill: "#5B21B6", fontWeight: 600 } : undefined}
                     >
                       {lines.map((line, index) => (
                         <tspan key={line + index} x={point.x} dy={index === 0 ? 0 : 13}>
@@ -406,6 +477,31 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
             </button>
           );
         })}
+        {hasOverlay && (
+          <>
+            <span
+              className="kc-legend-item is-enabled"
+              style={{ borderColor: "#ddd6fe", color: "#5b21b6", background: "#f5f3ff", cursor: "default" }}
+              title="紫色外环/虚线边表示仅您本人可见的个人农事文档叠加层（系统基座只读不变）"
+            >
+              <i style={{ background: "#7C3AED" }} />
+              我的文档叠加（虚线边）
+            </span>
+            <button
+              type="button"
+              className={onlyOverlay ? "kc-legend-item is-enabled" : "kc-legend-item"}
+              style={
+                onlyOverlay
+                  ? { background: "#7C3AED", color: "#fff", borderColor: "#7C3AED", fontWeight: 600 }
+                  : { borderColor: "#c4b5fd", color: "#6d28d9" }
+              }
+              onClick={() => setOnlyOverlay((v) => !v)}
+              title="一键只看个人文档叠加的新增节点、被补充节点与增量关系"
+            >
+              {onlyOverlay ? "✓ 仅看我的叠加增量" : "仅看我的叠加增量"}
+            </button>
+          </>
+        )}
       </div>
 
       <div className="kc-graph-controls">
@@ -423,6 +519,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
           aria-label="重置图谱"
           onClick={() => {
             setHidden(new Set());
+            setOnlyOverlay(false);
             setZoom(1);
             onSelect(undefined);
           }}

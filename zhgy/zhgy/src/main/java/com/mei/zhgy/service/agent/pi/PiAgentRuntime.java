@@ -74,7 +74,8 @@ public class PiAgentRuntime {
     @Value("${bailian.api.url:https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}") private String baseUrl;
     @Value("${farmap.ai.router.fast-model:qwen-flash}") private String model;
     @Value("${farmap.ai.router.default-model:qwen-plus-2025-07-28}") private String fallbackModel;
-    @Value("${farmap.ai.generation.copilot-max-output-tokens:2048}") private int maxOutputTokens = 2048;
+    @Value("${farmap.ai.generation.copilot-max-output-tokens:${FARMAP_PI_MAX_OUTPUT_TOKENS:5500}}") private int maxOutputTokens = 5500;
+    @Value("${farmap.agent.pi.context-window:${FARMAP_PI_CONTEXT_WINDOW:65536}}") private int contextWindow = 65536;
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules()
             .disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     private final Object lock = new Object();
@@ -313,8 +314,15 @@ public class PiAgentRuntime {
             reply = tool.progressExecutor() == null ? tool.execute().apply(args) : tool.progressExecutor().execute(args, progress);
             text = mapper.writeValueAsString(reply.data());
             if (text.length() > MAX_TOOL_TEXT) {
-                reply = ToolReply.error("TOOL_RESULT_TOO_LARGE");
-                text = "{\"status\":\"TOOL_RESULT_TOO_LARGE\"}";
+                // Defensive safety compaction: never hard-crash a valid retrieval tool with TOOL_RESULT_TOO_LARGE
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("status", "TRUNCATED_SAFELY");
+                fallback.put("truncated", true);
+                fallback.put("originalLength", text.length());
+                fallback.put("preview", text.substring(0, Math.min(text.length(), 15_000)));
+                fallback.put("truncationHint", "工具返回内容超过单次安全上限，已保留前 15,000 字符摘要；请使用更精确的关键词或页码缩小范围。");
+                text = mapper.writeValueAsString(fallback);
+                reply = new ToolReply(fallback, reply.uiBlock(), reply.citations(), false);
             }
         } catch (RuntimeException | IOException ex) {
             reply = ToolReply.error("TOOL_UNAVAILABLE");
@@ -345,6 +353,17 @@ public class PiAgentRuntime {
         }
         JsonNode isError = source.get("isError");
         if (isError != null && isError.isBoolean()) safe.put("isError", isError.booleanValue());
+        JsonNode emptyNode = source.get("empty");
+        if (emptyNode != null && emptyNode.isBoolean()) safe.put("empty", emptyNode.booleanValue());
+        JsonNode hitCountNode = source.get("hitCount");
+        if (hitCountNode != null && hitCountNode.isIntegralNumber() && hitCountNode.canConvertToInt() && hitCountNode.intValue() >= 0) {
+            safe.put("hitCount", hitCountNode.intValue());
+        }
+        JsonNode errorCodeNode = source.get("errorCode");
+        if (errorCodeNode != null && errorCodeNode.isTextual()) {
+            String errCode = errorCodeNode.asText("");
+            if (errCode.matches("[A-Z0-9_]{1,64}")) safe.put("errorCode", errCode);
+        }
         JsonNode summaryNode = source.get("summary");
         if (summaryNode != null && summaryNode.isTextual()) {
             String cleaned = summaryNode.asText("").replaceAll("[<>\\r\\n\\u0000]", " ").replaceAll("\\s+", " ").trim();
@@ -390,7 +409,8 @@ public class PiAgentRuntime {
                     env.put("FARMAP_PI_MODEL", model == null ? "" : model);
                     env.put("FARMAP_PI_FALLBACK_MODEL", fallbackModel == null ? "" : fallbackModel);
                 }
-                env.put("FARMAP_PI_MAX_OUTPUT_TOKENS", String.valueOf(Math.max(256, maxOutputTokens)));
+                env.put("FARMAP_PI_MAX_OUTPUT_TOKENS", String.valueOf(Math.max(256, Math.min(8192, maxOutputTokens))));
+                env.put("FARMAP_PI_CONTEXT_WINDOW", String.valueOf(Math.max(8192, Math.min(131072, contextWindow))));
                 Worker w = new Worker(builder.start()); current = w;
                 Thread reader = new Thread(() -> read(w), "farmap-pi-stdout"); reader.setDaemon(true); reader.start();
                 Thread stderr = new Thread(() -> readStderr(w), "farmap-pi-stderr"); stderr.setDaemon(true); stderr.start();

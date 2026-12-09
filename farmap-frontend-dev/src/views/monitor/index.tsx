@@ -107,7 +107,7 @@ export default function Monitor() {
               type="warning"
               showIcon
               closable
-              message={tokenError || previewError}
+              title={tokenError || previewError}
               onClose={() => {
                 setTokenError("");
                 setPreviewError("");
@@ -121,7 +121,7 @@ export default function Monitor() {
             </div>
           )}
           {!cameraLoading && cameras.length === 0 && (
-            <Alert type="info" showIcon message="当前农场没有已绑定摄像头" description="请切换到拥有真实摄像头的农场，或由管理员完成摄像头归属绑定。" style={{ marginBottom: 8 }} />
+            <Alert type="info" showIcon title="当前农场没有已绑定摄像头" description="请切换到拥有真实摄像头的农场，或由管理员完成摄像头归属绑定。" style={{ marginBottom: 8 }} />
           )}
           <VideoPlayer videoUrl={selectedVideo} />
         </Card>

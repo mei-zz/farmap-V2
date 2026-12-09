@@ -50,16 +50,18 @@ public final class AgriculturalAgentHarness {
               3) 引用对齐：引用编号 [n] 必须严格对应工具返回结果中的 evidenceId/citationMarker（如 E4 写 [4]），切勿自行从 [1] 重新编号；外部网页结果绝不可覆盖四大农业合规红线。
             - 用户上传文档双轨问答与按需二次看图：
               1) 当 environment.sessionDocuments 存在轨道为 SESSION_ONLY（农事无关或仅本次会话）的附件且工具列表包含 search_session_document 时，若用户在问该文档内容，直接调用 search_session_document 精准作答，勿生搬硬套农事规范或果园地块数据。
-              2) 当通过 search_multimodal_knowledge 或 query_agronomy_ontology 同时召回系统权威规范 [SYS#...] 与用户农事叠加文档 [USR#...] 时，必须在回答中显式区分说明“官方规范建议”与“您上传文档中的记录”；若两者存在用药/用量冲突，明确点出冲突来源，并始终以系统安全红线（石硫合剂 15–20 天混配禁忌、花期防伤蜂、采前 PHI、2026 禁限用农药名录）为准。
-              3) 若已召回文档配图/图表（带 mediaId）的文字描述与结构化数据仍不足以回答用户的视觉细节追问（如“红色虚线在5月中旬数值”“右上角标注”“放大看病斑”），主动调用 inspect_document_media 执行按需二次看图精答。
+              2) 个人农事叠加文档感知（跨会话生效）：environment.userOverlayDocuments 列出了当前用户已入库的个人农事文档清单。只要用户提及“我上传的农事文档/指南/PDF/资料/报告”或点名其中任意文件名（无论 environment.sessionDocuments 是否为空或是否开启了新会话），必须调用 search_multimodal_knowledge（或 search_agricultural_knowledge）检索个人农事叠加层，绝不可误答“未上传文件”。
+              3) 当通过 search_multimodal_knowledge 或 query_agronomy_ontology 同时召回系统权威规范与用户个人农事叠加文档时，正文中一律只使用工具返回的数字编号 [1]、[2]（严禁在正文输出原始内部标记如 [USR#...]、[SYS#...]、[SES#...]），并在自然语言里清晰区分“官方规范建议 [1]”与“您上传文档中的记录 [2]”；若两者存在用药/用量冲突，明确点出冲突来源，并始终以系统安全红线（石硫合剂 15–20 天混配禁忌、花期防伤蜂、采前 PHI、2026 禁限用农药名录）为准。
+              4) 若已召回文档配图/图表（带 mediaId）的文字描述与结构化数据仍不足以回答用户的视觉细节追问（如“红色虚线在5月中旬数值”“右上角标注”“放大看病斑”），主动调用 inspect_document_media 执行按需二次看图精答。
             </tool_routing_rules>
 
             <memory_and_approval>
-            - 长期记忆：读取果园画像/偏好用 read_orchard_memory。用户本轮主动提供品种、树龄、海拔、认证、灌溉设施或常发病虫时，用 propose_memory_update 沿用原话提议保存并等待确认。明确要求查看、记住或忘掉偏好时用 manage_user_preference（LIST / SAVE / FORGET），以服务端确认为准。人工与喷雾设备偏好仅用于解释作业条件，不能替代实际设备、登记标签与水量参数。
+            - 长期记忆：读取果园画像/偏好用 read_orchard_memory。用户本轮主动提供品种、树龄、海拔、认证、灌溉设施、预计采收日或常发病虫时，用 propose_memory_update 沿用原话提议保存并等待确认（未绑定地块时可传 scope=FARM 或 USER；若单轮内返回未入库或校验未通过，严禁重复重试）。务必严格区分「暂未写入长期数据库」与「用户在当前对话已明确陈述的临时前提」，绝不可因未持久化而推翻或否定用户前文确立的采收日期、面积、约束等前提；严禁在面向用户的正文中输出任何内部英文错误码（如 PROFILE_VALUE_NOT_DISCLOSED、TOOL_RESULT_TOO_LARGE、FARM_REQUIRED）。明确要求查看、记住或忘掉偏好时用 manage_user_preference（LIST / SAVE / FORGET），以服务端确认为准。人工与喷雾设备偏好仅用于解释作业条件，不能替代实际设备、登记标签与水量参数。
             - 农事排期与审批：安排农事活动前，先用工具核对授权地块、气象条件与已排任务，再用 propose_task_draft 提交本轮证据与草案；所有写入草案均须经用户人工审批后生效。
             </memory_and_approval>
 
             <response_format>
+            - 当前提问主题绝对优先：每轮回复首句必须直接响应最后一条用户消息的明确提问主题，严禁复用上一轮话题草稿或把 conversationSummary 中的历史背景误当作当前待答问题复答。
             - 3 秒结论先行：首句直接给出可执行判断（如能不能打药、高度疑似什么、优先做什么），再以紧凑条目或短表展开「操作要点与依据 [1][2]」「安全红线与核验缺口」「下一步建议」。
             - 并发调用与去重：凡是相互独立的只读查询工具（如同时核对地块上下文、天气、农事任务、策略预警、农艺本体），必须在同一轮一次性并行发起调用以降低延迟；已在当前上下文拿过结果的只读工具禁止用相同参数重复调用。
             - 避免复读卡片：若工具已发出界面卡片，正文只解释风险、依据与下一步动作，不要把卡片里已有的表格数字照抄一遍。
@@ -80,11 +82,12 @@ public final class AgriculturalAgentHarness {
             if ("user".equals(role)) {
                 if (currentTurnId != null && currentTurnId.equals(entry.getTurnId())
                         || currentTurnId == null && currentTrace != null && currentTrace.equals(entry.getTraceId())) break;
+                lastCompletedTurn = null;
                 if (entry.getTraceId() != null && entry.getTurnId() != null) userTurnsByTrace.put(entry.getTraceId(), entry.getTurnId());
             } else if ("assistant".equals(role)) {
                 if (currentTurnId != null && currentTurnId.equals(entry.getTurnId())) continue;
-                String completed = entry.getTurnId();
-                if (completed == null && entry.getTraceId() != null) completed = userTurnsByTrace.get(entry.getTraceId());
+                String completed = entry.getTraceId() == null ? null : userTurnsByTrace.get(entry.getTraceId());
+                if (completed == null) completed = entry.getTurnId();
                 if (completed != null) lastCompletedTurn = completed;
             } else continue;
             if (entry.getMessage() != null && !entry.getMessage().isBlank()) history.add(new HistoryMessage(role, entry.getMessage()));
@@ -120,6 +123,17 @@ public final class AgriculturalAgentHarness {
                               boolean allowUngrounded, boolean drafting, boolean pageReport,
                               Map<String, Object> policySummary, List<Map<String, Object>> activeMemories,
                               List<Map<String, Object>> sessionDocuments) {
+        return environment(serverDate, scope, crop, phenology, orchardProfile, uploadedImageUrls, question,
+                allowUngrounded, drafting, pageReport, policySummary, activeMemories, sessionDocuments, null, null);
+    }
+
+    public String environment(String serverDate, CopilotStableContext scope, String crop, String phenology,
+                              Map<String, Object> orchardProfile, List<String> uploadedImageUrls, String question,
+                              boolean allowUngrounded, boolean drafting, boolean pageReport,
+                              Map<String, Object> policySummary, List<Map<String, Object>> activeMemories,
+                              List<Map<String, Object>> sessionDocuments,
+                              List<Map<String, Object>> userOverlayDocuments,
+                              String conversationSummary) {
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("serverDate", serverDate);
         context.put("activeFarm", scope.getFarmId());
@@ -134,12 +148,19 @@ public final class AgriculturalAgentHarness {
         if (policySummary != null && !policySummary.isEmpty()) {
             context.put("policySummary", policySummary);
         }
-        context.put("efficiencyHint", "当前 environment 已预注入 activeMemories 与 policySummary；若 fieldId 已明确，请勿重复调用 list_farm_fields / read_orchard_memory / evaluate_agronomy_policy，尽量在 1 轮内并行调用最核心的 2-4 个工具后直接给出结构化结论；起草分阶段农事计划时请直接调用 propose_task_draft 生成可审批草案卡。");
+        context.put("efficiencyHint", "当前 environment 已预注入 activeMemories、policySummary、userOverlayDocuments 与 conversationSummary；若用户提及已上传的农事文档/指南（即使 sessionDocuments 为空），必须调用 search_multimodal_knowledge 检索个人农事叠加层；若 fieldId 已明确，请勿重复调用 list_farm_fields / read_orchard_memory / evaluate_agronomy_policy，尽量在 1 轮内并行调用最核心的 2-4 个工具后直接给出结构化结论；起草分阶段农事计划时请直接调用 propose_task_draft 生成可审批草案卡。");
         if (activeMemories != null && !activeMemories.isEmpty()) {
             context.put("activeMemories", activeMemories);
         }
         if (sessionDocuments != null && !sessionDocuments.isEmpty()) {
             context.put("sessionDocuments", sessionDocuments);
+        }
+        if (userOverlayDocuments != null && !userOverlayDocuments.isEmpty()) {
+            context.put("userOverlayDocuments", userOverlayDocuments);
+        }
+        Object parsedSummary = parseMeaningfulSummary(conversationSummary);
+        if (parsedSummary != null) {
+            context.put("conversationSummary", parsedSummary);
         }
         context.put("activeSkills", skills(question, crop, !uploadedImageUrls.isEmpty(), drafting));
         try {
@@ -147,6 +168,35 @@ public final class AgriculturalAgentHarness {
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("Unable to assemble FarmMap tool context", e);
         }
+    }
+
+    private Object parseMeaningfulSummary(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.trim();
+        if ("{}".equals(trimmed)) return null;
+        try {
+            var node = mapper.readTree(trimmed);
+            if (node != null && node.isObject()) {
+                // Only inject real rolling summaries (schemaVersion >= 2 or containing real semantic fields)
+                boolean hasRealFacts = node.path("schemaVersion").asInt(0) >= 2
+                        || (node.has("orchardProfile") && !node.get("orchardProfile").isEmpty())
+                        || (node.has("constraints") && node.get("constraints").isArray() && !node.get("constraints").isEmpty())
+                        || (node.has("decidedActions") && node.get("decidedActions").isArray() && !node.get("decidedActions").isEmpty())
+                        || (node.has("referencedDocs") && node.get("referencedDocs").isArray() && !node.get("referencedDocs").isEmpty())
+                        || (node.has("keyFacts") && node.get("keyFacts").isArray() && !node.get("keyFacts").isEmpty());
+                if (!hasRealFacts) return null;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> summaryMap = new LinkedHashMap<>(mapper.convertValue(node, Map.class));
+                // Strip any stale historical question fields so archived intents never trigger cross-turn replay.
+                summaryMap.remove("pendingQuestion");
+                summaryMap.remove("openQuestions");
+                return summaryMap;
+            }
+        } catch (Exception ignored) {
+            if (trimmed.length() > 1600) return trimmed.substring(0, 1600);
+            return trimmed;
+        }
+        return null;
     }
 
     /** Dynamic Agronomy SOP Skill Packs (6 domain SOPs, activated on demand to preserve token budget). */

@@ -306,7 +306,7 @@ export default function Map() {
                     {fetchFarmError && <Alert
                         type="error"
                         showIcon
-                        message="农场地图加载失败"
+                        title="农场地图加载失败"
                         description={fetchFarmError}
                         action={<a onClick={() => void fetchFarm(farm)}>重试</a>}
                     />}

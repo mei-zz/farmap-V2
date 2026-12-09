@@ -72,7 +72,7 @@ function RealRunLoading({ fallback, error, onRetry, onBack }: { fallback: AgentW
         </div>
         <Tag color="blue">真实 Agent</Tag>
       </Flex>
-      {error ? <Alert type="warning" showIcon message="Agent Runtime 暂不可用" description={error} action={<Space><Button onClick={onRetry}>重新发起分析</Button><Button onClick={onBack}>返回诊断</Button></Space>} /> : <Card bordered={false}><Flex align="center" gap={10}><ClockCircleOutlined /> 正在同步真实运行状态、分析步骤和 Evidence…</Flex></Card>}
+      {error ? <Alert type="warning" showIcon title="Agent Runtime 暂不可用" description={error} action={<Space><Button onClick={onRetry}>重新发起分析</Button><Button onClick={onBack}>返回诊断</Button></Space>} /> : <Card bordered={false}><Flex align="center" gap={10}><ClockCircleOutlined /> 正在同步真实运行状态、分析步骤和 Evidence…</Flex></Card>}
     </div>
   );
 }

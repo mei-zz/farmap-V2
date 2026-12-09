@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pluggable Document VLM Analyzer:
@@ -48,6 +50,7 @@ public class DocumentVisionAnalyzer {
             }
             注意：
             - 必须忠实于画面，严禁编造不存在的数据或药剂剂量。
+            - 英文或中英双语农业文档中，entities 的 name 必须同时包含中文规范名与英文原名（如 "李小食心虫 (Plum Fruit Moth)"、"褐腐病 (Brown Rot)"、"细菌性穿孔病 (Bacterial Canker)"），以便跨语种知识图谱检索。
             - 若为非农业文档图片，entities 与 relations 返回空数组 []。
             """;
 
@@ -67,8 +70,11 @@ public class DocumentVisionAnalyzer {
     @Value("${farmap.doc-ingest.vlm.local-url:http://127.0.0.1:8001/v1/chat/completions}")
     private String localUrl = "http://127.0.0.1:8001/v1/chat/completions";
 
-    @Value("${farmap.doc-ingest.vlm.timeout-ms:25000}")
-    private int timeoutMs = 25000;
+    @Value("${farmap.doc-ingest.vlm.timeout-ms:35000}")
+    private int timeoutMs = 35000;
+
+    @Value("${farmap.doc-ingest.vlm.max-tokens:${FARMAP_DOC_VLM_MAX_TOKENS:2400}}")
+    private int maxOutputTokens = 2400;
 
     @Value("${farmap.ai.opencode.url:https://opencode.ai/inference/go/openai/v1/chat/completions}")
     private String openCodeUrl = "https://opencode.ai/inference/go/openai/v1/chat/completions";
@@ -78,6 +84,10 @@ public class DocumentVisionAnalyzer {
 
     public String getActiveModelLabel() {
         return provider + ":" + vlmModel;
+    }
+
+    public int getMaxOutputTokens() {
+        return Math.max(1024, Math.min(4096, maxOutputTokens));
     }
 
     public boolean isConfigured() {
@@ -108,7 +118,7 @@ public class DocumentVisionAnalyzer {
             }
             prompt.append("请解析该图并输出指定 JSON。");
 
-            String raw = callVisionChat(MEDIA_ANALYSIS_PROMPT, prompt.toString(), dataUrl, 900);
+            String raw = callVisionChat(MEDIA_ANALYSIS_PROMPT, prompt.toString(), dataUrl, getMaxOutputTokens());
             if (raw == null || raw.isBlank()) {
                 return fallbackAnalysis(safeCaption, surroundingText);
             }
@@ -128,7 +138,7 @@ public class DocumentVisionAnalyzer {
         }
         try {
             String dataUrl = toDataUrl(pageImageBytes, mimeType);
-            String raw = callVisionChat(PAGE_OCR_PROMPT, "请识别第 " + pageNum + " 页的全部文字、表格和关键视觉标注。", dataUrl, 1600);
+            String raw = callVisionChat(PAGE_OCR_PROMPT, "请识别第 " + pageNum + " 页的全部文字、表格和关键视觉标注。", dataUrl, getMaxOutputTokens());
             return raw == null ? "" : raw.trim();
         } catch (Exception ex) {
             log.warn("Document VLM ocrPage failed (page={}): {}", pageNum, ex.getMessage());
@@ -151,7 +161,7 @@ public class DocumentVisionAnalyzer {
             if (existingDescription != null && !existingDescription.isBlank()) {
                 user.append("\n已有初步描述供参考：").append(existingDescription.trim());
             }
-            String raw = callVisionChat(system, user.toString(), imageUrlOrDataUrl, 900);
+            String raw = callVisionChat(system, user.toString(), imageUrlOrDataUrl, getMaxOutputTokens());
             return raw == null || raw.isBlank() ? "未能从原图识别出更多有效细节。" : raw.trim();
         } catch (Exception ex) {
             log.warn("On-demand secondary visual inspection failed: {}", ex.getMessage());
@@ -202,7 +212,8 @@ public class DocumentVisionAnalyzer {
         return root.path("choices").path(0).path("message").path("content").asText("");
     }
 
-    private MediaAnalysisResult parseMediaJson(String raw, String captionFallback) {
+    public MediaAnalysisResult parseMediaJson(String raw, String captionFallback) {
+        String safeFallback = captionFallback == null ? "" : captionFallback.trim();
         try {
             String cleaned = stripFences(raw);
             JsonNode node = mapper.readTree(cleaned);
@@ -212,9 +223,14 @@ public class DocumentVisionAnalyzer {
                 default -> "PHOTO";
             };
             String caption = node.path("caption").asText("").trim();
-            if (caption.isEmpty()) caption = captionFallback;
+            if (caption.isEmpty()) caption = safeFallback;
+            // Refine PHOTO if explicit caption clearly denotes CHART or DIAGRAM
+            if ("PHOTO".equals(mediaType)) {
+                String hinted = inferMediaTypeFromText(caption, "");
+                if (!"PHOTO".equals(hinted)) mediaType = hinted;
+            }
             String desc = node.path("detailed_description").asText("").trim();
-            if (desc.isEmpty()) desc = raw.trim();
+            if (desc.isEmpty()) desc = safeFallback.isEmpty() ? "文档图表/视觉素材" : safeFallback;
             JsonNode structNode = node.path("structured_data");
             String structJson = (structNode.isMissingNode() || structNode.isNull())
                     ? null : mapper.writeValueAsString(structNode);
@@ -226,7 +242,7 @@ public class DocumentVisionAnalyzer {
                 for (JsonNode e : entArr) {
                     String name = e.path("name").asText("").trim();
                     String cat = normalizeCategory(e.path("category").asText("source"));
-                    if (!name.isEmpty() && name.length() <= 60) {
+                    if (!name.isEmpty() && name.length() <= 80) {
                         entities.add(new ExtractedEntity(name, cat));
                     }
                 }
@@ -245,18 +261,248 @@ public class DocumentVisionAnalyzer {
             }
             return new MediaAnalysisResult(mediaType, caption, desc, structJson, ocr, entities, relations, getActiveModelLabel());
         } catch (Exception ex) {
-            return new MediaAnalysisResult(
-                    "PHOTO", captionFallback, raw.trim(), null, "", List.of(), List.of(), getActiveModelLabel()
-            );
+            return rescueTruncatedMediaJson(raw, safeFallback);
         }
     }
 
+    /**
+     * Resilient field-level extractor when a VLM JSON response is truncated mid-output.
+     * Guarantees raw `{ "media_type": ...` JSON fragments NEVER leak into retrieval chunks or UI cards.
+     */
+    private MediaAnalysisResult rescueTruncatedMediaJson(String raw, String captionFallback) {
+        String text = raw == null ? "" : raw.trim();
+        if (text.startsWith("```")) {
+            int nl = text.indexOf('\n');
+            if (nl > 0) text = text.substring(nl + 1).trim();
+            if (text.endsWith("```")) text = text.substring(0, text.length() - 3).trim();
+        }
+        String rescuedType = extractJsonStringField(text, "media_type").toUpperCase(Locale.ROOT);
+        String mediaType = switch (rescuedType) {
+            case "CHART", "DIAGRAM", "TABLE", "PHOTO" -> rescuedType;
+            default -> inferMediaTypeFromText(captionFallback, "");
+        };
+        String caption = extractJsonStringField(text, "caption");
+        if (caption.isBlank()) caption = captionFallback;
+        if ("PHOTO".equals(mediaType) && !caption.isBlank()) {
+            String hinted = inferMediaTypeFromText(caption, "");
+            if (!"PHOTO".equals(hinted)) mediaType = hinted;
+        }
+        String desc = extractJsonStringField(text, "detailed_description");
+        String ocr = extractJsonStringField(text, "ocr_text");
+        List<String> keyPoints = extractJsonStringArray(text, "key_points");
+        List<ExtractedEntity> entities = extractRescuedEntities(text);
+        List<ExtractedRelation> relations = extractRescuedRelations(text);
+
+        String structJson = null;
+        if (!keyPoints.isEmpty()) {
+            try {
+                structJson = mapper.writeValueAsString(Map.of("key_points", keyPoints, "rescued", true));
+            } catch (Exception ignored) { /* best effort */ }
+        }
+        if (desc.isBlank()) {
+            StringBuilder composed = new StringBuilder();
+            if (!caption.isBlank()) composed.append(caption);
+            if (!keyPoints.isEmpty()) {
+                if (composed.length() > 0) composed.append("。核心要点：");
+                composed.append(String.join("；", keyPoints));
+            } else if (!ocr.isBlank()) {
+                if (composed.length() > 0) composed.append("。识别文本：");
+                composed.append(ocr.length() > 300 ? ocr.substring(0, 300) : ocr);
+            }
+            if (composed.length() > 0) {
+                desc = composed.toString();
+            } else if (!looksLikeJsonFragment(text)) {
+                desc = text.length() > 800 ? text.substring(0, 800) : text;
+            } else {
+                desc = captionFallback.isBlank() ? "文档图表/视觉素材（VLM 截断输出已自动清洗）" : captionFallback;
+            }
+        }
+        return new MediaAnalysisResult(mediaType, caption, desc, structJson, ocr, entities, relations, getActiveModelLabel());
+    }
+
+    private static boolean looksLikeJsonFragment(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        return t.startsWith("{") || t.contains("\"media_type\"") || t.contains("\"detailed_description\"") || t.contains("\"structured_data\"");
+    }
+
+    private static String extractJsonStringField(String json, String fieldName) {
+        if (json == null || json.isEmpty()) return "";
+        Pattern p = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\"");
+        Matcher m = p.matcher(json);
+        if (!m.find()) return "";
+        int i = m.end();
+        StringBuilder sb = new StringBuilder();
+        boolean escaped = false;
+        while (i < json.length()) {
+            char c = json.charAt(i++);
+            if (escaped) {
+                switch (c) {
+                    case 'n' -> sb.append('\n');
+                    case 'r' -> sb.append('\r');
+                    case 't' -> sb.append('\t');
+                    case '"', '\\', '/' -> sb.append(c);
+                    case 'u' -> {
+                        if (i + 4 <= json.length()) {
+                            String hex = json.substring(i, i + 4);
+                            try { sb.append((char) Integer.parseInt(hex, 16)); i += 4; }
+                            catch (NumberFormatException ignored) { sb.append("\\u"); }
+                        }
+                    }
+                    default -> sb.append(c);
+                }
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                break;
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private static List<String> extractJsonStringArray(String json, String fieldName) {
+        List<String> items = new ArrayList<>();
+        if (json == null || json.isEmpty()) return items;
+        Pattern p = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\\[");
+        Matcher m = p.matcher(json);
+        if (!m.find()) return items;
+        int i = m.end();
+        while (i < json.length() && items.size() < 20) {
+            while (i < json.length() && (Character.isWhitespace(json.charAt(i)) || json.charAt(i) == ',')) i++;
+            if (i >= json.length() || json.charAt(i) == ']') break;
+            if (json.charAt(i) != '"') break;
+            i++; // skip opening quote
+            StringBuilder sb = new StringBuilder();
+            boolean escaped = false;
+            boolean closed = false;
+            while (i < json.length()) {
+                char c = json.charAt(i++);
+                if (escaped) {
+                    if (c == 'n') sb.append(' ');
+                    else if (c == 't') sb.append(' ');
+                    else sb.append(c);
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    closed = true;
+                    break;
+                } else {
+                    sb.append(c);
+                }
+            }
+            String val = sb.toString().trim();
+            if (!val.isEmpty() && (closed || val.length() >= 4)) {
+                items.add(val);
+            }
+            if (!closed) break;
+        }
+        return items;
+    }
+
+    private List<ExtractedEntity> extractRescuedEntities(String json) {
+        List<ExtractedEntity> list = new ArrayList<>();
+        if (json == null || !json.contains("\"entities\"")) return list;
+        Pattern p = Pattern.compile("\\{\\s*\"name\"\\s*:\\s*\"([^\"\\\\]{1,80})\"\\s*,\\s*\"category\"\\s*:\\s*\"([^\"\\\\]{1,32})\"\\s*\\}");
+        Matcher m = p.matcher(json);
+        while (m.find() && list.size() < 24) {
+            String name = m.group(1).trim();
+            if (!name.isEmpty()) list.add(new ExtractedEntity(name, normalizeCategory(m.group(2))));
+        }
+        return list;
+    }
+
+    private List<ExtractedRelation> extractRescuedRelations(String json) {
+        List<ExtractedRelation> list = new ArrayList<>();
+        if (json == null || !json.contains("\"relations\"")) return list;
+        Pattern p = Pattern.compile("\\{\\s*\"source\"\\s*:\\s*\"([^\"\\\\]{1,80})\"\\s*,\\s*\"relation\"\\s*:\\s*\"([^\"\\\\]{1,40})\"\\s*,\\s*\"target\"\\s*:\\s*\"([^\"\\\\]{1,80})\"\\s*\\}");
+        Matcher m = p.matcher(json);
+        while (m.find() && list.size() < 24) {
+            list.add(new ExtractedRelation(m.group(1).trim(), m.group(2).trim(), m.group(3).trim()));
+        }
+        return list;
+    }
+
     private MediaAnalysisResult fallbackAnalysis(String captionHint, String surroundingText) {
-        String desc = !captionHint.isEmpty() ? captionHint
-                : (surroundingText != null && !surroundingText.isBlank()
-                ? surroundingText.substring(0, Math.min(200, surroundingText.length()))
-                : "文档配图（待视觉增强）");
-        return new MediaAnalysisResult("PHOTO", captionHint, desc, null, "", List.of(), List.of(), "fallback");
+        String cleanCaption = DocumentLayoutExtractor.sanitizeControlChars(captionHint).trim();
+        // Strip Markdown table pipe rows from surrounding context so whole-page tables don't pollute image descriptions (N3)
+        String cleanSurrounding = stripTableLines(DocumentLayoutExtractor.sanitizeControlChars(surroundingText));
+        String inferredType = inferMediaTypeFromText(cleanCaption, cleanSurrounding);
+        String desc;
+        boolean captionIsDescriptive = cleanCaption.length() >= 4
+                && !cleanCaption.matches("(?i)^(?:图|附图|Fig\\.?|Figure)\\s*\\d*$");
+        if (captionIsDescriptive && !cleanSurrounding.isBlank()) {
+            String ctx = cleanSurrounding.replaceAll("\\s+", " ").trim();
+            if (ctx.length() > 160) ctx = ctx.substring(0, 160);
+            desc = ctx.contains(cleanCaption) ? ctx : (cleanCaption + " · " + ctx);
+        } else if (!cleanCaption.isEmpty()) {
+            desc = cleanCaption;
+        } else if (!cleanSurrounding.isBlank()) {
+            String ctx = cleanSurrounding.replaceAll("\\s+", " ").trim();
+            desc = ctx.length() > 160 ? ctx.substring(0, 160) : ctx;
+        } else {
+            desc = "文档视觉素材（待视觉模型深度解析）";
+        }
+        return new MediaAnalysisResult(inferredType, cleanCaption, desc, null, "", List.of(), List.of(), "fallback");
+    }
+
+    private static String stripTableLines(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String line : raw.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("|") || t.matches("^\\|[\\s:\\-|]+\\|$")) continue;
+            if (t.matches("^(?:表|附表|Table)\\s*[0-9]*.*")) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(t);
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * Deterministic rule classifier for 4 visual categories (PHOTO / CHART / DIAGRAM / TABLE)
+     * used in offline/degraded mode and to prevent chart/diagram mislabeling as PHOTO.
+     */
+    public static String inferMediaTypeFromText(String captionHint, String surroundingText) {
+        String cap = captionHint == null ? "" : captionHint.trim();
+        String lowerCap = cap.toLowerCase(Locale.ROOT);
+        String lowerSur = surroundingText == null ? "" : surroundingText.toLowerCase(Locale.ROOT);
+
+        if (cap.matches("^(?:表|附表|Table)\\s*[0-9]+.*")
+                || containsAny(lowerCap, "配比表", "对照表", "一览表", "参数表", "水肥表", "汇总表")) {
+            return "TABLE";
+        }
+        if (containsAny(lowerCap, "折线图", "柱状图", "条形图", "饼图", "散点图", "雷达图", "热力图",
+                "趋势图", "曲线图", "变化曲线", "统计图", "走势图", "分布图", "对比图",
+                "chart", "plot", "graph", "histogram", "trend", "matplotlib")) {
+            return "CHART";
+        }
+        if (containsAny(lowerCap, "流程图", "架构图", "拓扑图", "结构图", "示意图", "原理图",
+                "轮换图", "路线图", "时间轴", "周期图", "思维导图", "diagram", "flowchart", "workflow", "architecture")) {
+            return "DIAGRAM";
+        }
+        // Protect explicit photo captions (leaf/lesion/fruit/field photos) from being overridden by page context (N3)
+        if (containsAny(lowerCap, "实拍", "照片", "病叶", "叶片", "病斑", "症状", "特写", "果面", "田间", "现场", "病果", "photo", "leaf", "lesion")) {
+            return "PHOTO";
+        }
+        // Check surrounding context only when caption itself had no explicit photo or chart cues
+        if (containsAny(lowerSur, "折线图", "柱状图", "条形图", "散点图", "趋势图", "曲线图", "统计图", "matplotlib", "降雨量与", "裂果率趋势")) {
+            return "CHART";
+        }
+        if (containsAny(lowerSur, "流程图", "架构图", "拓扑图", "轮换示意图", "技术路线图")) {
+            return "DIAGRAM";
+        }
+        return "PHOTO";
+    }
+
+    private static boolean containsAny(String hay, String... needles) {
+        for (String n : needles) {
+            if (hay.contains(n)) return true;
+        }
+        return false;
     }
 
     private String normalizeCategory(String cat) {

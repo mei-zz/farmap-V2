@@ -5,10 +5,11 @@ import readline from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-const MAX_SESSIONS = 64, MAX_TURNS = 8, MAX_CALLS = 16, MAX_REGISTERED_TOOLS = 40, MAX_INPUT = 262144, MAX_RUN_MS = 120000, TTL = 30 * 60 * 1000;
+const MAX_SESSIONS = 64, MAX_TURNS = 8, MAX_CALLS = 16, MAX_REGISTERED_TOOLS = 40, MAX_INPUT = 524288, MAX_RUN_MS = 120000, TTL = 30 * 60 * 1000;
 const MAX_ENVIRONMENT = 30000, MAX_SCHEMA = 30000, MAX_TOOL_TEXT = 30000;
 export const CONTEXT_BUDGET_RATIO = 0.72;
-export const DEFAULT_CONTEXT_WINDOW = 32768;
+export const DEFAULT_CONTEXT_WINDOW = 65536;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 5500;
 const TRIMMED_TOOL_RESULT = '{"status":"TOOL_RESULT_TRIMMED"}';
 const userMessage = text => ({ role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() });
 const textOk = (x, n = 16000) => typeof x === 'string' && x.length > 0 && x.length <= n;
@@ -23,8 +24,72 @@ const environmentSystemMessage = environment => environment
   : undefined;
 const withEnvironment = (messages, environment) => {
   const message = environmentSystemMessage(environment);
-  return message ? [...messages, message] : messages;
+  if (!message) return messages;
+  const sys = messages.filter(m => m.role === 'system');
+  const rest = messages.filter(m => m.role !== 'system');
+  return [...sys, message, ...rest];
 };
+const TURN_ANCHOR_SUFFIX = '\n\n[本轮主题锚定：以上才是当前最新提问，请直接针对本轮具体问题作答，勿重复上一轮已答复的内容或历史摘要。]';
+const extractMessageText = message => {
+  if (!message) return '';
+  if (typeof message.content === 'string') return message.content;
+  if (Array.isArray(message.content)) {
+    return message.content
+      .filter(part => part?.type === 'text' && typeof part.text === 'string')
+      .map(part => part.text)
+      .join('\n');
+  }
+  return '';
+};
+const normalizeForOverlap = text => String(text ?? '')
+  .toLowerCase()
+  .replace(/\[本轮主题锚定：[\s\S]*$/u, '')
+  .replace(/[\s，,。！？!?；;：:（）()【】\[\]"'“”‘’、\-—_]+/gu, '');
+const bigramOverlap = (a, b) => {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const setA = new Set();
+  for (let i = 0; i < a.length - 1; i++) setA.add(a.slice(i, i + 2));
+  const setB = new Set();
+  for (let i = 0; i < b.length - 1; i++) setB.add(b.slice(i, i + 2));
+  let inter = 0;
+  for (const g of setA) if (setB.has(g)) inter++;
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+};
+/**
+ * Appends a lightweight turn-anchoring tail to a cloned copy of the latest user message
+ * in multi-turn sessions when the new user intent is distinct from the prior user turn.
+ * Never mutates `agent.state.messages` so historical turns remain clean.
+ */
+export function anchorLatestUserTurn(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+  let lastUserIdx = -1;
+  let prevUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      if (lastUserIdx < 0) lastUserIdx = i;
+      else { prevUserIdx = i; break; }
+    }
+  }
+  if (lastUserIdx < 0 || prevUserIdx < 0) return messages;
+  const currentText = extractMessageText(messages[lastUserIdx]);
+  if (!currentText || currentText.includes('[本轮主题锚定：')) return messages;
+  const normCurrent = normalizeForOverlap(currentText);
+  // Skip short confirmations / continuations (e.g., "继续", "确认") and semantic duplicates of the previous turn.
+  if (normCurrent.length < 8) return messages;
+  const normPrev = normalizeForOverlap(extractMessageText(messages[prevUserIdx]));
+  if (bigramOverlap(normPrev, normCurrent) >= 0.72) return messages;
+
+  const target = messages[lastUserIdx];
+  const cloned = Array.isArray(target.content)
+    ? { ...target, content: [...target.content, { type: 'text', text: TURN_ANCHOR_SUFFIX }] }
+    : { ...target, content: String(target.content ?? '') + TURN_ANCHOR_SUFFIX };
+  const next = messages.slice();
+  next[lastUserIdx] = cloned;
+  return next;
+}
 const assistantMessage = text => ({ role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions', provider: 'bailian', model: 'history', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() });
 
 const roundTokens = value => Math.round(value * 10000) / 10000;
@@ -105,10 +170,10 @@ function modelFromEnv(env, key) {
   if (String(env.FARMAP_OPENCODE_ENABLED).toLowerCase() === 'true') {
     const baseUrl = (env.FARMAP_OPENCODE_URL || 'https://opencode.ai/inference/go/openai/v1/chat/completions').replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
     const id = env.FARMAP_OPENCODE_MODEL || 'deepseek-v4.1-flash';
-    return { id, name: id, api: 'openai-completions', provider: 'opencode', baseUrl, reasoning: false, input: ['text'], contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: Math.max(128, Math.min(4096, Number(env.FARMAP_PI_MAX_OUTPUT_TOKENS) || 2048)), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, headers: { 'x-opencode-session': createHash('sha256').update(key).digest('hex'), 'User-Agent': 'FarMap/1.0' }, compat: { supportsStore: false, supportsDeveloperRole: false, supportsUsageInStreaming: false, maxTokensField: 'max_tokens' } };
+    return { id, name: id, api: 'openai-completions', provider: 'opencode', baseUrl, reasoning: false, input: ['text'], contextWindow: Math.max(8192, Math.min(131072, Number(env.FARMAP_PI_CONTEXT_WINDOW) || DEFAULT_CONTEXT_WINDOW)), maxTokens: Math.max(128, Math.min(8192, Number(env.FARMAP_PI_MAX_OUTPUT_TOKENS) || DEFAULT_MAX_OUTPUT_TOKENS)), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, headers: { 'x-opencode-session': createHash('sha256').update(key).digest('hex'), 'User-Agent': 'FarMap/1.0' }, compat: { supportsStore: false, supportsDeveloperRole: false, supportsUsageInStreaming: false, maxTokensField: 'max_tokens' } };
   }
   const baseUrl = (env.FARMAP_PI_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
-  return { id: env.FARMAP_PI_MODEL || 'qwen-plus', name: env.FARMAP_PI_MODEL || 'qwen-plus', api: 'openai-completions', provider: 'bailian', baseUrl, reasoning: false, input: ['text'], contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: Math.max(128, Math.min(4096, Number(env.FARMAP_PI_MAX_OUTPUT_TOKENS) || 2048)), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compat: { supportsStore: false, supportsDeveloperRole: false, supportsUsageInStreaming: false } };
+  return { id: env.FARMAP_PI_MODEL || 'qwen-plus', name: env.FARMAP_PI_MODEL || 'qwen-plus', api: 'openai-completions', provider: 'bailian', baseUrl, reasoning: false, input: ['text'], contextWindow: Math.max(8192, Math.min(131072, Number(env.FARMAP_PI_CONTEXT_WINDOW) || DEFAULT_CONTEXT_WINDOW)), maxTokens: Math.max(128, Math.min(8192, Number(env.FARMAP_PI_MAX_OUTPUT_TOKENS) || DEFAULT_MAX_OUTPUT_TOKENS)), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compat: { supportsStore: false, supportsDeveloperRole: false, supportsUsageInStreaming: false } };
 }
 export function createRuntime({ emit = () => {}, stream = streamSimple, env = process.env, diagnostic = () => {} } = {}) {
   const sessions = new Map();
@@ -240,8 +305,8 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
     let s = sessions.get(key);
     if (req.op === 'start') {
       if (!s && sessions.size >= MAX_SESSIONS) { const idle = [...sessions.values()].filter(x => !x.active).sort((a,b) => a.updated - b.updated)[0]; if (!idle) return error(id, 'SESSION_LIMIT'); sessions.delete(idle.key); }
-      if (!textOk(req.message) || typeof req.systemPrompt !== 'string' || req.systemPrompt.length > 16000 || !Array.isArray(req.history) || req.history.length > 40 || !Array.isArray(req.tools) || req.tools.length > MAX_REGISTERED_TOOLS) return error(id, 'INVALID_REQUEST');
-      if (!req.history.every(h => ['user', 'assistant'].includes(h?.role) && textOk(h.text))) return error(id, 'INVALID_REQUEST');
+      if (!textOk(req.message) || typeof req.systemPrompt !== 'string' || req.systemPrompt.length > 20000 || !Array.isArray(req.history) || req.history.length > 80 || !Array.isArray(req.tools) || req.tools.length > MAX_REGISTERED_TOOLS) return error(id, 'INVALID_REQUEST');
+      if (!req.history.every(h => ['user', 'assistant'].includes(h?.role) && textOk(h.text, 32000))) return error(id, 'INVALID_REQUEST');
       if (req.environment !== undefined && (typeof req.environment !== 'string' || req.environment.length > MAX_ENVIRONMENT)) return error(id, 'INVALID_REQUEST');
       if (req.toolsetId !== undefined && !toolsetOk(req.toolsetId)) return error(id, 'INVALID_REQUEST');
       const guest = key.startsWith('guest:');
@@ -275,6 +340,12 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
         s.version = version; s.scope = scope; s.environment = environment; s.toolsetId = toolsetId; s.turnId = turnId;
         s.agent.state.tools = buildTools(requestedTools, s);
         refreshBaseline(s.agent.state, systemPrompt, s.agent.state.tools);
+        while (s.agent.state.messages.length > 0) {
+          const tail = s.agent.state.messages.at(-1);
+          if (tail?.role === 'user' || (tail?.role === 'assistant' && (tail.stopReason === 'error' || tail.stopReason === 'aborted'))) {
+            s.agent.state.messages.pop();
+          } else break;
+        }
         void run(id, s, 'start', req.message); return;
       }
       s = { key, version, scope, environment, toolsetId, turnId, lastTurnId: undefined, active: false, updated: Date.now(), resumable: false };
@@ -284,7 +355,11 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
       const model = modelFromEnv(env, key);
       const contextWindow = model.contextWindow;
       const agentStream = openCode ? (model, context, options) => stream(model, context, { ...options, onPayload: payload => { payload.thinking = { type: 'disabled' }; return payload; } }) : stream;
-      const agent = new Agent({ initialState: { systemPrompt, model, tools, messages: req.history.map(h => h.role === 'user' ? userMessage(h.text) : assistantMessage(h.text)) }, streamFn: agentStream, getApiKey: () => openCode ? env.FARMAP_OPENCODE_API_KEY : env.FARMAP_PI_API_KEY, transformContext: async messages => trimContext(withEnvironment(messages, s.environment), contextWindow), convertToLlm: messages => messages.filter(m => ['system', 'user', 'assistant', 'toolResult'].includes(m.role)), beforeToolCall: async () => { s.calls++; return s.calls > MAX_CALLS ? { block: true, terminate: true, reason: 'Tool limit reached' } : undefined; }, finishTurn: () => { s.turns++; return s.turns >= MAX_TURNS ? { action: 'end' } : undefined; }, toolExecution: 'parallel' });
+      const initialMessages = req.history.map(h => h.role === 'user' ? userMessage(h.text) : assistantMessage(h.text));
+      while (initialMessages.length > 0 && initialMessages.at(-1)?.role === 'user') {
+        initialMessages.pop();
+      }
+      const agent = new Agent({ initialState: { systemPrompt, model, tools, messages: initialMessages }, streamFn: agentStream, getApiKey: () => openCode ? env.FARMAP_OPENCODE_API_KEY : env.FARMAP_PI_API_KEY, transformContext: async messages => trimContext(anchorLatestUserTurn(withEnvironment(messages, s.environment)), contextWindow), convertToLlm: messages => messages.filter(m => ['system', 'user', 'assistant', 'toolResult'].includes(m.role)), beforeToolCall: async () => { s.calls++; return s.calls > MAX_CALLS ? { block: true, terminate: true, reason: 'Tool limit reached' } : undefined; }, finishTurn: () => { s.turns++; return s.turns >= MAX_TURNS ? { action: 'end' } : undefined; }, toolExecution: 'parallel' });
       s.agent = agent;
       agent.subscribe(event => {
         const activeId = s.currentId;
@@ -335,32 +410,73 @@ export function createRuntime({ emit = () => {}, stream = streamSimple, env = pr
               const rawText = event.result?.content?.[0]?.text;
               if (typeof rawText === 'string' && rawText.startsWith('{')) {
                 const parsed = JSON.parse(rawText);
-                if (event.toolName === 'web_search') {
+                const hardErrors = new Set([
+                  'TOOL_TIMEOUT', 'INVALID_ARGUMENTS', 'TOOL_PROTOCOL_ERROR',
+                  'TOOL_UNAVAILABLE', 'TOOL_BUSY', 'INVALID_TOOL_REQUEST'
+                ]);
+                const rawStatus = typeof parsed.status === 'string' ? parsed.status : '';
+                if (safe.isError || hardErrors.has(rawStatus)) {
+                  if (hardErrors.has(rawStatus)) safe.errorCode = rawStatus;
+                  if (rawStatus === 'TOOL_TIMEOUT') safe.summary = '数据源响应超时（已降级跳过）';
+                  else if (rawStatus === 'INVALID_ARGUMENTS') safe.summary = '工具参数校验未通过';
+                  else if (rawStatus === 'TOOL_PROTOCOL_ERROR' || rawStatus === 'TOOL_UNAVAILABLE' || rawStatus === 'TOOL_BUSY') {
+                    safe.summary = '数据源暂不可用';
+                  }
+                } else if (event.toolName === 'web_search') {
                   const q = typeof parsed.query === 'string' ? parsed.query.trim().slice(0, 68) : '';
                   const results = Array.isArray(parsed.results) ? parsed.results : [];
                   const domains = [...new Set(results.map(r => typeof r?.domain === 'string' ? r.domain.trim() : '').filter(Boolean))];
                   const shown = domains.slice(0, 3).join(' · ');
                   const extra = domains.length > 3 ? ` +${domains.length - 3}` : '';
                   const count = typeof parsed.count === 'number' ? parsed.count : results.length;
+                  safe.hitCount = count;
+                  safe.empty = count === 0;
                   if (q) {
                     safe.summary = count > 0
                       ? `检索词：“${q}” · 命中 ${count} 条网页${shown ? `（${shown}${extra}）` : ''}`
                       : `检索词：“${q}” · 未命中外部网页结果`;
                   }
-                } else if (event.toolName === 'query_agronomy_ontology' && parsed.status === 'READY') {
+                } else if (event.toolName === 'query_agronomy_ontology') {
                   const nCount = Array.isArray(parsed.graphNodes) ? parsed.graphNodes.length : (Array.isArray(parsed.matchedEntities) ? parsed.matchedEntities.length : 0);
                   const rCount = Array.isArray(parsed.relations) ? parsed.relations.length : 0;
-                  safe.summary = `命中 ${nCount} 个本体节点 · ${rCount} 条因果关联`;
+                  const totalHits = typeof parsed.hitCount === 'number' ? parsed.hitCount : (nCount + rCount);
+                  safe.hitCount = totalHits;
+                  safe.empty = totalHits === 0;
+                  safe.summary = totalHits === 0 ? '未命中匹配本体节点' : `命中 ${nCount} 个本体节点 · ${rCount} 条因果关联`;
                 } else if (event.toolName === 'search_session_document') {
                   const cCount = Array.isArray(parsed.chunks) ? parsed.chunks.length : 0;
                   const mCount = Array.isArray(parsed.mediaUnits) ? parsed.mediaUnits.length : 0;
-                  safe.summary = `当前会话附件命中 ${cCount} 条段落${mCount > 0 ? ` · ${mCount} 张配图/表格` : ''}`;
-                } else if (event.toolName === 'inspect_document_media' && parsed.status === 'READY') {
-                  safe.summary = `已完成文档原图二次精读（${parsed.modelUsed || 'VLM'}）`;
+                  const totalHits = typeof parsed.hitCount === 'number' ? parsed.hitCount : (cCount + mCount);
+                  safe.hitCount = totalHits;
+                  safe.empty = totalHits === 0;
+                  safe.summary = totalHits === 0 ? '当前会话未命中匹配文档' : `当前会话附件命中 ${cCount} 条段落${mCount > 0 ? ` · ${mCount} 张配图/表格` : ''}`;
+                } else if (event.toolName === 'inspect_document_media') {
+                  safe.summary = parsed.status === 'READY'
+                    ? `已完成文档原图二次精读（${parsed.modelUsed || 'VLM'}）`
+                    : '未找到匹配配图（需先从检索结果获取 mediaId）';
+                  if (parsed.status !== 'READY') {
+                    safe.empty = true;
+                    safe.hitCount = 0;
+                  }
                 } else if (event.toolName === 'search_multimodal_knowledge') {
                   const cCount = Array.isArray(parsed.chunks) ? parsed.chunks.length : 0;
                   const uMedia = Array.isArray(parsed.userDocMedia) ? parsed.userDocMedia.length : 0;
-                  safe.summary = `命中 ${cCount} 条双源依据${uMedia > 0 ? ` · ${uMedia} 张个人文档图表` : ''}`;
+                  const totalHits = typeof parsed.hitCount === 'number' ? parsed.hitCount : (cCount + uMedia);
+                  safe.hitCount = totalHits;
+                  safe.empty = totalHits === 0;
+                  safe.isError = false;
+                  safe.summary = totalHits === 0
+                    ? '未命中匹配知识或个人文档'
+                    : `命中 ${cCount} 条双源依据${uMedia > 0 ? ` · ${uMedia} 张个人文档图表` : ''}`;
+                } else if (event.toolName === 'search_agricultural_knowledge' || event.toolName === 'read_agricultural_knowledge') {
+                  const items = Array.isArray(parsed.items) ? parsed.items.length : 0;
+                  safe.hitCount = items;
+                  safe.empty = items === 0;
+                  safe.summary = items === 0 ? '未命中匹配知识条目' : `命中 ${items} 条农业知识依据`;
+                } else if (event.toolName === 'search_historical_cases' || event.toolName === 'lookup_reference_atlas') {
+                  const items = Array.isArray(parsed.items) ? parsed.items.length : (typeof parsed.count === 'number' ? parsed.count : 0);
+                  safe.hitCount = items;
+                  safe.empty = items === 0;
                 } else if (event.toolName === 'view_farm_cameras' && parsed.status === 'READY') {
                   const cCount = typeof parsed.cameraCount === 'number' ? parsed.cameraCount : 0;
                   safe.summary = `已调取 ${cCount} 路授权摄像头视图`;

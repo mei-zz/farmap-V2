@@ -97,6 +97,11 @@
   box-shadow: 0 0 0 3px rgba(22, 163, 106, 0.12);
 }
 
+.kc-status-pill.is-hybrid i {
+  background: #0d9488;
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.14);
+}
+
 .kc-status-pill.is-degraded i {
   background: var(--kc-amber);
   box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.12);

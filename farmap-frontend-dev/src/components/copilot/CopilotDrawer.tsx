@@ -12,9 +12,20 @@ import { routeMemoryMutation, type CopilotMemoryMutation } from "@/features/copi
 import { CopilotEvidenceDrawer, type EvidenceSelection } from "./CopilotEvidenceDrawer";
 import { CopilotLegacyCommandPanel, type CommandBarResult } from "./CopilotLegacyCommandPanel";
 import { CopilotMessageStream } from "./CopilotMessageStream";
-import { CopilotDocumentCapsules, CopilotDocumentUploadTrigger } from "./CopilotDocumentBar";
+import {
+  CopilotDocumentCapsules,
+  CopilotDocumentUploadTrigger,
+  MAX_BATCH_UPLOAD_FILES,
+  type ActiveDocUploadItem,
+} from "./CopilotDocumentBar";
 import { HistoryAndMemoryDrawer, type FarmOption } from "./HistoryAndMemoryDrawer";
-import { listUserDocuments, subscribeUserDocumentEvents, type UserDocumentItem } from "@/features/copilot/documentUploadService";
+import {
+  listUserDocuments,
+  subscribeUserDocumentEvents,
+  uploadUserDocument,
+  validateUserDocFile,
+  type UserDocumentItem,
+} from "@/features/copilot/documentUploadService";
 import "./CopilotWorkspace.css";
 import type { AgentTurnTelemetry, RuntimeActivityEventLike } from "@/features/copilot/AgentExecutionTelemetryBar";
 import { InlineEditableApprovalCard, approvalItemsFromAgentRun, type ApprovalWorkOrderItem, type EditableApprovalParams } from "@/features/copilot/InlineEditableApprovalCard";
@@ -387,6 +398,8 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   const [imageUploading, setImageUploading] = useState(false);
   const [imageUploadError, setImageUploadError] = useState("");
   const [sessionDocuments, setSessionDocuments] = useState<UserDocumentItem[]>([]);
+  const [activeDocUploads, setActiveDocUploads] = useState<ActiveDocUploadItem[]>([]);
+  const [composerDragActive, setComposerDragActive] = useState(false);
   const [activeDocSessionId, setActiveDocSessionId] = useState<string | undefined>(() => getCopilotConversationId());
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(false);
@@ -1784,7 +1797,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
           onReject={rejectWorkOrder}
         />
       )}
-      {agentProgress.error && <Alert className="farmap-copilot__agent-progress-error" type="warning" showIcon message="Agent 状态同步暂不可用" description={agentProgress.error} />}
+      {agentProgress.error && <Alert className="farmap-copilot__agent-progress-error" type="warning" showIcon title="Agent 状态同步暂不可用" description={agentProgress.error} />}
       <Button type={isComplete ? "primary" : "default"} block className="farmap-copilot__agent-progress-action" onClick={() => openAgentWorkspace(agentProgress)}>
         {isComplete ? "展开完整证据与模型信息" : "打开完整调查台（可选）"}
       </Button>
@@ -2092,9 +2105,9 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
             <span>● 历史案例检索</span>
           </div>
           <Text type="secondary">现场图片：{diagnosisProposal.imageUrls.length ? `已附带 ${diagnosisProposal.imageUrls.length} 张` : "未提供"}</Text>
-          {diagnosisProposal.error && <Alert className="farmap-copilot__diagnosis-error" type="error" showIcon message={diagnosisProposal.diagnosisId ? "Diagnosis 已保存，但 Agent 尚未创建" : "AI 调查未完成"} description={diagnosisProposal.error} />}
+          {diagnosisProposal.error && <Alert className="farmap-copilot__diagnosis-error" type="error" showIcon title={diagnosisProposal.diagnosisId ? "Diagnosis 已保存，但 Agent 尚未创建" : "AI 调查未完成"} description={diagnosisProposal.error} />}
           {diagnosisProposal.progressMessage && !diagnosisProposal.error && (
-            <Alert type="info" showIcon message={diagnosisProposal.progressMessage} description="任务在后台继续运行，可以关闭 Agent 面板或浏览其他页面。" />
+            <Alert type="info" showIcon title={diagnosisProposal.progressMessage} description="任务在后台继续运行，可以关闭 Agent 面板或浏览其他页面。" />
           )}
           <Flex wrap gap={8} className="farmap-copilot__diagnosis-actions">
             <Button type="primary" loading={["CREATING_DIAGNOSIS", "RUNNING_DIAGNOSIS", "CREATING_AGENT"].includes(diagnosisProposal.status)} onClick={() => void startDiagnosis()}>
@@ -2171,7 +2184,110 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         </div>
       )}
 
-      <div className="farmap-copilot__composer">
+      <div
+        className="farmap-copilot__composer"
+        style={composerDragActive ? { outline: "2px dashed #176b4d", background: "#f2faf6" } : undefined}
+        onDragOver={(event) => {
+          if (event.dataTransfer?.types?.includes("Files")) {
+            event.preventDefault();
+            if (!composerDragActive) setComposerDragActive(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setComposerDragActive(false);
+          }
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setComposerDragActive(false);
+          const dropped = Array.from(event.dataTransfer.files ?? []);
+          if (!dropped.length) return;
+          const docExtSet = new Set(["pdf", "docx", "pptx", "txt", "md", "markdown"]);
+          const hasNonImageDoc = dropped.some((f) => {
+            const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
+            return docExtSet.has(ext) || !f.type.startsWith("image/");
+          });
+          if (!hasNonImageDoc) {
+            void uploadCopilotImages(dropped);
+            return;
+          }
+          const batch = dropped.slice(0, MAX_BATCH_UPLOAD_FILES);
+          const runOne = async (file: File, tempId: string) => {
+            const invalid = validateUserDocFile(file);
+            if (invalid) {
+              setImageUploadError(`《${file.name}》：${invalid}`);
+              return;
+            }
+            setActiveDocUploads((prev) => [
+              ...prev.filter((u) => u.tempId !== tempId),
+              {
+                tempId,
+                file,
+                mode: "AUTO",
+                progress: {
+                  phase: "HASHING",
+                  percent: 3,
+                  loadedBytes: 0,
+                  totalBytes: file.size,
+                  completedParts: 0,
+                  totalParts: 1,
+                },
+              },
+            ]);
+            try {
+              const sid = await ensureConversationIdForUpload();
+              const res = await uploadUserDocument(file, {
+                sessionId: sid,
+                requestedMode: "AUTO",
+                onProgress: (p) => {
+                  setActiveDocUploads((prev) =>
+                    prev.map((u) => (u.tempId === tempId ? { ...u, progress: p, error: undefined } : u)),
+                  );
+                },
+              });
+              const item: UserDocumentItem = res.document ?? {
+                docId: res.docId,
+                sessionId: sid,
+                fileName: file.name,
+                fileSize: file.size,
+                track: res.track,
+                domainClassification: res.domainClassification,
+                cropScope: res.cropScope,
+                classificationReason: res.classificationReason,
+                status: res.status,
+                isScanned: res.isScanned,
+                chunkCount: res.fastChunkCount,
+              };
+              setActiveDocUploads((prev) => prev.filter((u) => u.tempId !== tempId));
+              setSessionDocuments((prev) => [item, ...prev.filter((d) => d.docId !== item.docId)]);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "网络波动导致上传中断，可点击断点续传";
+              setActiveDocUploads((prev) =>
+                prev.map((u) => (u.tempId === tempId ? { ...u, error: msg } : u)),
+              );
+            }
+          };
+          void Promise.all(batch.map((file, idx) => runOne(file, `drop-${Date.now()}-${idx}`)));
+        }}
+      >
+        {composerDragActive && (
+          <div
+            role="status"
+            style={{
+              padding: "8px 12px",
+              marginBottom: 8,
+              borderRadius: 8,
+              background: "#e7f5ee",
+              color: "#156245",
+              fontSize: 12.5,
+              fontWeight: 600,
+              textAlign: "center",
+            }}
+          >
+            松开鼠标即可直接上传文档（自动识别农事叠加或仅当前会话 · ≤ 20 MB，支持一次拖入最多 5 份）
+          </div>
+        )}
         {queueNotice && <div role="status" className="farmap-copilot-workspace__queue-notice">{queueNotice}</div>}
         {sending && queuedInputs.length > 0 && (
           <div className="at-queue-list" aria-label="已排队消息">
@@ -2223,11 +2339,52 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
             ))}
           </div>
         )}
-        {imageUploadError && <Alert type="warning" showIcon message={imageUploadError} closable onClose={() => setImageUploadError("")} />}
-        {voiceError && <Alert type="warning" showIcon message={voiceError} closable onClose={() => setVoiceError("")} />}
+        {imageUploadError && <Alert type="warning" showIcon title={imageUploadError} closable onClose={() => setImageUploadError("")} />}
+        {voiceError && <Alert type="warning" showIcon title={voiceError} closable onClose={() => setVoiceError("")} />}
         <CopilotDocumentCapsules
           sessionId={activeDocSessionId ?? getCopilotConversationId()}
           documents={sessionDocuments}
+          activeUploads={activeDocUploads}
+          onDismissUpload={(tempId) => setActiveDocUploads((prev) => prev.filter((u) => u.tempId !== tempId))}
+          onRetryUpload={(item) => {
+            void (async () => {
+              setActiveDocUploads((prev) =>
+                prev.map((u) => (u.tempId === item.tempId ? { ...u, error: undefined } : u)),
+              );
+              try {
+                const sid = await ensureConversationIdForUpload();
+                const res = await uploadUserDocument(item.file, {
+                  sessionId: sid,
+                  requestedMode: item.mode,
+                  onProgress: (p) => {
+                    setActiveDocUploads((prev) =>
+                      prev.map((u) => (u.tempId === item.tempId ? { ...u, progress: p, error: undefined } : u)),
+                    );
+                  },
+                });
+                const docItem: UserDocumentItem = res.document ?? {
+                  docId: res.docId,
+                  sessionId: sid,
+                  fileName: item.file.name,
+                  fileSize: item.file.size,
+                  track: res.track,
+                  domainClassification: res.domainClassification,
+                  cropScope: res.cropScope,
+                  classificationReason: res.classificationReason,
+                  status: res.status,
+                  isScanned: res.isScanned,
+                  chunkCount: res.fastChunkCount,
+                };
+                setActiveDocUploads((prev) => prev.filter((u) => u.tempId !== item.tempId));
+                setSessionDocuments((prev) => [docItem, ...prev.filter((d) => d.docId !== docItem.docId)]);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : "断点续传失败，请检查网络后重试";
+                setActiveDocUploads((prev) =>
+                  prev.map((u) => (u.tempId === item.tempId ? { ...u, error: msg } : u)),
+                );
+              }
+            })();
+          }}
           onDocumentsChange={setSessionDocuments}
           onAskAboutDocument={(doc) => {
             setDraft(
@@ -2257,7 +2414,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               else if (draft.trim() && activeChatRoute.current) void submitQueuedInput("followUp");
             }
           }}
-          placeholder={variant === "workspace" ? "描述你的农事问题、上传作物照片，或输入操作指令…" : activeWorkbenchMode.placeholder}
+          placeholder={variant === "workspace" ? "描述你的农事问题、上传作物照片或农技文档（PDF/Word/PPT/MD ≤20MB）…" : activeWorkbenchMode.placeholder}
           autoSize={{ minRows: 2, maxRows: 5 }}
         />
         <div className="fm-composer-footer">

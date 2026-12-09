@@ -228,13 +228,33 @@ public class AgriculturalToolRegistry {
                     text("productId", "用户明确指定的登记药剂编号", 128)));
         }
         if (reads.monthly() != null) {
-            tools.add(tool("read_monthly_guidance", "查询授权农场指定月份的已登记农事指导。",
+            tools.add(tool("read_monthly_guidance", "查询授权农场指定月份的已登记农事指导；若当前会话未绑定农场或地块，自动降级返回品种级通用月度农事指导。",
                     args -> {
                         ToolScope scope = guard.authorize(active, args.integer("farmId"), null, false, actor);
-                        if (scope.farmId() == null) return ToolReply.error("FARM_REQUIRED");
                         Integer month = args.integer("month");
                         if (month == null) month = LocalDate.now(AgriculturalWeatherAdvisor.FARM_ZONE).getMonthValue();
-                        return ToolReply.result(reads.monthly().apply(scope.farmId(), month));
+                        Integer effectiveFarmId = scope.farmId();
+                        if (effectiveFarmId == null && farmFieldService != null) {
+                            try {
+                                var farms = farmFieldService.accessibleFarms(actor);
+                                if (farms != null && !farms.isEmpty() && farms.get(0) != null) {
+                                    effectiveFarmId = farms.get(0).getId();
+                                }
+                            } catch (RuntimeException ignored) { /* degrade gracefully to crop-generic monthly guidance */ }
+                        }
+                        if (effectiveFarmId != null) {
+                            List<Map<String, Object>> farmEntries = reads.monthly().apply(effectiveFarmId, month);
+                            if (farmEntries != null && !farmEntries.isEmpty()) {
+                                return ToolReply.result(data(
+                                        "status", "READY",
+                                        "scopeMode", scope.farmId() != null ? "FARM_BOUND" : "DEFAULT_ACCESSIBLE_FARM",
+                                        "farmId", effectiveFarmId,
+                                        "month", month,
+                                        "entries", farmEntries
+                                ));
+                            }
+                        }
+                        return ToolReply.result(genericMonthlyPlumGuidance(month));
                     }, farm, integer("month", "月份，默认当前月", 1, 12)));
         }
         if (memories != null) {
@@ -364,19 +384,33 @@ public class AgriculturalToolRegistry {
 
     static ReadTool inspectDocumentMediaTool(com.mei.zhgy.service.docupload.UserDocumentIngestionService docs,
                                              Long actor, String sessionId) {
+        final java.util.concurrent.atomic.AtomicInteger turnInspectCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        final int maxInspectPerTurn = 3;
         return tool(
                 "inspect_document_media",
-                "对已召回的用户文档配图、统计折线图/柱状图或复杂表格截图执行按需二次看图精答（调用视觉模型查看虚线数值、颜色、角落标注或病斑特写）。仅在已有描述或结构化数据不足以回答视觉细节追问时调用。",
+                "【前置约束：必须先调用 search_multimodal_knowledge 或 search_session_document，从返回结果中获取真实有效的 mediaId（格式 med-xxxx）后方可调用本工具；严禁在检索前凭空调用或编造 mediaId。】对已召回的用户文档配图、统计折线图/柱状图或复杂表格截图执行按需二次看图精答（查看虚线数值、颜色、角落标注或病斑特写；单轮最多调用 3 次，图片自动限制 ≤1280px）。仅在已有描述或结构化数据不足以回答视觉细节追问时调用。",
                 true,
-                args -> ToolReply.result(docs.inspectMediaUnit(actor, sessionId, args.text("mediaId"), args.text("visualQuestion"))),
-                requiredText("mediaId", "已检索结果中的 mediaId（如 med-xxxx）", 96),
+                args -> {
+                    int used = turnInspectCount.incrementAndGet();
+                    if (used > maxInspectPerTurn) {
+                        return ToolReply.result(Map.of(
+                                "status", "BUDGET_EXCEEDED",
+                                "maxPerTurn", maxInspectPerTurn,
+                                "message", "本轮按需二次看图已达上限（3 张），请基于已召回的图文描述与结构化数据直接作答。"
+                        ));
+                    }
+                    return ToolReply.result(docs.inspectMediaUnit(actor, sessionId, args.text("mediaId"), args.text("visualQuestion")));
+                },
+                requiredText("mediaId", "必须取自检索结果中真实返回的 mediaId（如 med-xxxx），严禁在检索前凭空传入", 96),
                 requiredText("visualQuestion", "针对该图的具体视觉细节问题（如：红色虚线在5月中旬对应的数值是多少？）", 400)
         );
     }
 
     static ReadTool memoryProposal(java.util.function.Function<CopilotToolArguments, ToolReply> handler) {
-        return tool("propose_memory_update", "将用户本轮明确披露的果园属性提议为长期记忆，须用户确认。", handler,
-                enumeration("scope", "资料归属", true, "FARM", "FIELD"),
+        return tool("propose_memory_update",
+                "将用户本轮明确披露的果园属性或农场/个人约束（如采收日期、品种、树龄、认证、水源禁忌等）提议为长期记忆，须用户确认。未绑定地块时可传 scope=FARM 或 USER；同一轮内若返回 SESSION_PREMISE_ONLY 或校验未通过，严禁重复重试（未写入长期数据库仅表示暂不存档，绝不否定用户在当前对话中已明确陈述的前提）。",
+                handler,
+                enumeration("scope", "资料归属（未绑定地块时传 FARM 或 USER）", true, "FARM", "FIELD", "USER"),
                 enumeration("key", "资料类型", true, "plum_variety", "tree_age_years", "elevation_band",
                         "irrigation_facility", "quality_certification", "historical_high_risk_pests",
                         "last_spray_event", "expected_harvest_window", "soil_type",
@@ -640,14 +674,9 @@ public class AgriculturalToolRegistry {
                                 )
                         ) : null;
 
-                        return new ToolReply(data(
-                                "status", graphNodes.isEmpty() ? "EMPTY" : "READY",
-                                "queryEntity", q,
-                                "matchedEntities", matchedNodes.size() > 6 ? matchedNodes.subList(0, 6) : matchedNodes,
-                                "graphNodes", graphNodes,
-                                "relations", relations,
-                                "uiBlockEmitted", emitGraph
-                        ), uiBlock, false);
+                        return new ToolReply(
+                                ToolPayloadBudgeter.budgetOntologyResponse(q, graphNodes, relations, emitGraph),
+                                uiBlock, false);
                     },
                     text("entity", "要查询的脆李病虫害、物候期、农事措施或药剂名称（如：褐腐病、细菌性穿孔病、冬季清园；留空或填“脆李”返回核心总图）", 64)
             ));
@@ -864,7 +893,8 @@ public class AgriculturalToolRegistry {
         if (multimodalKnowledge != null) {
             tools.add(tool(
                     "search_multimodal_knowledge",
-                    "执行系统权威规范 + 用户农事叠加文档（USER_OVERLAY）三路并行检索（含作物硬隔离、系统保底槽位、图文图表融合、双源 [SYS#]/[USR#] 溯源与跨源农艺冲突检测）。",
+                    "执行系统权威规范 + 用户农事叠加文档（USER_OVERLAY）三路并行检索（含作物硬隔离、系统保底槽位、图文图表融合、数字脚标溯源与跨源农艺冲突检测）。",
+                    true,
                     args -> {
                         String q = args.text("query");
                         String cropArg = args.text("crop");
@@ -873,23 +903,15 @@ public class AgriculturalToolRegistry {
                         if ((imgUrl == null || imgUrl.isBlank()) && attachments != null && !attachments.isEmpty() && args.bool("useUploadedImage", false)) {
                             imgUrl = attachments.get(0);
                         }
+                        int requestedTopK = topK == null ? 6 : Math.max(1, Math.min(8, topK));
                         Map<String, Object> res = multimodalKnowledge.search(
-                                actor, q, imgUrl, "ALL", 6, topK == null ? 6 : topK, true,
-                                null, cropArg == null || cropArg.isBlank() ? "plum" : cropArg, 2000, 2, null);
-                        return ToolReply.result(data(
-                                "status", res.getOrDefault("status", "OK"),
-                                "userMessage", res.get("userMessage"),
-                                "recognition", res.get("recognition"),
-                                "conflicts", res.getOrDefault("conflicts", List.of()),
-                                "chunks", res.getOrDefault("knowledgeChunks", List.of()),
-                                "referenceImages", res.getOrDefault("referenceImages", List.of()),
-                                "userDocMedia", res.getOrDefault("userDocMedia", List.of()),
-                                "overlayKgExpansion", res.getOrDefault("overlayKgExpansion", List.of())
-                        ));
+                                actor, q, imgUrl, "ALL", 6, requestedTopK, true,
+                                null, cropArg == null || cropArg.isBlank() ? "plum" : cropArg, 3200, 3, null);
+                        return ToolReply.result(ToolPayloadBudgeter.budgetMultimodalKnowledge(res));
                     },
-                    requiredText("query", "检索关键词（如：采收期 褐腐病 防治、石硫合剂 混配、降雨裂果折线图）", 160),
-                    text("crop", "目标作物（默认 plum 脆李）", 32),
-                    integer("topK", "返回依据条数", 1, 8),
+                    requiredText("query", "检索关键词（如：采收期 褐腐病 防治、石硫合剂 混配、降雨裂果折线图）", 400),
+                    text("crop", "目标作物（默认 plum 脆李）", 64),
+                    integer("topK", "返回依据条数（1-8）", 1, 12),
                     bool("useUploadedImage", "若本轮上传了图片并希望以图搜系统图鉴+个人农事文档图则设为 true"),
                     text("imageUrl", "可选的图片 URL", 512)
             ));
@@ -1055,6 +1077,88 @@ public class AgriculturalToolRegistry {
             }
         }
         return null;
+    }
+
+    private static Map<String, Object> genericMonthlyPlumGuidance(int month) {
+        String stage;
+        String summary;
+        List<String> actions;
+        switch (month) {
+            case 1 -> {
+                stage = "休眠期";
+                summary = "冬季清园与整形修剪关键窗口，重点压低越冬病虫基数。";
+                actions = List.of("完成冬季修剪、疏除病虫枝与枯死枝，剪口涂抹保护剂", "刮除树干老翘皮并清扫落叶僵果带出果园集中销毁", "树干涂白防冻防日灼，注意石硫合剂清园后与其他药剂间隔15-20天");
+            }
+            case 2 -> {
+                stage = "休眠末期至萌动前";
+                summary = "萌芽前彻底清园与春肥筹备，预防越冬红蜘蛛、介壳虫与流胶病。";
+                actions = List.of("芽鳞松动露绿前喷施3-5波美度石硫合剂全园清园（严禁与酸性药剂或铜制剂混用）", "疏通果园排灌沟渠，检修滴灌管网", "对弱树酌情补施萌芽氮磷肥");
+            }
+            case 3 -> {
+                stage = "萌动期至盛花期";
+                summary = "保花防晚霜与花期授粉保护核心期，严禁花期使用伤蜂杀虫剂。";
+                actions = List.of("初花至盛花期严禁喷施菊酯类、新烟碱类等对蜜蜂高毒的杀虫剂", "关注倒春寒预警，遇低温采用熏烟或喷施芸苔素/磷酸二氢钾防冻", "露白期可针对性预防花腐与细菌性穿孔病");
+            }
+            case 4 -> {
+                stage = "谢花期至幼果期";
+                summary = "谢花保果与第一次病虫害综合防控窗口（蚜虫、李实蜂、褐腐病、细菌性穿孔病）。";
+                actions = List.of("谢花80%后及时防控蚜虫、李实蜂及细菌性穿孔病，严格核验药剂登记标签", "开展叶面补硼补钙，减少生理落果", "抹除背上旺长新梢，改善内膛通风透光");
+            }
+            case 5 -> {
+                stage = "硬核期至果实膨大前期";
+                summary = "疏果定果、水肥促膨与食心虫/褐腐病/穿孔病重点防控期，同时严控采前安全间隔期（PHI）。";
+                actions = List.of("完成定果疏果，疏除畸形果、病虫果与过密果", "依据即将到来的采收窗口提前倒推安全间隔期（PHI），临近采收20天内严禁高残留化学喷药", "暴雨前后及时排水防积水裂果，悬挂食心虫性诱剂监测成虫高峰");
+            }
+            case 6 -> {
+                stage = "果实膨大后期至成熟采收期";
+                summary = "控水防裂、分批采收与采前安全间隔期红线严守期。";
+                actions = List.of("临采收期严禁化学喷药，以物理诱捕、清理病落果和通风排湿为主", "雨季前深挖排水沟并保持土壤水分稳定，防突发暴雨裂果", "按果面转色度与固酸比分批采摘，采后及时田间预冷");
+            }
+            case 7 -> {
+                stage = "中晚熟采收期至采后恢复期";
+                summary = "完成采收预冷并迅速转入采后护叶恢复，防早期落叶。";
+                actions = List.of("高海拔晚熟片区完成采收，采摘轻拿轻放防机械伤", "已采收地块及时叶面喷施磷酸二氢钾+中微肥恢复树势", "清理园内烂果与病枝，阻断褐腐病与炭疽病再侵染");
+            }
+            case 8 -> {
+                stage = "采后恢复与花芽分化期";
+                summary = "保叶促花芽分化，重点防控红蜘蛛、潜叶蛾与细菌性穿孔病。";
+                actions = List.of("夏季轻剪疏除直立徒长枝，防止树冠郁闭", "监测叶片红蜘蛛与穿孔病斑，保护功能叶不早落", "遇持续高温干旱及时补水保叶");
+            }
+            case 9 -> {
+                stage = "秋施基肥准备期";
+                summary = "早秋施基肥黄金窗口启动，深翻改土壮树储能。";
+                actions = List.of("开始采后深翻改土，结合施入腐熟有机肥与中微肥（按紫色土/黄泥土配方调整）", "继续保叶防病，促进花芽饱满分化", "检修果园道路与水肥设施");
+            }
+            case 10 -> {
+                stage = "秋施基肥核心期";
+                summary = "完成全年基肥施用（占全年肥量60%-70%），提升翌年坐果品质。";
+                actions = List.of("放射沟或条沟施入有机无机复混肥与硅钙镁锌硼微肥，施后灌透定根水", "避免伤及骨干大根，促进秋根生长", "逐步控氮促枝条充实老熟");
+            }
+            case 11 -> {
+                stage = "落叶期";
+                summary = "自然落叶后清园准备与树干保护。";
+                actions = List.of("集中清扫落叶、僵果与杂草，减少越冬虫卵与菌源", "检查树干流胶部位并做好刮治标记", "规划冬季整形修剪方案");
+            }
+            default -> {
+                stage = "休眠期";
+                summary = "深冬休眠管护、冬剪与清园防冻。";
+                actions = List.of("推进冬季整形修剪与树干涂白防冻", "清除越冬僵果病枝，做好农资与有机肥储备", "复盘全年病虫害发生记录，制定来年综合防控历");
+            }
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("month", month);
+        entry.put("category", stage);
+        entry.put("text", summary + " 重点措施：" + String.join("；", actions) + "。");
+        entry.put("source", "巫山脆李品种级通用月度农事历（未绑定具体地块自动降级）");
+        return data(
+                "status", "READY",
+                "scopeMode", "CROP_GENERIC",
+                "crop", "巫山脆李",
+                "month", month,
+                "stage", stage,
+                "notice", "当前会话未绑定具体农场或地块，已自动降级为巫山脆李通用月度农事指导。",
+                "entries", List.of(entry)
+        );
     }
 
     private static Map<String, Object> data(Object... entries) {

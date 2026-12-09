@@ -28,6 +28,8 @@ export type AgentExecutionStep = {
   startedAt?: number;
   finishedAt?: number;
   isWeb?: boolean;
+  empty?: boolean;
+  hitCount?: number;
 };
 
 export type AgentTelemetryToolCall = {
@@ -37,6 +39,8 @@ export type AgentTelemetryToolCall = {
   toolCallId?: string;
   startedAt?: number;
   summary?: string;
+  empty?: boolean;
+  hitCount?: number;
 };
 
 /**
@@ -64,6 +68,8 @@ export type RuntimeActivityEventLike = {
   toolName?: string;
   toolCallId?: string;
   isError?: boolean;
+  empty?: boolean;
+  hitCount?: number;
   status?: string;
   latencyMs?: number;
   durationMs?: number;
@@ -254,14 +260,25 @@ function upsertTelemetryToolCall(
     return { ...previous, toolCalls: list };
   }
 
-  const isFailed = payload.isError === true
+  const isEmpty = payload.empty === true;
+  const hitCount = asNonNegativeNumber(payload.hitCount);
+  const hasHardError = typeof payload.errorCode === "string" && payload.errorCode.trim().length > 0;
+  const isFailed = (payload.isError === true && (!isEmpty || hasHardError))
     || eventType === "tool.failed"
     || eventType === "web.search.failed"
     || /^(FAILED|ERROR)$/i.test(String(payload.status ?? ""));
   const status: TelemetryStepStatus = isFailed ? "failed" : "completed";
   const explicitLatency = asNonNegativeNumber(payload.latencyMs) ?? asNonNegativeNumber(payload.durationMs);
   if (fallbackIdx === -1) {
-    list.push({ name: toolName, toolCallId: toolCallId ?? toolName, status, latencyMs: explicitLatency, summary });
+    list.push({
+      name: toolName,
+      toolCallId: toolCallId ?? toolName,
+      status,
+      latencyMs: explicitLatency,
+      summary,
+      ...(isEmpty ? { empty: true } : {}),
+      ...(hitCount !== undefined ? { hitCount } : {}),
+    });
   } else {
     const existing = list[fallbackIdx];
     const latencyMs = explicitLatency
@@ -272,6 +289,8 @@ function upsertTelemetryToolCall(
       status,
       latencyMs,
       summary: summary ?? existing.summary,
+      empty: isEmpty ? true : existing.empty,
+      hitCount: hitCount !== undefined ? hitCount : existing.hitCount,
     };
   }
   return { ...previous, toolCalls: list };
@@ -302,6 +321,8 @@ export function applyTelemetrySseEvent(
             latencyMs: asNonNegativeNumber(row.latencyMs),
             status: typeof row.status === "string" ? row.status : undefined,
             summary: typeof row.summary === "string" && row.summary.trim() ? row.summary.trim() : undefined,
+            empty: row.empty === true ? true : undefined,
+            hitCount: asNonNegativeNumber(row.hitCount),
           }];
         })
       : undefined;
@@ -520,6 +541,8 @@ export function normalizeExecutionSteps(params: {
         durationMs: call.latencyMs,
         startedAt: call.startedAt,
         isWeb,
+        empty: call.empty,
+        hitCount: call.hitCount,
       });
     });
   }
@@ -543,6 +566,8 @@ export function normalizeExecutionSteps(params: {
           isWeb: nextIsWeb,
           label: humanFriendlyStepLabel(existing.toolName ?? part.toolName, existing.label || part.label, nextIsWeb),
           detail: existing.detail || part.summary,
+          empty: existing.empty || part.empty,
+          hitCount: existing.hitCount ?? part.hitCount,
           status: existing.status === "failed" || partStatus === "failed"
             ? "failed"
             : existing.status === "completed" || partStatus === "completed"
@@ -560,6 +585,8 @@ export function normalizeExecutionSteps(params: {
           detail: part.summary,
           status: partStatus,
           isWeb,
+          empty: part.empty,
+          hitCount: part.hitCount,
         });
       }
     }
@@ -712,7 +739,31 @@ function groundingLabel(layer?: string | null): string | undefined {
   return undefined;
 }
 
-function statusText(status: TelemetryStepStatus): string {
+const RETRIEVAL_OR_OPTIONAL_TOOLS = new Set([
+  "search_session_document",
+  "search_multimodal_knowledge",
+  "search_agricultural_knowledge",
+  "read_agricultural_knowledge",
+  "search_historical_cases",
+  "lookup_reference_atlas",
+  "query_agronomy_ontology",
+  "inspect_document_media",
+  "propose_memory_update",
+]);
+
+function isBenignNoMatchStep(step: AgentExecutionStep): boolean {
+  if (step.empty === true || step.hitCount === 0) {
+    return true;
+  }
+  const detail = step.detail ?? "";
+  if (/(?:未命中|命中\s*0\s*条|无匹配|未找到匹配|暂未写入|暂无|需先从检索结果获取)/.test(detail)) {
+    return true;
+  }
+  return step.status === "skipped" && Boolean(step.toolName && RETRIEVAL_OR_OPTIONAL_TOOLS.has(step.toolName));
+}
+
+function statusText(status: TelemetryStepStatus, benignNoMatch = false): string {
+  if (benignNoMatch) return "未命中";
   switch (status) {
     case "running":
       return "执行中";
@@ -756,20 +807,24 @@ export function AgentExecutionTimeline({
     [steps],
   );
   const completedCount = useMemo(
-    () => steps.filter((step) => step.status === "completed").length,
+    () => steps.filter((step) => step.status === "completed" && !isBenignNoMatchStep(step)).length,
+    [steps],
+  );
+  const noMatchCount = useMemo(
+    () => steps.filter((step) => step.status !== "running" && isBenignNoMatchStep(step)).length,
     [steps],
   );
   const failedCount = useMemo(
-    () => steps.filter((step) => step.status === "failed").length,
+    () => steps.filter((step) => step.status === "failed" && !isBenignNoMatchStep(step)).length,
     [steps],
   );
   const skippedCount = useMemo(
-    () => steps.filter((step) => step.status === "skipped").length,
+    () => steps.filter((step) => step.status === "skipped" && !isBenignNoMatchStep(step)).length,
     [steps],
   );
 
   const isRunning = pending || Boolean(runningStep);
-  const settledCount = completedCount + failedCount + skippedCount;
+  const settledCount = completedCount + noMatchCount + failedCount + skippedCount;
   const allStepsSettled = steps.length > 0 && settledCount >= steps.length;
   const isSynthesizing = pending && allStepsSettled && !runningStep;
 
@@ -829,10 +884,14 @@ export function AgentExecutionTimeline({
           : "农情核验完成，正在综合生成方案…"
         : statusMessage || "农业 Agent 正在核验农情…"
     : hasFailure
-      ? `已完成 ${completedCount}/${steps.length} 项农情核验（${failedCount} 项异常）`
-      : steps.length > 0
-        ? `已完成 ${completedCount} 项农情核验${totalToolDurationLabel ? ` · 工具耗时 ${totalToolDurationLabel}` : ""}`
-        : "农情核验完成";
+      ? `已完成 ${completedCount + noMatchCount}/${steps.length} 项农情核验（${failedCount} 项异常）`
+      : noMatchCount > 0 && completedCount === 0
+        ? `已完成核验 · 未命中匹配文档${totalToolDurationLabel ? ` · 耗时 ${totalToolDurationLabel}` : ""}`
+        : noMatchCount > 0
+          ? `已完成 ${completedCount} 项农情核验（${noMatchCount} 项未命中）${totalToolDurationLabel ? ` · 工具耗时 ${totalToolDurationLabel}` : ""}`
+          : steps.length > 0
+            ? `已完成 ${completedCount} 项农情核验${totalToolDurationLabel ? ` · 工具耗时 ${totalToolDurationLabel}` : ""}`
+            : "农情核验完成";
 
   return (
     <div
@@ -887,7 +946,7 @@ export function AgentExecutionTimeline({
           )}
           {steps.length > 0 && (
             <span className="farmap-telemetry-timeline__count">
-              {completedCount}/{steps.length} 步
+              {completedCount + noMatchCount}/{steps.length} 步
             </span>
           )}
           <span
@@ -917,11 +976,13 @@ export function AgentExecutionTimeline({
           <ol className="farmap-telemetry-timeline__list">
             {steps.map((step) => {
               const durationLabel = formatDurationMs(step.durationMs);
+              const benignNoMatch = step.status !== "running" && isBenignNoMatchStep(step);
+              const displayStatus: TelemetryStepStatus = benignNoMatch ? "skipped" : step.status;
               const Icon = step.isWeb ? Globe : step.toolName ? Wrench : Sparkles;
               return (
                 <li
                   key={step.id}
-                  className={`farmap-telemetry-step farmap-telemetry-step--${step.status}`}
+                  className={`farmap-telemetry-step farmap-telemetry-step--${displayStatus}`}
                 >
                   <span className="farmap-telemetry-step__dot" aria-hidden="true" />
                   <div className="farmap-telemetry-step__main">
@@ -941,12 +1002,12 @@ export function AgentExecutionTimeline({
                       <span className="farmap-telemetry-step__duration">{durationLabel}</span>
                     )}
                     <span
-                      className={`farmap-telemetry-step__badge farmap-telemetry-step__badge--${step.status}`}
+                      className={`farmap-telemetry-step__badge farmap-telemetry-step__badge--${displayStatus}`}
                     >
-                      {step.status === "running" && <LoaderCircle size={10} aria-hidden="true" />}
-                      {step.status === "completed" && <Check size={10} aria-hidden="true" />}
-                      {step.status === "failed" && <CircleAlert size={10} aria-hidden="true" />}
-                      {statusText(step.status)}
+                      {displayStatus === "running" && <LoaderCircle size={10} aria-hidden="true" />}
+                      {displayStatus === "completed" && <Check size={10} aria-hidden="true" />}
+                      {displayStatus === "failed" && <CircleAlert size={10} aria-hidden="true" />}
+                      {statusText(step.status, benignNoMatch)}
                     </span>
                   </div>
                 </li>

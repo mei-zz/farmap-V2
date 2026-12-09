@@ -42,7 +42,7 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
         List<CopilotConversationSnapshot> result = jdbc.query("SELECT conversation_id,user_id,status,custom_title,pinned,active_farm_id,active_field_id,active_diagnosis_id,active_recommendation_id,active_run_id,active_action_id,active_task_id,active_outcome_id,last_intent,summary_json,summary_version,turn_count,version,pending_type,pending_question,pending_created_turn,pending_expires_after_turn,created_at,updated_at,expires_at FROM copilot_conversations WHERE conversation_id=? AND user_id=?", (rs, row) -> row(rs), conversationId, userId);
         if (result.isEmpty()) return Optional.empty();
         CopilotConversationSnapshot snapshot = result.get(0);
-        snapshot.setRecentTurns(recentTurns(conversationId, userId, 10));
+        snapshot.setRecentTurns(recentVisibleTurns(conversationId, userId, CopilotContextAssembler.DEFAULT_MAX_RECENT_MESSAGES));
         return Optional.of(snapshot);
     }
 
@@ -64,8 +64,20 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
     @Override
     public List<CopilotConversationTurn> recentTurns(String conversationId, Long userId, int limit) {
         ensureSchema();
-        int safeLimit = Math.max(1, Math.min(limit, 10));
+        int safeLimit = Math.max(1, Math.min(limit, 240));
         List<CopilotConversationTurn> reverse = jdbc.query("SELECT " + TURN_COLUMNS + " FROM copilot_turns WHERE conversation_id=? AND user_id=? ORDER BY created_at DESC LIMIT " + safeLimit, (rs, row) -> turn(rs), conversationId, userId);
+        List<CopilotConversationTurn> result = new ArrayList<>(reverse);
+        java.util.Collections.reverse(result);
+        return result;
+    }
+
+    @Override
+    public List<CopilotConversationTurn> recentVisibleTurns(String conversationId, Long userId, int limit) {
+        ensureSchema();
+        int safeLimit = Math.max(1, Math.min(limit, 120));
+        List<CopilotConversationTurn> reverse = jdbc.query(
+                "SELECT " + TURN_COLUMNS + " FROM copilot_turns WHERE conversation_id=? AND user_id=? AND role IN ('USER','ASSISTANT') ORDER BY created_at DESC LIMIT " + safeLimit,
+                (rs, row) -> turn(rs), conversationId, userId);
         List<CopilotConversationTurn> result = new ArrayList<>(reverse);
         java.util.Collections.reverse(result);
         return result;
@@ -110,11 +122,25 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
                 turn.getTurnId(), turn.getConversationId(), turn.getUserId(), turn.getRole(), turn.getMessage(), enumName(turn.getIntent()),
                 turn.getTraceId(), turn.getClientMessageId(), assistant ? null : turn.getResultJson(),
                 assistant ? turn.getResultJson() : null, timestamp(turn.getCreatedAt()));
-        // Do not advance the optimistic context version: the answer does not
-        // mutate routing context, but it must count as a visible conversation turn.
+        // Do not advance the optimistic context version and do NOT inflate turn_count
+        // on ASSISTANT/SYSTEM_EVENT rows (turn_count tracks effective user Q&A rounds).
+        boolean userTurn = "USER".equalsIgnoreCase(turn.getRole());
         Instant now = Instant.now();
-        jdbc.update("UPDATE copilot_conversations SET turn_count=turn_count+1,updated_at=?,expires_at=? WHERE conversation_id=? AND user_id=?",
-                timestamp(now), timestamp(now.plus(java.time.Duration.ofDays(30))), turn.getConversationId(), turn.getUserId());
+        if (userTurn) {
+            jdbc.update("UPDATE copilot_conversations SET turn_count=turn_count+1,updated_at=?,expires_at=? WHERE conversation_id=? AND user_id=?",
+                    timestamp(now), timestamp(now.plus(java.time.Duration.ofDays(30))), turn.getConversationId(), turn.getUserId());
+        } else {
+            jdbc.update("UPDATE copilot_conversations SET updated_at=?,expires_at=? WHERE conversation_id=? AND user_id=?",
+                    timestamp(now), timestamp(now.plus(java.time.Duration.ofDays(30))), turn.getConversationId(), turn.getUserId());
+        }
+    }
+
+    @Override
+    public boolean updateSummary(String conversationId, Long userId, String summaryJson) {
+        ensureSchema();
+        Instant now = Instant.now();
+        return jdbc.update("UPDATE copilot_conversations SET summary_json=?, summary_version=summary_version+1, updated_at=? WHERE conversation_id=? AND user_id=?",
+                summaryJson, timestamp(now), conversationId, userId) > 0;
     }
 
     @Override
@@ -185,24 +211,46 @@ public class JdbcCopilotConversationRepository implements CopilotConversationRep
         if (schemaChecked) return;
         synchronized (this) {
             if (schemaChecked) return;
-            jdbc.execute("CREATE TABLE IF NOT EXISTS copilot_conversations (conversation_id VARCHAR(96) PRIMARY KEY,user_id BIGINT NOT NULL,status VARCHAR(16) NOT NULL,active_farm_id VARCHAR(128),active_field_id VARCHAR(128),active_diagnosis_id VARCHAR(128),active_recommendation_id VARCHAR(128),active_run_id VARCHAR(128),active_action_id VARCHAR(128),active_task_id VARCHAR(128),active_outcome_id VARCHAR(128),last_intent VARCHAR(64),summary_json LONGTEXT,summary_version INT NOT NULL DEFAULT 0,turn_count INT NOT NULL DEFAULT 0,version BIGINT NOT NULL DEFAULT 0,pending_type VARCHAR(64),pending_question TEXT,pending_created_turn INT,pending_expires_after_turn INT,created_at TIMESTAMP(3) NULL,updated_at TIMESTAMP(3) NULL,expires_at TIMESTAMP(3) NULL,INDEX idx_copilot_conversations_user_updated (user_id,updated_at))");
-            jdbc.execute("CREATE TABLE IF NOT EXISTS copilot_turns (turn_id VARCHAR(96) PRIMARY KEY,conversation_id VARCHAR(96) NOT NULL,user_id BIGINT NOT NULL,role VARCHAR(20) NOT NULL,message LONGTEXT NOT NULL,intent VARCHAR(64),trace_id VARCHAR(96),client_message_id VARCHAR(160),result_json LONGTEXT,created_at TIMESTAMP(3) NULL,UNIQUE KEY uq_copilot_turn_client (conversation_id,client_message_id),INDEX idx_copilot_turns_conversation_created (conversation_id,created_at),INDEX idx_copilot_turns_user (user_id))");
-            if (!hasResponseMetadata()) {
-                try { jdbc.execute("ALTER TABLE copilot_turns ADD COLUMN response_metadata LONGTEXT NULL"); }
-                catch (org.springframework.dao.DataAccessException error) {
-                    if (!hasResponseMetadata()) throw error;
-                }
-            }
+            jdbc.execute("CREATE TABLE IF NOT EXISTS copilot_conversations (conversation_id VARCHAR(96) PRIMARY KEY,user_id BIGINT NOT NULL,status VARCHAR(16) NOT NULL,custom_title VARCHAR(255) NULL,pinned TINYINT(1) NOT NULL DEFAULT 0,active_farm_id VARCHAR(128),active_field_id VARCHAR(128),active_diagnosis_id VARCHAR(128),active_recommendation_id VARCHAR(128),active_run_id VARCHAR(128),active_action_id VARCHAR(128),active_task_id VARCHAR(128),active_outcome_id VARCHAR(128),last_intent VARCHAR(64),summary_json LONGTEXT,summary_version INT NOT NULL DEFAULT 0,turn_count INT NOT NULL DEFAULT 0,version BIGINT NOT NULL DEFAULT 0,pending_type VARCHAR(64),pending_question TEXT,pending_created_turn INT,pending_expires_after_turn INT,created_at TIMESTAMP(3) NULL,updated_at TIMESTAMP(3) NULL,expires_at TIMESTAMP(3) NULL,INDEX idx_copilot_conversations_user_updated (user_id,updated_at))");
+            jdbc.execute("CREATE TABLE IF NOT EXISTS copilot_turns (turn_id VARCHAR(96) PRIMARY KEY,conversation_id VARCHAR(96) NOT NULL,user_id BIGINT NOT NULL,role VARCHAR(20) NOT NULL,message LONGTEXT NOT NULL,intent VARCHAR(64),trace_id VARCHAR(96),client_message_id VARCHAR(160),result_json LONGTEXT,response_metadata LONGTEXT NULL,created_at TIMESTAMP(3) NULL,UNIQUE KEY uq_copilot_turn_client (conversation_id,client_message_id),INDEX idx_copilot_turns_conversation_created (conversation_id,created_at),INDEX idx_copilot_turns_user (user_id))");
+            ensureColumnExists("copilot_conversations", "custom_title",
+                    "ALTER TABLE copilot_conversations ADD COLUMN custom_title VARCHAR(255) NULL");
+            ensureColumnExists("copilot_conversations", "pinned",
+                    "ALTER TABLE copilot_conversations ADD COLUMN pinned TINYINT(1) NOT NULL DEFAULT 0");
+            ensureColumnExists("copilot_turns", "response_metadata",
+                    "ALTER TABLE copilot_turns ADD COLUMN response_metadata LONGTEXT NULL");
             schemaChecked = true;
         }
     }
 
-    private boolean hasResponseMetadata() {
-        Integer count = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='copilot_turns' AND COLUMN_NAME='response_metadata'
-                """, Integer.class);
-        return count != null && count > 0;
+    private void ensureColumnExists(String tableName, String columnName, String alterSql) {
+        if (hasColumn(tableName, columnName)) return;
+        try {
+            jdbc.execute(alterSql);
+        } catch (org.springframework.dao.DataAccessException error) {
+            if (!hasColumn(tableName, columnName)) throw error;
+        }
+    }
+
+    private boolean hasColumn(String tableName, String columnName) {
+        try {
+            Integer count = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)
+                    """, Integer.class, tableName, columnName);
+            if (count != null && count > 0) return true;
+        } catch (Exception ignored) {
+            // Fallback for H2 or non-MySQL dialects where DATABASE() may differ from TABLE_SCHEMA
+        }
+        try {
+            Integer fallback = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM information_schema.COLUMNS
+                    WHERE LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)
+                    """, Integer.class, tableName, columnName);
+            return fallback != null && fallback > 0;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private String id(CopilotStableContext context, String field) {

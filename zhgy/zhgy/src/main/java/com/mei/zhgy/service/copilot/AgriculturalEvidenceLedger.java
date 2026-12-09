@@ -12,6 +12,8 @@ import java.util.UUID;
 public final class AgriculturalEvidenceLedger {
     private final Map<String, Entry> byReference = new LinkedHashMap<>();
     private final Map<String, Entry> byAlias = new LinkedHashMap<>();
+    private final Map<String, Entry> byExternalTag = new LinkedHashMap<>();
+    private final Map<String, Entry> byChunkId = new LinkedHashMap<>();
     private final Map<String, List<Measurement>> measurements = new LinkedHashMap<>();
     private final Map<String, SprayClearance> clearances = new LinkedHashMap<>();
     private static final int MAX_EVIDENCE = 96;
@@ -46,7 +48,31 @@ public final class AgriculturalEvidenceLedger {
                 bounded(source, 150), modality, farmId, fieldId, "ag-evidence-" + UUID.randomUUID());
         byReference.put(key, entry);
         byAlias.put(alias, entry);
+        if (reference != null && !reference.isBlank()) {
+            byChunkId.putIfAbsent(reference.trim(), entry);
+        }
         return entry;
+    }
+
+    /** Registers an internal provenance tag (e.g. [USR#docId#chunkId]) against an evidence ledger entry. */
+    public synchronized void registerExternalTag(String tag, Entry entry) {
+        if (tag == null || tag.isBlank() || entry == null) return;
+        String clean = tag.trim();
+        byExternalTag.putIfAbsent(clean, entry);
+        byExternalTag.putIfAbsent(clean.toUpperCase(java.util.Locale.ROOT), entry);
+    }
+
+    public synchronized Entry findByExternalTag(String tag) {
+        if (tag == null || tag.isBlank()) return null;
+        String clean = tag.trim();
+        Entry hit = byExternalTag.get(clean);
+        if (hit != null) return hit;
+        return byExternalTag.get(clean.toUpperCase(java.util.Locale.ROOT));
+    }
+
+    public synchronized Entry findByChunkOrReference(String ref) {
+        if (ref == null || ref.isBlank()) return null;
+        return byChunkId.get(ref.trim());
     }
 
     public synchronized boolean supports(List<String> ids) {

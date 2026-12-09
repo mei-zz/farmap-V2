@@ -38,6 +38,11 @@ public class CopilotController {
         return application.getConversation(conversationId, actor());
     }
 
+    @GetMapping("/conversations/{conversationId}/analytics")
+    public Map<String, Object> getConversationAnalytics(@PathVariable String conversationId) {
+        return application.conversationAnalytics(conversationId, actor());
+    }
+
     @GetMapping("/conversations")
     public List<CopilotConversationListItem> listConversations(@RequestParam(defaultValue = "24") int limit) {
         return application.listConversations(limit, actor());

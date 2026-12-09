@@ -116,7 +116,7 @@ class AgentV2Phase15ShortTermMemoryEvaluationTest {
         CopilotRouteResult m11a = routes.route(m11, 42L);
         m11.setConversationId(m11a.getConversationId());
         CopilotRouteResult m11b = routes.route(m11, 42L);
-        cases.put("M11_duplicate_turn_idempotency", "DUPLICATE_REPLAY".equals(m11b.getMemoryStatus()) && m11a.getTurnId().equals(m11b.getTurnId()) && fixture.conversations().view(m11a.getConversationId(), 42L).getTurnCount() == 2);
+        cases.put("M11_duplicate_turn_idempotency", "DUPLICATE_REPLAY".equals(m11b.getMemoryStatus()) && m11a.getTurnId().equals(m11b.getTurnId()) && fixture.conversations().view(m11a.getConversationId(), 42L).getTurnCount() == 1);
 
         CopilotRouteRequest m12 = request("当前地块状态", m11a.getConversationId(), "m12-cas", null);
         m12.setContextVersion(0L);

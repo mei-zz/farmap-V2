@@ -184,7 +184,7 @@ export default function DiagnosisDetail() {
   }
 
   if (isPersistedDetail && persistedError) {
-    return <div className="fm-page fm-diagnosis-page"><Alert type="warning" showIcon message="诊断详情暂不可用" description={persistedError} action={<Button onClick={() => navigate("/diagnosis/new")}>发起新诊断</Button>} /></div>;
+    return <div className="fm-page fm-diagnosis-page"><Alert type="warning" showIcon title="诊断详情暂不可用" description={persistedError} action={<Button onClick={() => navigate("/diagnosis/new")}>发起新诊断</Button>} /></div>;
   }
 
   if (!isPersistedDetail && ragMode === "real" && !realResult && !useDemoFallback) {
@@ -208,7 +208,7 @@ export default function DiagnosisDetail() {
           <Alert
             type="warning"
             showIcon
-            message="实时分析暂不可用"
+            title="实时分析暂不可用"
             description={realRagError || "诊断服务未返回结构化结果。"}
             action={
               <Space>

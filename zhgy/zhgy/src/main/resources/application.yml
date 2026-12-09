@@ -92,6 +92,12 @@ farmap:
     # true: allow clearly labelled general agricultural answers when no
     # private/public grounding is available; false: fail closed for L3.
     allow-ungrounded: ${FARMAP_COPILOT_ALLOW_UNGROUNDED:true}
+    memory:
+      max-recent-turns: ${FARMAP_COPILOT_MEMORY_MAX_RECENT_TURNS:80}
+      history-token-budget: ${FARMAP_COPILOT_HISTORY_TOKEN_BUDGET:28000}
+      single-message-max-tokens: ${FARMAP_COPILOT_SINGLE_MSG_MAX_TOKENS:6000}
+      rolling-summary-threshold-tokens: ${FARMAP_COPILOT_ROLLING_SUMMARY_THRESHOLD_TOKENS:20000}
+      rolling-summary-turn-interval: ${FARMAP_COPILOT_ROLLING_SUMMARY_TURN_INTERVAL:8}
   presentation-data:
     enabled: ${FARMAP_PRESENTATION_DATA_ENABLED:false}
   agent:
@@ -106,6 +112,7 @@ farmap:
       node: ${FARMAP_PI_NODE:node}
       worker: ${FARMAP_PI_WORKER:pi-runtime/worker.mjs}
       timeout-ms: ${FARMAP_PI_TIMEOUT_MS:125000}
+      context-window: ${FARMAP_PI_CONTEXT_WINDOW:65536}
     max-recovery-attempts: ${FARMAP_AGENT_MAX_RECOVERY_ATTEMPTS:1}
     tool:
       max-attempts: ${FARMAP_AGENT_TOOL_MAX_ATTEMPTS:2}
@@ -133,20 +140,22 @@ farmap:
     user-media-display-threshold: ${FARMAP_USER_MEDIA_DISPLAY_THRESHOLD:0.55}
     user-media-match-threshold: ${FARMAP_USER_MEDIA_MATCH_THRESHOLD:0.65}
     system-guaranteed-slots: ${FARMAP_SYSTEM_GUARANTEED_SLOTS:2}
+    lexical-degraded-min-score: ${FARMAP_LEXICAL_DEGRADED_MIN_SCORE:0.20}
   doc-upload:
     max-file-bytes: ${FARMAP_DOC_UPLOAD_MAX_BYTES:20971520}
     chunk-threshold-bytes: ${FARMAP_DOC_UPLOAD_CHUNK_THRESHOLD:2097152}
     chunk-size-bytes: ${FARMAP_DOC_UPLOAD_CHUNK_SIZE:1048576}
     direct-cos-sts-enabled: ${FARMAP_DOC_UPLOAD_DIRECT_STS_ENABLED:true}
     ephemeral-retention-days: ${FARMAP_DOC_UPLOAD_EPHEMERAL_DAYS:7}
-    local-fallback-dir: ${FARMAP_DOC_UPLOAD_FALLBACK_DIR:.runtime/user-docs-cos-fallback}
+    local-fallback-dir: ${FARMAP_DOC_UPLOAD_FALLBACK_DIR:${user.home}/.farmap/user-docs-cos-fallback}
   doc-ingest:
     vlm:
       # Uses OpenCode GLM-5.3-flash by default; swap to local-qwen3-vl when fine-tuned model is deployed.
       provider: ${FARMAP_DOC_VLM_PROVIDER:opencode}
       model: ${FARMAP_DOC_VLM_MODEL:glm-5.3-flash}
       local-url: ${FARMAP_DOC_VLM_LOCAL_URL:http://127.0.0.1:8001/v1/chat/completions}
-      timeout-ms: ${FARMAP_DOC_VLM_TIMEOUT_MS:25000}
+      timeout-ms: ${FARMAP_DOC_VLM_TIMEOUT_MS:35000}
+      max-tokens: ${FARMAP_DOC_VLM_MAX_TOKENS:2400}
     classifier:
       model: ${FARMAP_DOC_CLASSIFIER_MODEL:deepseek-v4.1-flash}
       timeout-ms: ${FARMAP_DOC_CLASSIFIER_TIMEOUT_MS:6000}

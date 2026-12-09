@@ -422,7 +422,7 @@ export default function DiagnosisStart() {
         <Flex gap={8} wrap><Tag color="blue">真实多模态检索</Tag><Tag icon={<EnvironmentOutlined />}>当前农场：{farmName || "未选择农场"}</Tag></Flex>
       </Flex>
 
-      <Alert className="fm-diagnosis-start__flow-alert" type="info" showIcon icon={<RobotOutlined />} message="这一步负责发起任务，不直接生成一段不可追踪的文本" description="点击开始 AI 调查后，将先保存 diagnosisId，再创建 Agent Run，最后进入农业 AI 分析工作区。" />
+      <Alert className="fm-diagnosis-start__flow-alert" type="info" showIcon icon={<RobotOutlined />} title="这一步负责发起任务，不直接生成一段不可追踪的文本" description="点击开始 AI 调查后，将先保存 diagnosisId，再创建 Agent Run，最后进入农业 AI 分析工作区。" />
 
       <div className="fm-diagnosis-start__grid">
         <main>
@@ -490,7 +490,7 @@ export default function DiagnosisStart() {
           </Card>
 
           {error && <Alert className="fm-diagnosis-start__error" type="error" showIcon icon={<WarningOutlined />} title={pendingDiagnosisId ? "Diagnosis 已保存，但 Agent 尚未创建" : "AI 调查未完成"} description={error} action={pendingDiagnosisId ? <Button size="small" onClick={() => void retryAgent()}>重试创建 Agent</Button> : undefined} />}
-          {phase === "DIAGNOSING" && <Alert className="fm-diagnosis-start__progress" type="info" showIcon message="真实 Diagnosis 正在后台运行" description={diagnosisJobMessage || "页面可以保持打开；即使切换页面，任务也会继续执行。"} />}
+          {phase === "DIAGNOSING" && <Alert className="fm-diagnosis-start__progress" type="info" showIcon title="真实 Diagnosis 正在后台运行" description={diagnosisJobMessage || "页面可以保持打开；即使切换页面，任务也会继续执行。"} />}
           <Button className="fm-diagnosis-start__submit" size="large" type="primary" icon={phase === "READY" ? <SendOutlined /> : <LoadingOutlined />} disabled={!readyToStart} loading={phase !== "READY"} onClick={() => void startInvestigation()}>{phaseText(phase)}</Button>
         </main>
 

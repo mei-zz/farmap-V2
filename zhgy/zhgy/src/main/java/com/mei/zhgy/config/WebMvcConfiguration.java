@@ -58,6 +58,7 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
                 .addPathPatterns("/api/farms/**") // Real farm/field context boundary
                 .addPathPatterns("/api/fields/**") // Server assembled field context
                 .excludePathPatterns("/api/copilot/guest/chat") // Isolated public chat only
+                .excludePathPatterns("/api/v2/agentd/uploads/media-blob") // Signed HMAC query auth for browser <img> rendering in local COS fallback mode
                 .excludePathPatterns("/user/login")  // 放行登录接口
                 .excludePathPatterns("/user/register")  // 放行注册接口
                 .excludePathPatterns("/user/validate-token");  // 放行token验证接口

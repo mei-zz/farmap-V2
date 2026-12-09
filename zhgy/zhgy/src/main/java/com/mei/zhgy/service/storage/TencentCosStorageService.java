@@ -97,8 +97,11 @@ public class TencentCosStorageService {
     @Value("${tencent-cos.prefix:farmap/diagnosis}")
     private String prefix;
 
-    @Value("${farmap.doc-upload.local-fallback-dir:.runtime/user-docs-cos-fallback}")
-    private String localFallbackDir = ".runtime/user-docs-cos-fallback";
+    @Value("${farmap.doc-upload.local-fallback-dir:${user.home}/.farmap/user-docs-cos-fallback}")
+    private String localFallbackDir = defaultLocalFallbackDir();
+
+    @Value("${zhgy.jwt.user-secret-key:${JWT_SECRET_KEY:farmap-local-media-blob-signing-v2}}")
+    private String localBlobSigningSecret = "farmap-local-media-blob-signing-v2";
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient stsHttp = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
@@ -396,7 +399,7 @@ public class TencentCosStorageService {
     public long headObjectContentLength(String objectKey) {
         String cleanKey = trimLeadingSlash(objectKey);
         if (!configured()) {
-            Path target = localObjectPath(cleanKey);
+            Path target = resolveExistingLocalPath(cleanKey);
             try {
                 return Files.exists(target) ? Files.size(target) : -1L;
             } catch (IOException ex) {
@@ -417,7 +420,7 @@ public class TencentCosStorageService {
         String cleanKey = trimLeadingSlash(objectKey);
         long limit = Math.max(1L, Math.min(MAX_USER_DOC_BYTES, maxBytes));
         if (!configured()) {
-            Path target = localObjectPath(cleanKey);
+            Path target = resolveExistingLocalPath(cleanKey);
             if (!Files.exists(target)) throw new IOException("Local object not found: " + cleanKey);
             long size = Files.size(target);
             if (size > limit) throw new IOException("Object exceeds maxBytes limit: " + size);
@@ -446,7 +449,7 @@ public class TencentCosStorageService {
         String dst = trimLeadingSlash(destKey);
         if (src.equals(dst)) return;
         if (!configured()) {
-            Path srcPath = localObjectPath(src);
+            Path srcPath = resolveExistingLocalPath(src);
             Path dstPath = localObjectPath(dst);
             if (!Files.exists(srcPath)) throw new IOException("Source object missing: " + src);
             Files.createDirectories(dstPath.getParent());
@@ -457,12 +460,27 @@ public class TencentCosStorageService {
         getClient().copyObject(req);
     }
 
-    /** Deletes a single object from COS (or local fallback). */
+    /** Deletes a single object from COS (or local fallback, pruning empty parent dirs). */
     public void deleteObject(String objectKey) {
         if (blank(objectKey)) return;
         String cleanKey = trimLeadingSlash(objectKey);
         if (!configured()) {
-            try { Files.deleteIfExists(localObjectPath(cleanKey)); } catch (IOException ignored) { }
+            Path primaryRoot = resolveLocalFallbackRoot();
+            Path target = resolveUnderRoot(primaryRoot, cleanKey);
+            try {
+                Files.deleteIfExists(target);
+                pruneEmptyLocalParents(target.getParent(), primaryRoot);
+            } catch (IOException ignored) { }
+            if (isUsingDefaultFallbackDir()) {
+                for (Path legacyRoot : legacyFallbackRoots(primaryRoot)) {
+                    try {
+                        Path legacyTarget = resolveUnderRoot(legacyRoot, cleanKey);
+                        if (Files.deleteIfExists(legacyTarget)) {
+                            pruneEmptyLocalParents(legacyTarget.getParent(), legacyRoot);
+                        }
+                    } catch (IOException | IllegalArgumentException ignored) { }
+                }
+            }
             return;
         }
         try {
@@ -483,8 +501,16 @@ public class TencentCosStorageService {
         }
         if (!cleanPrefix.endsWith("/")) cleanPrefix = cleanPrefix + "/";
         if (!configured()) {
-            Path dir = localObjectPath(cleanPrefix);
-            return deleteDirectoryCount(dir);
+            Path primaryRoot = resolveLocalFallbackRoot();
+            int removed = deleteDirectoryCount(resolveUnderRoot(primaryRoot, cleanPrefix), primaryRoot);
+            if (isUsingDefaultFallbackDir()) {
+                for (Path legacyRoot : legacyFallbackRoots(primaryRoot)) {
+                    try {
+                        removed += deleteDirectoryCount(resolveUnderRoot(legacyRoot, cleanPrefix), legacyRoot);
+                    } catch (IllegalArgumentException ignored) { }
+                }
+            }
+            return removed;
         }
         int deleted = 0;
         ListObjectsRequest listReq = new ListObjectsRequest();
@@ -513,7 +539,7 @@ public class TencentCosStorageService {
         if (blank(key)) return null;
         String cleanKey = trimLeadingSlash(key);
         if (!configured()) {
-            return buildLocalPseudoUrl(cleanKey);
+            return buildLocalPseudoUrl(cleanKey, ttl);
         }
         if (!blank(publicBaseUrl)) {
             return trimSlashes(publicBaseUrl) + "/" + cleanKey;
@@ -578,14 +604,72 @@ public class TencentCosStorageService {
         }
     }
 
-    private Path localObjectPath(String cleanKey) {
-        Path root = Path.of(blank(localFallbackDir) ? ".runtime/user-docs-cos-fallback" : localFallbackDir)
-                .toAbsolutePath().normalize();
-        Path resolved = root.resolve(cleanKey).normalize();
-        if (!resolved.startsWith(root)) {
+    public static String defaultLocalFallbackDir() {
+        String home = System.getProperty("user.home", ".");
+        return Path.of(home, ".farmap", "user-docs-cos-fallback").toAbsolutePath().normalize().toString();
+    }
+
+    public Path resolveLocalFallbackRoot() {
+        if (blank(localFallbackDir)) {
+            return Path.of(defaultLocalFallbackDir());
+        }
+        String raw = localFallbackDir.trim();
+        if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+            return Path.of(System.getProperty("user.home", "."), raw.substring(2)).toAbsolutePath().normalize();
+        }
+        return Path.of(raw).toAbsolutePath().normalize();
+    }
+
+    private boolean isUsingDefaultFallbackDir() {
+        return blank(localFallbackDir) || resolveLocalFallbackRoot().equals(Path.of(defaultLocalFallbackDir()));
+    }
+
+    private List<Path> legacyFallbackRoots(Path primaryRoot) {
+        List<Path> candidates = List.of(
+                Path.of(".runtime/user-docs-cos-fallback").toAbsolutePath().normalize(),
+                Path.of("zhgy/zhgy/.runtime/user-docs-cos-fallback").toAbsolutePath().normalize(),
+                Path.of("../.runtime/user-docs-cos-fallback").toAbsolutePath().normalize()
+        );
+        List<Path> unique = new ArrayList<>();
+        for (Path p : candidates) {
+            if (!p.equals(primaryRoot) && !unique.contains(p) && Files.isDirectory(p)) {
+                unique.add(p);
+            }
+        }
+        return unique;
+    }
+
+    private Path resolveUnderRoot(Path root, String cleanKey) {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path resolved = normalizedRoot.resolve(cleanKey).normalize();
+        if (!resolved.startsWith(normalizedRoot)) {
             throw new IllegalArgumentException("Invalid object key path traversal");
         }
         return resolved;
+    }
+
+    private Path localObjectPath(String cleanKey) {
+        return resolveUnderRoot(resolveLocalFallbackRoot(), cleanKey);
+    }
+
+    /**
+     * Resolves an existing local blob under the primary stable absolute fallback directory,
+     * falling back to legacy relative `.runtime/user-docs-cos-fallback` directories for
+     * previously uploaded files when using the default configuration.
+     */
+    private Path resolveExistingLocalPath(String cleanKey) {
+        Path primaryRoot = resolveLocalFallbackRoot();
+        Path primary = resolveUnderRoot(primaryRoot, cleanKey);
+        if (Files.exists(primary)) return primary;
+        if (isUsingDefaultFallbackDir()) {
+            for (Path legacyRoot : legacyFallbackRoots(primaryRoot)) {
+                try {
+                    Path legacy = resolveUnderRoot(legacyRoot, cleanKey);
+                    if (Files.exists(legacy)) return legacy;
+                } catch (IllegalArgumentException ignored) { }
+            }
+        }
+        return primary;
     }
 
     private Path localPartsDir(String uploadId) {
@@ -593,14 +677,76 @@ public class TencentCosStorageService {
     }
 
     private String buildLocalPseudoUrl(String cleanKey) {
-        return "/api/v2/agentd/uploads/media-blob?key=" + URLEncoder.encode(cleanKey, StandardCharsets.UTF_8);
+        return buildLocalPseudoUrl(cleanKey, Duration.ofMinutes(15));
+    }
+
+    /**
+     * Generates a short-lived HMAC-SHA256 signed local fallback URL so browser <img> tags
+     * can load extracted document media without a custom JWT header while enforcing strict
+     * owner-prefix isolation and expiration.
+     */
+    public String buildLocalPseudoUrl(String cleanKey, Duration ttl) {
+        String normalized = trimLeadingSlash(cleanKey);
+        Long uid = extractOwnerIdFromKey(normalized);
+        long seconds = ttl == null ? 900L : Math.max(60L, Math.min(7200L, ttl.getSeconds()));
+        long exp = Instant.now().getEpochSecond() + seconds;
+        String base = "/api/v2/agentd/uploads/media-blob?key=" + URLEncoder.encode(normalized, StandardCharsets.UTF_8);
+        if (uid == null) {
+            return base;
+        }
+        String sig = signLocalMediaBlob(normalized, uid, exp);
+        return base + "&uid=" + uid + "&exp=" + exp + "&sig=" + sig;
+    }
+
+    /** Constant-time verification for local media-blob query signature & owner-prefix boundary. */
+    public boolean verifyLocalBlobSignature(String key, Long uid, Long exp, String sig) {
+        if (blank(key) || uid == null || uid <= 0 || exp == null || blank(sig)) {
+            return false;
+        }
+        String normalized = trimLeadingSlash(key);
+        if (!normalized.startsWith("users/" + uid + "/") && !normalized.startsWith("ephemeral/" + uid + "/")) {
+            return false;
+        }
+        if (exp < Instant.now().getEpochSecond()) {
+            return false;
+        }
+        String expected = signLocalMediaBlob(normalized, uid, exp);
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                sig.trim().toLowerCase().getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    private String signLocalMediaBlob(String normalizedKey, long uid, long exp) {
+        try {
+            String secret = !blank(localBlobSigningSecret) ? localBlobSigningSecret
+                    : (!blank(secretKey) ? secretKey : "farmap-local-media-blob-signing-v2");
+            String msg = normalizedKey + "|" + uid + "|" + exp;
+            return bytesToHex(hmacSha256(secret.getBytes(StandardCharsets.UTF_8), msg));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to sign local media blob URL", ex);
+        }
+    }
+
+    private Long extractOwnerIdFromKey(String normalizedKey) {
+        if (blank(normalizedKey)) return null;
+        String[] parts = normalizedKey.split("/");
+        if (parts.length >= 2 && ("users".equals(parts[0]) || "ephemeral".equals(parts[0]))) {
+            try {
+                long id = Long.parseLong(parts[1]);
+                return id > 0 ? id : null;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void deleteDirectoryQuietly(Path dir) {
-        deleteDirectoryCount(dir);
+        deleteDirectoryCount(dir, resolveLocalFallbackRoot());
     }
 
-    private int deleteDirectoryCount(Path dir) {
+    private int deleteDirectoryCount(Path dir, Path rootBoundary) {
         if (dir == null || !Files.exists(dir)) return 0;
         int[] count = {0};
         try (var walk = Files.walk(dir)) {
@@ -611,7 +757,34 @@ public class TencentCosStorageService {
                 } catch (IOException ignored) { }
             });
         } catch (IOException ignored) { }
+        pruneEmptyLocalParents(dir.getParent(), rootBoundary);
         return count[0];
+    }
+
+    /** N6: Recursively prunes empty parent folders strictly beneath the given root boundary after file deletion/promotion. */
+    private void pruneEmptyLocalParents(Path startDir, Path rootBoundary) {
+        if (startDir == null || rootBoundary == null) return;
+        Path root = rootBoundary.toAbsolutePath().normalize();
+        Path cur = startDir.toAbsolutePath().normalize();
+        while (cur != null && cur.startsWith(root) && !cur.equals(root)) {
+            if (!Files.exists(cur) || !Files.isDirectory(cur)) {
+                cur = cur.getParent();
+                continue;
+            }
+            try (var stream = Files.list(cur)) {
+                if (stream.findAny().isPresent()) {
+                    break;
+                }
+            } catch (IOException ex) {
+                break;
+            }
+            try {
+                Files.deleteIfExists(cur);
+            } catch (IOException ex) {
+                break;
+            }
+            cur = cur.getParent();
+        }
     }
 
     private String extractAppId(String bucketName) {

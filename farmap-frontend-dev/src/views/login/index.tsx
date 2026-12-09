@@ -31,11 +31,11 @@ export default function AccountLogin({ onClose, onLogin }: {
     }
   }
 
-  return <Modal open title="登录 FarMap" onCancel={onClose} closable={!loading} maskClosable={!loading}
+  return <Modal open title="登录 FarMap" onCancel={onClose} closable={!loading} mask={{ closable: !loading }}
     keyboard={!loading} footer={null} width={420}>
     <Form<Credentials> layout="vertical" onFinish={(credentials) => void signIn(credentials)}>
       <p className="agent-shell__login-description">登录后可访问农场数据、摄像头和账号对话历史。</p>
-      {error && <Alert type="error" showIcon message={error} className="agent-shell__login-error" />}
+      {error && <Alert type="error" showIcon title={error} className="agent-shell__login-error" />}
       <Form.Item name="username" label="账号" rules={[{ required: true, whitespace: true, message: "请输入账号。" }]}>
         <Input autoFocus autoComplete="username" disabled={loading} />
       </Form.Item>

@@ -27,6 +27,11 @@ import {
   type BusinessNode,
 } from "./knowledgeModel";
 import { extractMatchedSnippet } from "./knowledgePrescription";
+import {
+  MEDIA_FALLBACK_SVG,
+  formatMediaTypeLabel,
+  sanitizeMediaText,
+} from "@/features/copilot/documentUploadService";
 
 type Props = {
   node?: BusinessNode;
@@ -161,23 +166,64 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
   const Icon = iconFor(node);
   const label = displayLabel(node);
   const relevantExcerpts = (excerpts?.results ?? []).filter((item) => matchOf(item) >= 0.15).slice(0, 3);
+  const systemExcerpts = relevantExcerpts.filter((item) => item.origin !== "USER_OVERLAY");
   const isOntologyNode = Boolean(node.metadata.ontologyNode);
   const ontologyExcerpt = valueText(node.metadata.excerpt);
   const overlayScope = valueText(node.metadata.scope);
+  const isSystemBaseNode = overlayScope !== "USER_OVERLAY";
+  const overlayExcerptRaw = valueText(node.metadata.overlayExcerpt);
   const overlaySourceDocs = Array.isArray(node.metadata.overlaySourceDocuments)
     ? (node.metadata.overlaySourceDocuments as unknown[]).filter((d): d is string => typeof d === "string" && Boolean(d.trim()))
     : [];
   const overlayMediaList = Array.isArray(node.metadata.overlayMedia)
-    ? (node.metadata.overlayMedia as Array<{ mediaId?: string; docTitle?: string; pageNum?: number; caption?: string; imageUrl?: string }>)
+    ? (node.metadata.overlayMedia as Array<{
+        mediaId?: string;
+        docId?: string;
+        docTitle?: string;
+        pageNum?: number;
+        mediaType?: string;
+        caption?: string;
+        captionText?: string;
+        detailedDescription?: string;
+        imageUrl?: string;
+      }>)
     : [];
+  // N1 fix: unify deduplicated document titles & count across text chunk attributions and linked media units
+  const mergedOverlayDocTitles = Array.from(
+    new Set([
+      ...overlaySourceDocs,
+      ...overlayMediaList.map((m) => (m.docTitle || "").trim()).filter(Boolean),
+    ]),
+  );
+  const mergedOverlayDocIds = new Set(
+    overlayMediaList.map((m) => (m.docId || "").trim()).filter(Boolean),
+  );
+  const metaOverlayDocCount =
+    typeof node.metadata.overlayDocumentCount === "number" ? node.metadata.overlayDocumentCount : 0;
+  const unifiedOverlayDocCount = Math.max(
+    metaOverlayDocCount,
+    mergedOverlayDocIds.size,
+    mergedOverlayDocTitles.length,
+    overlayMediaList.length > 0 ? 1 : 0,
+  );
+  const displayNodeSummary =
+    unifiedOverlayDocCount > 0 && node.summary.includes("0 篇个人文档")
+      ? node.summary.replace("0 篇个人文档", `${unifiedOverlayDocCount} 篇个人文档`)
+      : node.summary;
+  const cleanOverlayExcerpt = sanitizeMediaText(overlayExcerptRaw, mergedOverlayDocTitles[0]);
 
+  // System base nodes ALWAYS keep authoritative system summary/excerpt; user overlay supplements stay strictly in their dedicated block.
   const summary = isOntologyNode && ontologyExcerpt
-    ? ontologyExcerpt
+    ? (isSystemBaseNode ? ontologyExcerpt : sanitizeMediaText(ontologyExcerpt, overlaySourceDocs[0]) || ontologyExcerpt)
     : node.type === "KNOWLEDGE_SOURCE"
       ? `${node.summary}，当前知识域覆盖 ${relationCounts.documents} 篇文档。`
-      : relevantExcerpts[0]?.content
-        ? extractMatchedSnippet(relevantExcerpts[0].content, label, 115)
-        : node.summary;
+      : isSystemBaseNode
+        ? (systemExcerpts[0]?.content
+            ? extractMatchedSnippet(systemExcerpts[0].content, label, 115)
+            : node.summary)
+        : (relevantExcerpts[0]?.content
+            ? extractMatchedSnippet(relevantExcerpts[0].content, label, 115)
+            : node.summary);
 
   const phenology = node.category === "phenology"
     ? label
@@ -219,7 +265,7 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
             )}
           </div>
           <h2>{label}</h2>
-          <p>{node.summary}</p>
+          <p>{displayNodeSummary}</p>
         </div>
         {node.imageUrl ? (
           <img className="kc-inspector-thumb" src={node.imageUrl} alt={label} loading="lazy" referrerPolicy="no-referrer" />
@@ -259,29 +305,64 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
         )}
       </section>
 
-      {overlaySourceDocs.length > 0 && (
+      {(mergedOverlayDocTitles.length > 0 || overlayMediaList.length > 0 || Boolean(cleanOverlayExcerpt)) && (
         <section className="kc-inspector-section">
           <div className="kc-section-title">
             <h3>我的农事文档叠加补充</h3>
             <span className="kc-soft-badge" style={{ background: "#f3e8ff", color: "#6d28d9" }}>
-              {overlaySourceDocs.length} 篇个人文档
+              {unifiedOverlayDocCount} 篇个人文档
             </span>
           </div>
-          <p className="kc-muted" style={{ marginBottom: 8 }}>
-            来源文档：{overlaySourceDocs.join(" · ")}（仅对您本人可见，不修改系统基座图谱）
-          </p>
+          {mergedOverlayDocTitles.length > 0 && (
+            <p className="kc-muted" style={{ marginBottom: 8 }}>
+              来源文档：{mergedOverlayDocTitles.join(" · ")}（仅对您本人可见，不修改系统基座图谱）
+            </p>
+          )}
+          {cleanOverlayExcerpt && (
+            <p
+              className="kc-inspector-summary-text"
+              style={{
+                background: "#faf5ff",
+                border: "1px solid #e9d5ff",
+                borderRadius: 8,
+                padding: "8px 10px",
+                marginBottom: 10,
+                fontSize: 12.5,
+                color: "#3b0764",
+              }}
+            >
+              {highlightTerm(cleanOverlayExcerpt, label)}
+            </p>
+          )}
           {overlayMediaList.length > 0 && (
             <Image.PreviewGroup>
               <div className="kc-inspector-atlas">
-                {overlayMediaList.map((img, idx) => (
-                  <figure key={img.mediaId || `ovm-${idx}`} className="kc-inspector-atlas-item">
-                    {img.imageUrl && <Image src={img.imageUrl} alt={img.caption || "文档配图"} loading="lazy" preview={{ mask: "放大" }} />}
-                    <figcaption>
-                      {img.docTitle ? `《${img.docTitle}》` : "我的文档"}
-                      {img.pageNum ? ` P${img.pageNum}` : ""} {img.caption || ""}
-                    </figcaption>
-                  </figure>
-                ))}
+                {overlayMediaList.map((img, idx) => {
+                  const rawCaption = img.caption || img.captionText || "";
+                  const cleanCaption = sanitizeMediaText(rawCaption, img.docTitle);
+                  const cleanDesc = sanitizeMediaText(img.detailedDescription, img.docTitle);
+                  const subtitle = cleanCaption || (cleanDesc ? cleanDesc.slice(0, 64) + (cleanDesc.length > 64 ? "…" : "") : formatMediaTypeLabel(img.mediaType));
+                  return (
+                    <figure key={img.mediaId || `ovm-${idx}`} className="kc-inspector-atlas-item">
+                      {img.imageUrl && (
+                        <Image
+                          src={img.imageUrl}
+                          alt={cleanCaption || formatMediaTypeLabel(img.mediaType)}
+                          fallback={MEDIA_FALLBACK_SVG}
+                          loading="lazy"
+                          preview={{ mask: "放大" }}
+                        />
+                      )}
+                      <figcaption>
+                        <strong>
+                          {img.docTitle ? `《${img.docTitle}》` : "我的文档"}
+                          {img.pageNum ? ` · 第 ${img.pageNum} 页` : ""}
+                        </strong>
+                        {subtitle && <div style={{ color: "#475569", marginTop: 2 }}>{subtitle}</div>}
+                      </figcaption>
+                    </figure>
+                  );
+                })}
               </div>
             </Image.PreviewGroup>
           )}
@@ -298,7 +379,7 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
             <div className="kc-inspector-atlas">
               {refImages.map((img) => (
                 <figure key={img.refId} className="kc-inspector-atlas-item">
-                  <Image src={img.imageUrl} alt={img.labelCn} loading="lazy" preview={{ mask: "放大" }} />
+                  <Image src={img.imageUrl} alt={img.labelCn} fallback={MEDIA_FALLBACK_SVG} loading="lazy" preview={{ mask: "放大" }} />
                   <figcaption>{img.labelCn}</figcaption>
                 </figure>
               ))}

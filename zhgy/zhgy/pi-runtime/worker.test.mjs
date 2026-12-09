@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createRuntime, trimContext, estimateTokens, contextBudget, CONTEXT_BUDGET_RATIO } from './worker.mjs';
+import { createRuntime, trimContext, estimateTokens, contextBudget, anchorLatestUserTurn, CONTEXT_BUDGET_RATIO, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from './worker.mjs';
 
 const wait = async (check, timeout = 5000) => {
   const end = Date.now() + timeout;
@@ -441,8 +441,127 @@ test('token estimation weights CJK and ASCII and reserves 72 percent of context'
   assert.equal(estimateTokens('农事'), 2);
   assert.equal(estimateTokens('a农'), 1.3);
   assert.equal(CONTEXT_BUDGET_RATIO, 0.72);
+  assert.equal(DEFAULT_CONTEXT_WINDOW, 65536);
+  assert.equal(DEFAULT_MAX_OUTPUT_TOKENS, 5500);
   assert.equal(contextBudget(32768), Math.floor(32768 * 0.72));
-  assert.equal(contextBudget(), contextBudget(32768));
+  assert.equal(contextBudget(), contextBudget(65536));
+});
+
+test('long context accepts 80 history messages and defaults to max_tokens 5500 with 8192 ceiling', async t => {
+  const provider = await mockProvider(t, ({ answer }) => answer('long-context-ok'));
+  const outputs = [];
+  const runtime = createRuntime({
+    emit: value => outputs.push(value),
+    env: {
+      FARMAP_OPENCODE_ENABLED: 'true',
+      FARMAP_OPENCODE_API_KEY: 'oc-secret',
+      FARMAP_OPENCODE_URL: `${provider.url}/chat/completions`,
+      FARMAP_PI_CONTEXT_WINDOW: '131072'
+    }
+  });
+  const history80 = Array.from({ length: 80 }, (_, idx) => ({
+    role: idx % 2 === 0 ? 'user' : 'assistant',
+    text: `round-${Math.floor(idx / 2) + 1}`
+  }));
+  runtime.handle(start('long-80', 'long-session', { history: history80, tools: [], toolsetId: undefined }));
+  await wait(() => outputs.some(value => value.id === 'long-80' && value.type === 'done'));
+  assert.equal(outputs.find(value => value.id === 'long-80' && value.type === 'done').text, 'long-context-ok');
+  assert.equal(provider.requests[0].max_tokens, 5500);
+  runtime.handle(start('too-long-81', 'long-session', {
+    history: [...history80, { role: 'user', text: 'overflow' }],
+    tools: [],
+    toolsetId: undefined
+  }));
+  assert.equal(outputs.at(-1).code, 'INVALID_REQUEST');
+});
+
+test('environment stays in system prefix before the latest user message and zero-hit summaries stay neutral', async t => {
+  const provider = await mockProvider(t, ({ index, toolCalls, answer }) => {
+    if (index === 1) toolCalls([{ id: 'p-zero', name: 'search_session_document', args: { query: 'missing' } }]);
+    else answer('no-match-answer');
+  });
+  const outputs = [];
+  const runtime = createRuntime({ emit: value => outputs.push(value), env: providerEnv(provider.url) });
+  runtime.handle(start('env-order', 'env-session', {
+    message: 'OSU 第 1 页 3 年生幼树用量折算',
+    history: [
+      { role: 'user', text: '第16轮巡园清单' },
+      { role: 'assistant', text: '第16轮已答复完毕' }
+    ],
+    environment: 'ENV_SUMMARY_HISTORY',
+    tools: [{ name: 'search_session_document', description: 'Search session doc', parameters: TOOL_SCHEMA }],
+    toolsetId: 'ts-zero'
+  }));
+  await wait(() => toolRequests(outputs).length === 1);
+  // Verify the final message sent to the provider is the current user question, NOT the trailing environment system message
+  const firstMessages = provider.requests[0].messages;
+  assert.equal(firstMessages.at(-1).role, 'user');
+  assert.ok(JSON.stringify(firstMessages.at(-1)).includes('OSU 第 1 页 3 年生幼树用量折算'));
+
+  reply(runtime, toolRequests(outputs)[0], { status: 'EMPTY', chunks: [], mediaUnits: [] });
+  await wait(() => outputs.some(value => value.id === 'env-order' && value.type === 'done'));
+  const endEvent = outputs.find(value => value.event?.type === 'tool_execution_end')?.event;
+  assert.equal(endEvent?.summary, '当前会话未命中匹配文档');
+  assert.equal(endEvent?.empty, true);
+  assert.equal(endEvent?.hitCount, 0);
+  assert.equal(endEvent?.isError, false);
+});
+
+test('anchorLatestUserTurn anchors distinct multi-turn intent without mutating state and skips duplicates/short replies', () => {
+  const distinct = [
+    { role: 'user', content: [{ type: 'text', text: '请复述果园 5 条基础条件与硬约束' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '1. 15亩山地 ...' }] },
+    { role: 'user', content: [{ type: 'text', text: '拟定 5 月 26 日–6 月 15 日采前巡园监测清单' }] }
+  ];
+  const anchored = anchorLatestUserTurn(distinct);
+  assert.ok(JSON.stringify(anchored[2]).includes('[本轮主题锚定：'));
+  assert.ok(!JSON.stringify(distinct[2]).includes('[本轮主题锚定：'), 'must never mutate original agent.state.messages');
+
+  const repeated = [
+    { role: 'user', content: [{ type: 'text', text: '拟定 5 月 26 日–6 月 15 日采前巡园监测清单' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '好的' }] },
+    { role: 'user', content: [{ type: 'text', text: '拟定 5 月 26 日–6 月 15 日采前巡园监测清单' }] }
+  ];
+  assert.equal(anchorLatestUserTurn(repeated), repeated, 'semantic duplicate must skip anchor');
+
+  const shortConfirm = [
+    { role: 'user', content: [{ type: 'text', text: '请整理巡园监测清单' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '清单如下' }] },
+    { role: 'user', content: [{ type: 'text', text: '继续' }] }
+  ];
+  assert.equal(anchorLatestUserTurn(shortConfirm), shortConfirm, 'short continuation must skip anchor');
+});
+
+test('search_multimodal_knowledge distinguishes normal zero-hit completion from real TOOL_TIMEOUT failure', async t => {
+  const provider = await mockProvider(t, ({ index, toolCalls, answer }) => {
+    if (index === 1) toolCalls([
+      { id: 'mm-empty', name: 'search_multimodal_knowledge', args: { query: 'empty-query' } },
+      { id: 'mm-timeout', name: 'search_multimodal_knowledge', args: { query: 'slow-query' } }
+    ]);
+    else answer('done');
+  });
+  const outputs = [];
+  const runtime = createRuntime({ emit: value => outputs.push(value), env: providerEnv(provider.url) });
+  runtime.handle(start('mm-tel', 'mm-session', {
+    tools: [{ name: 'search_multimodal_knowledge', description: 'MM search', parameters: TOOL_SCHEMA }],
+    toolsetId: 'ts-mm'
+  }));
+  await wait(() => toolRequests(outputs).length === 2);
+  const calls = toolRequests(outputs);
+  const emptyCall = calls.find(c => c.args.query === 'empty-query');
+  const slowCall = calls.find(c => c.args.query === 'slow-query');
+  reply(runtime, emptyCall, { status: 'OK', chunks: [], userDocMedia: [], hitCount: 0, empty: true }, false);
+  reply(runtime, slowCall, { status: 'TOOL_TIMEOUT', retryable: true }, true);
+  await wait(() => outputs.some(value => value.id === 'mm-tel' && value.type === 'done'));
+
+  const ends = outputs.filter(v => v.event?.type === 'tool_execution_end').map(v => v.event);
+  const emptyEnd = ends.find(e => e.isError === false);
+  const timeoutEnd = ends.find(e => e.isError === true);
+  assert.equal(emptyEnd?.empty, true);
+  assert.equal(emptyEnd?.hitCount, 0);
+  assert.equal(emptyEnd?.summary, '未命中匹配知识或个人文档');
+  assert.equal(timeoutEnd?.errorCode, 'TOOL_TIMEOUT');
+  assert.equal(timeoutEnd?.summary, '数据源响应超时（已降级跳过）');
 });
 
 test('trimming compacts old tool payloads before dropping turns and preserves call/result pairs', () => {

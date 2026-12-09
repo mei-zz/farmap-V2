@@ -102,6 +102,11 @@ public class UserDocumentUploadController {
                 requireActor(), docId, request == null ? null : request.sessionId()));
     }
 
+    @PostMapping("/{docId}/retry-ocr")
+    public Result<Map<String, Object>> retryOcr(@PathVariable String docId) {
+        return Result.success(ingestionService.retryOcr(requireActor(), docId));
+    }
+
     @DeleteMapping("/{docId}")
     public Result<Map<String, Object>> deleteDocument(@PathVariable String docId) {
         return Result.success(ingestionService.deleteDocument(requireActor(), docId));
@@ -114,18 +119,42 @@ public class UserDocumentUploadController {
 
     /**
      * Local fallback blob reader used ONLY when Tencent COS is disabled in offline/test environments.
-     * Enforces strict owner-prefix isolation.
+     * Supports short-lived HMAC-SHA256 query signature (?key=...&uid=...&exp=...&sig=...) so browser
+     * <img> tags render cleanly without custom JWT headers, while enforcing strict owner-prefix isolation.
      */
     @GetMapping("/media-blob")
-    public ResponseEntity<byte[]> readLocalMediaBlob(@RequestParam("key") String key) throws IOException {
-        Long actor = requireActor();
-        if (key == null || (!key.startsWith("users/" + actor + "/") && !key.startsWith("ephemeral/" + actor + "/"))) {
+    public ResponseEntity<byte[]> readLocalMediaBlob(
+            @RequestParam("key") String key,
+            @RequestParam(value = "uid", required = false) Long uid,
+            @RequestParam(value = "exp", required = false) Long exp,
+            @RequestParam(value = "sig", required = false) String sig) throws IOException {
+        if (key == null || key.isBlank() || key.contains("..")) {
             return ResponseEntity.status(403).build();
         }
-        byte[] bytes = cosStorage.getObjectBytes(key, UserDocumentIngestionService.MAX_FILE_BYTES);
-        String contentType = key.endsWith(".jpg") || key.endsWith(".jpeg") ? "image/jpeg"
-                : key.endsWith(".png") ? "image/png"
-                : key.endsWith(".pdf") ? "application/pdf"
+        String cleanKey = key.startsWith("/") ? key.substring(1) : key;
+        boolean authorized = false;
+        if (uid != null && exp != null && sig != null && !sig.isBlank()) {
+            authorized = cosStorage.verifyLocalBlobSignature(cleanKey, uid, exp, sig);
+        } else {
+            Long actor = BaseContext.getCurrentId();
+            if (actor != null && actor > 0
+                    && (cleanKey.startsWith("users/" + actor + "/") || cleanKey.startsWith("ephemeral/" + actor + "/"))) {
+                authorized = true;
+            }
+        }
+        if (!authorized) {
+            return ResponseEntity.status(403).build();
+        }
+        if (cosStorage.headObjectContentLength(cleanKey) <= 0) {
+            return ResponseEntity.status(404).build();
+        }
+        byte[] bytes = cosStorage.getObjectBytes(cleanKey, UserDocumentIngestionService.MAX_FILE_BYTES);
+        String lower = cleanKey.toLowerCase();
+        String contentType = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg"
+                : lower.endsWith(".png") ? "image/png"
+                : lower.endsWith(".webp") ? "image/webp"
+                : lower.endsWith(".pdf") ? "application/pdf"
+                : lower.endsWith(".md") || lower.endsWith(".txt") ? "text/plain; charset=utf-8"
                 : "application/octet-stream";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, contentType)
@@ -136,10 +165,11 @@ public class UserDocumentUploadController {
     @ExceptionHandler(KnowledgeBackendException.class)
     public ResponseEntity<Map<String, Object>> handleKnowledgeError(KnowledgeBackendException ex) {
         int status = switch (ex.getCode() == null ? "" : ex.getCode()) {
-            case "VALIDATION_FAILED" -> 400;
+            case "VALIDATION_FAILED", "INVALID_REQUEST" -> 400;
             case "FORBIDDEN" -> 403;
-            case "NOT_FOUND", "DOCUMENT_NOT_FOUND" -> 404;
+            case "NOT_FOUND", "DOCUMENT_NOT_FOUND", "USER_DOC_NOT_FOUND" -> 404;
             case "CONFLICT", "DOCUMENT_DELETING" -> 409;
+            case "KNOWLEDGE_PERSISTENCE_UNAVAILABLE" -> 503;
             default -> 500;
         };
         return ResponseEntity.status(status).body(Map.of(

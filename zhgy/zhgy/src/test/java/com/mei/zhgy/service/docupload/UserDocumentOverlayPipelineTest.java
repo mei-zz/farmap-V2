@@ -1,6 +1,13 @@
 package com.mei.zhgy.service.docupload;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mei.zhgy.context.BaseContext;
+import com.mei.zhgy.controller.UserDocumentUploadController;
 import com.mei.zhgy.service.agent.AgronomyCriticService;
+import com.mei.zhgy.service.agent.pi.PiAgentRuntime;
+import com.mei.zhgy.service.copilot.AgriculturalToolRegistry;
+import com.mei.zhgy.service.copilot.CopilotConversationSnapshot;
+import com.mei.zhgy.service.copilot.JdbcCopilotConversationRepository;
 import com.mei.zhgy.service.knowledge.AgronomyOntologyGraphService;
 import com.mei.zhgy.service.knowledge.KnowledgeBackendException;
 import com.mei.zhgy.service.knowledge.MultimodalKnowledgeSearchService;
@@ -15,6 +22,8 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -286,7 +295,7 @@ class UserDocumentOverlayPipelineTest {
 
         assertEquals("NON_AGRI", done.get("domainClassification"));
         assertEquals("SESSION_ONLY", done.get("track"), "NON_AGRI must be locked to SESSION_ONLY");
-        assertEquals("FAST_READY", done.get("status"));
+        assertEquals("SESSION_READY", done.get("status"), "Pure-text SESSION_ONLY doc must finalize directly in SESSION_READY");
 
         @SuppressWarnings("unchecked")
         Map<String, Object> docView = (Map<String, Object>) done.get("document");
@@ -551,6 +560,468 @@ class UserDocumentOverlayPipelineTest {
         assertFalse(safe.findings().stream().anyMatch(f -> "BANNED_PESTICIDE_2026".equals(f.get("ruleCode"))));
     }
 
+    // ==================== 6b. QA Optimization Regression Suite (B-P0-1..3, B-P1-1..6, B-P2-1..2) ====================
+
+    @Test
+    void legacyCopilotSchemaAutoMigratesMissingCustomTitleAndPinned() throws Exception {
+        // [B-P0-1] Simulate historical DB restore missing custom_title & pinned on copilot_conversations
+        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE copilot_conversations (
+                        conversation_id VARCHAR(96) PRIMARY KEY,
+                        user_id BIGINT NOT NULL,
+                        status VARCHAR(16) NOT NULL,
+                        active_farm_id VARCHAR(128),
+                        active_field_id VARCHAR(128),
+                        active_diagnosis_id VARCHAR(128),
+                        active_recommendation_id VARCHAR(128),
+                        active_run_id VARCHAR(128),
+                        active_action_id VARCHAR(128),
+                        active_task_id VARCHAR(128),
+                        active_outcome_id VARCHAR(128),
+                        last_intent VARCHAR(64),
+                        summary_json CLOB,
+                        summary_version INT NOT NULL DEFAULT 0,
+                        turn_count INT NOT NULL DEFAULT 0,
+                        version BIGINT NOT NULL DEFAULT 0,
+                        pending_type VARCHAR(64),
+                        pending_question CLOB,
+                        pending_created_turn INT,
+                        pending_expires_after_turn INT,
+                        created_at TIMESTAMP NULL,
+                        updated_at TIMESTAMP NULL,
+                        expires_at TIMESTAMP NULL
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE copilot_turns (
+                        turn_id VARCHAR(96) PRIMARY KEY,
+                        conversation_id VARCHAR(96) NOT NULL,
+                        user_id BIGINT NOT NULL,
+                        role VARCHAR(20) NOT NULL,
+                        message CLOB NOT NULL,
+                        intent VARCHAR(64),
+                        trace_id VARCHAR(96),
+                        client_message_id VARCHAR(160),
+                        result_json CLOB,
+                        created_at TIMESTAMP NULL
+                    )
+                    """);
+        }
+        JdbcCopilotConversationRepository repo = new JdbcCopilotConversationRepository(new JdbcTemplate(dataSource));
+        repo.ensureTable();
+
+        CopilotConversationSnapshot snap = CopilotConversationSnapshot.builder()
+                .conversationId("conv-legacy-1")
+                .userId(USER_A)
+                .status("ACTIVE")
+                .turnCount(0)
+                .version(0L)
+                .summaryVersion(0)
+                .createdAt(java.time.Instant.now())
+                .updatedAt(java.time.Instant.now())
+                .expiresAt(java.time.Instant.now().plus(java.time.Duration.ofDays(30)))
+                .build();
+        repo.create(snap);
+        assertTrue(repo.rename("conv-legacy-1", USER_A, "历史迁移会话"));
+        assertTrue(repo.setPinned("conv-legacy-1", USER_A, true));
+
+        List<CopilotConversationSnapshot> list = repo.list(USER_A, 10);
+        assertEquals(1, list.size());
+        assertEquals("历史迁移会话", list.get(0).getCustomTitle());
+        assertTrue(list.get(0).isPinned());
+    }
+
+    @Test
+    void localMediaBlobSignedUrlEnforcesAuthAndControllerMapsUserDocNotFoundTo404() throws Exception {
+        // [B-P0-2] Short-lived HMAC signed local media-blob URL works without JWT and blocks tamper/expiry/cross-user
+        String key = "users/" + USER_A + "/docs/doc-signed/derived/figures/fig1.jpg";
+        byte[] jpegPayload = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x00, 0x10};
+        cosStorage.putBytes(key, jpegPayload, "image/jpeg");
+
+        String signedUrl = cosStorage.generateSignedGetUrl(key, java.time.Duration.ofMinutes(10));
+        assertNotNull(signedUrl);
+        assertTrue(signedUrl.contains("/api/v2/agentd/uploads/media-blob?key="));
+        assertTrue(signedUrl.contains("&uid=" + USER_A));
+        assertTrue(signedUrl.contains("&exp="));
+        assertTrue(signedUrl.contains("&sig="));
+
+        Map<String, String> params = parseQueryParams(signedUrl);
+        long exp = Long.parseLong(params.get("exp"));
+        String sig = params.get("sig");
+
+        BaseContext.removeCurrentId();
+        UserDocumentUploadController controller = new UserDocumentUploadController(ingestionService, sseHub, cosStorage);
+        ResponseEntity<byte[]> ok = controller.readLocalMediaBlob(key, USER_A, exp, sig);
+        assertEquals(200, ok.getStatusCode().value());
+        assertArrayEquals(jpegPayload, ok.getBody());
+        assertEquals("image/jpeg", ok.getHeaders().getFirst("Content-Type"));
+
+        // Tampered signature -> 403
+        assertEquals(403, controller.readLocalMediaBlob(key, USER_A, exp, "000000tampered").getStatusCode().value());
+        // Expired timestamp -> 403
+        assertEquals(403, controller.readLocalMediaBlob(key, USER_A, 1000L, sig).getStatusCode().value());
+        // Cross-user uid -> 403
+        assertEquals(403, controller.readLocalMediaBlob(key, USER_B, exp, sig).getStatusCode().value());
+
+        // [B-P0-3] USER_DOC_NOT_FOUND maps cleanly to HTTP 404 (not 500)
+        ResponseEntity<Map<String, Object>> err404 = controller.handleKnowledgeError(
+                new KnowledgeBackendException("USER_DOC_NOT_FOUND", "文档不存在或无权访问"));
+        assertEquals(404, err404.getStatusCode().value());
+    }
+
+    @Test
+    void pdfTableExtractionFourWayMediaTaxonomyAndCaptionBindingWorkAccurately() throws Exception {
+        // [B-P1-1] & [B-P1-2] Positioned PDF table + embedded chart image with clear caption
+        byte[] pdfBytes = createSamplePdfWithTableAndChart();
+        DocumentLayoutExtractor.DeepLayoutResult deep = layoutExtractor.extractDeepLayout(
+                "wushan_rainfall_table_chart.pdf", pdfBytes, 12);
+
+        boolean hasTable = deep.tables().stream().anyMatch(t ->
+                t.markdown() != null && t.markdown().contains("|") && t.markdown().contains("Difenoconazole"));
+        assertTrue(hasTable, "PDF coordinate-clustered table should be extracted with Markdown rows");
+
+        assertFalse(deep.visuals().isEmpty(), "Embedded PDF chart image should be extracted");
+        var figureUnit = deep.visuals().get(0);
+        assertNotNull(figureUnit.caption());
+        assertTrue(figureUnit.caption().contains("Fig 2") || figureUnit.caption().contains("cracking"),
+                "Figure caption should capture full descriptive caption instead of table title, got: " + figureUnit.caption());
+        assertFalse(figureUnit.caption().startsWith("Table 1"),
+                "Figure caption must NOT wrongly capture table title");
+
+        // Verify offline 4-way visual type classifier distinguishes CHART / DIAGRAM / PHOTO without duplicate filename
+        DocumentVisionAnalyzer offlineVlm = new DocumentVisionAnalyzer();
+        ReflectionTestUtils.setField(offlineVlm, "openCodeApiKey", "");
+        var chartRes = offlineVlm.analyzeMedia(
+                new byte[]{1, 2, 3}, "image/png", "图2 降雨量与裂果率折线图", "2026巫山脆李裂果统计折线图", "USER_OVERLAY");
+        assertEquals("CHART", chartRes.mediaType());
+        var diagramRes = offlineVlm.analyzeMedia(
+                new byte[]{1, 2, 3}, "image/png", "图3 农事作业流程图", "清园到采收管理流程示意图", "USER_OVERLAY");
+        assertEquals("DIAGRAM", diagramRes.mediaType());
+    }
+
+    @Test
+    void scannedPdfEmptyOcrTransitionsToOcrDegradedAndSupportsRetry() throws Exception {
+        // [B-P1-3] Scanned PDF (image-only, 0 text) with empty OCR must enter OCR_DEGRADED, never silent OVERLAY_INDEXED
+        byte[] scannedPdf = createScannedImageOnlyPdf();
+        when(visionAnalyzer.ocrPage(any(), anyString(), anyInt())).thenReturn("");
+
+        Map<String, Object> init = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "巫山脆李扫描农事手稿.pdf", scannedPdf.length, "application/pdf", null, "sess-scan", "AUTO"));
+        String docId = String.valueOf(init.get("docId"));
+        ingestionService.uploadSingleDirectRelay(USER_A, docId, scannedPdf);
+        ingestionService.completeUpload(USER_A, docId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+
+        outboxWorker.drainPendingSynchronously();
+        Map<String, Object> degraded = ingestionService.getDocumentDetail(USER_A, docId);
+        assertEquals("OCR_DEGRADED", degraded.get("status"),
+                "Scanned PDF with <15 OCR chars must transition to OCR_DEGRADED");
+
+        // Now simulate OCR recovery and trigger retryOcr
+        when(visionAnalyzer.ocrPage(any(), anyString(), anyInt()))
+                .thenReturn("巫山脆李褐腐病防治方案：硬核期喷施10%苯醚甲环唑1500倍液，严格遵守采前21天安全间隔期。");
+        Map<String, Object> retried = ingestionService.retryOcr(USER_A, docId);
+        assertEquals("OCR_PROCESSING", retried.get("status"));
+
+        outboxWorker.drainPendingSynchronously();
+        Map<String, Object> recovered = ingestionService.getDocumentDetail(USER_A, docId);
+        assertEquals("OVERLAY_INDEXED", recovered.get("status"),
+                "Retried scanned PDF with valid OCR text should progress to OVERLAY_INDEXED");
+        assertTrue(((Number) recovered.get("chunkCount")).intValue() >= 1);
+    }
+
+    @Test
+    void englishPlumDocClassifiesOfflineAndSessionPdfWithImageEndsInSessionMediaReady() throws Exception {
+        // [B-P1-5] English plum document matches Stage-1 English agronomy lexicon offline
+        DocumentDomainClassifier.ClassificationResult enPlum = domainClassifier.classify(
+                "Wushan_Crisp_Plum_Monilinia_Management_2026.pdf",
+                "Prunus salicina orchard brown rot control using difenoconazole and tebuconazole fungicide with 21-day pre-harvest interval.",
+                "AUTO");
+        assertEquals("AGRI_RELEVANT", enPlum.domain());
+        assertEquals("plum", enPlum.cropScope());
+        assertEquals("USER_OVERLAY", enPlum.track());
+
+        // [B-P1-4] Non-agri PDF WITH an image must end in SESSION_MEDIA_READY (zero _KG_ in status, zero KG rows)
+        byte[] nonAgriPdf = createNonAgriPdfWithImage();
+        Map<String, Object> init = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "Q4_Office_Budget_Report.pdf", nonAgriPdf.length, "application/pdf", null, "sess-nonagri-img", "AUTO"));
+        String docId = String.valueOf(init.get("docId"));
+        ingestionService.uploadSingleDirectRelay(USER_A, docId, nonAgriPdf);
+        ingestionService.completeUpload(USER_A, docId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+        outboxWorker.drainPendingSynchronously();
+
+        Map<String, Object> detail = ingestionService.getDocumentDetail(USER_A, docId);
+        assertEquals("SESSION_ONLY", detail.get("track"));
+        assertEquals("SESSION_MEDIA_READY", detail.get("status"),
+                "Non-agri visual doc must terminate in SESSION_MEDIA_READY without _KG_ naming");
+        assertFalse(String.valueOf(detail.get("status")).contains("KG"));
+        assertEquals(0, countRows("SELECT COUNT(*) FROM kg_entities WHERE owner_user_id = ?", USER_A));
+    }
+
+    @Test
+    void lexicalRecallSurvivesLargeDistractionDocAndPopulatesReverseUserDocMedia() throws Exception {
+        // [B-P1-6] Upload small plum PDF with image + target pesticide & rainfall terms
+        byte[] pdfBytes = createSamplePdfWithImage();
+        Map<String, Object> initPdf = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "巫山脆李褐腐病与裂果试验.pdf", pdfBytes.length, "application/pdf", null, "sess-lex", "AUTO"));
+        String pdfDocId = String.valueOf(initPdf.get("docId"));
+        ingestionService.uploadSingleDirectRelay(USER_A, pdfDocId, pdfBytes);
+        ingestionService.completeUpload(USER_A, pdfDocId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+        outboxWorker.drainPendingSynchronously();
+
+        // Insert a targeted chunk on the PDF doc + 460 newer distraction chunks from another doc (> old 400-row cap)
+        String dummySha = "0".repeat(64);
+        try (Connection conn = dataSource.getConnection()) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO user_doc_chunks (chunk_id, doc_id, owner_user_id, scope, session_id, crop_scope, unit_type, chunk_index, page_num, content, content_hash, is_fast_lane, created_at) "
+                            + "VALUES (?, ?, ?, 'USER_OVERLAY', 'sess-lex', 'plum', 'TEXT', 99, 1, ?, ?, FALSE, CURRENT_TIMESTAMP)")) {
+                ps.setString(1, "chk-target-plum");
+                ps.setString(2, pdfDocId);
+                ps.setLong(3, USER_A);
+                ps.setString(4, "硬核期褐腐病防治推荐10%苯醚甲环唑1500倍液或43%戊唑醇3000倍液，采前安全间隔期PHI为21天；5月降雨量128mm时裂果率18.6%折线图峰值明显。");
+                ps.setString(5, dummySha);
+                ps.executeUpdate();
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO user_documents (doc_id, owner_user_id, session_id, file_name, content_type, file_size, sha256, track, crop_scope, cos_prefix, cos_raw_key, status, created_at, updated_at) "
+                            + "VALUES ('doc-distract', ?, 'sess-lex', 'large_log.txt', 'text/plain', 500000, ?, 'USER_OVERLAY', 'plum', 'users/1001/docs/doc-distract/', 'users/1001/docs/doc-distract/raw/large_log.txt', 'OVERLAY_INDEXED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")) {
+                ps.setLong(1, USER_A);
+                ps.setString(2, dummySha);
+                ps.executeUpdate();
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO user_doc_chunks (chunk_id, doc_id, owner_user_id, scope, session_id, crop_scope, unit_type, chunk_index, page_num, content, content_hash, is_fast_lane, created_at) "
+                            + "VALUES (?, 'doc-distract', ?, 'USER_OVERLAY', 'sess-lex', 'plum', 'TEXT', ?, 1, ?, ?, FALSE, CURRENT_TIMESTAMP)")) {
+                for (int i = 0; i < 460; i++) {
+                    ps.setString(1, "chk-dist-" + i);
+                    ps.setLong(2, USER_A);
+                    ps.setInt(3, i);
+                    ps.setString(4, "普通果园日常巡查记录编号" + i + "：今日天气晴朗，果树长势平稳，无特殊病斑发生。");
+                    ps.setString(5, dummySha);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+        }
+
+        QwenKnowledgeVectorStore mockSys = mock(QwenKnowledgeVectorStore.class);
+        when(mockSys.isProductionEnabled()).thenReturn(false);
+        MultimodalKnowledgeSearchService mm = new MultimodalKnowledgeSearchService(null, mockSys, vectorStore, overlayKg);
+
+        Map<String, Object> res1 = mm.search(
+                USER_A, "苯醚甲环唑 1500倍液 戊唑醇 3000倍液 PHI", null, "ALL", 6, 6, true, null, "plum", 2000, 2, "sess-lex");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> chunks1 = (List<Map<String, Object>>) res1.get("knowledgeChunks");
+        assertTrue(chunks1.stream().anyMatch(c -> String.valueOf(c.get("content")).contains("苯醚甲环唑")),
+                "Older PDF chunk must survive 460 newer distraction chunks via SQL LIKE pre-fetch");
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> userDocMedia = (List<Map<String, Object>>) res1.get("userDocMedia");
+        assertFalse(userDocMedia.isEmpty(),
+                "Reverse chunk->media attachment must populate userDocMedia even in lexical degraded mode");
+        assertNotNull(userDocMedia.get(0).get("imageUrl"));
+    }
+
+    @Test
+    void inspectDocumentMediaEnforcesPerTurnBudgetOfThree() throws Exception {
+        // [B-P2-2] Per-turn budget guardrail stops 4th inspect_document_media call with BUDGET_EXCEEDED
+        var factory = AgriculturalToolRegistry.class.getDeclaredMethod(
+                "inspectDocumentMediaTool", UserDocumentIngestionService.class, Long.class, String.class);
+        factory.setAccessible(true);
+        UserDocumentIngestionService mockDocs = mock(UserDocumentIngestionService.class);
+        when(mockDocs.inspectMediaUnit(eq(USER_A), eq("sess-budget"), anyString(), anyString()))
+                .thenReturn(Map.of("status", "READY", "visualAnswer", "ok"));
+        PiAgentRuntime.ReadTool tool =
+                (PiAgentRuntime.ReadTool) factory.invoke(null, mockDocs, USER_A, "sess-budget");
+
+        var args = new ObjectMapper().valueToTree(Map.of(
+                "mediaId", "med-1",
+                "visualQuestion", "红色虚线数值是多少？"
+        ));
+        for (int i = 1; i <= 3; i++) {
+            var reply = tool.execute().apply(args);
+            assertEquals("READY", ((Map<?, ?>) reply.data()).get("status"));
+        }
+        var fourth = tool.execute().apply(args);
+        assertEquals("BUDGET_EXCEEDED", ((Map<?, ?>) fourth.data()).get("status"));
+        verify(mockDocs, times(3)).inspectMediaUnit(eq(USER_A), eq("sess-budget"), eq("med-1"), anyString());
+    }
+
+    // ==================== 6c. V2 Field-Test Follow-up Regression Suite (N1-N6) ====================
+
+    @Test
+    void n1EntitySummaryDocCountMatchesLinkedOverlayMedia() throws Exception {
+        // [N1] SYSTEM entity with 0 text-chunk attributions but 2 linked user media units from 1 doc
+        // must report "1 篇个人文档" in BOTH summary and metadata.overlayDocumentCount (never "0 篇").
+        String dummySha = "1".repeat(64);
+        try (Connection conn = dataSource.getConnection()) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO user_documents (doc_id, owner_user_id, session_id, file_name, content_type, file_size, sha256, track, crop_scope, cos_prefix, cos_raw_key, status, created_at, updated_at) "
+                            + "VALUES ('doc-n1', ?, 'sess-n1', '脆李穿孔病图集.pdf', 'application/pdf', 12345, ?, 'USER_OVERLAY', 'plum', 'users/1001/docs/doc-n1/', 'users/1001/docs/doc-n1/raw/a.pdf', 'OVERLAY_INDEXED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")) {
+                ps.setLong(1, USER_A);
+                ps.setString(2, dummySha);
+                ps.executeUpdate();
+            }
+            for (int i = 1; i <= 2; i++) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO doc_media_units (media_id, doc_id, owner_user_id, scope, session_id, crop_scope, media_type, page_num, caption_text, detailed_description, cos_key, created_at) "
+                                + "VALUES (?, 'doc-n1', ?, 'USER_OVERLAY', 'sess-n1', 'plum', 'PHOTO', ?, ?, '病叶特写', 'users/1001/docs/doc-n1/derived/m.jpg', CURRENT_TIMESTAMP)")) {
+                    ps.setString(1, "med-n1-" + i);
+                    ps.setLong(2, USER_A);
+                    ps.setInt(3, i);
+                    ps.setString(4, "图" + i + " 褐腐病实拍");
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO kg_entity_media_links (link_id, owner_user_id, scope, entity_id, doc_id, media_id, relation_note, created_at) "
+                                + "VALUES (?, ?, 'USER_OVERLAY', 'onto-dis-brown-rot', 'doc-n1', ?, '图注关联', CURRENT_TIMESTAMP)")) {
+                    ps.setString(1, "em-n1-" + i);
+                    ps.setLong(2, USER_A);
+                    ps.setString(3, "med-n1-" + i);
+                    ps.executeUpdate();
+                }
+            }
+        }
+        Map<String, Object> graph = ontologyGraphService.buildOntologyGraph(null, USER_A);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        Map<String, Object> brownRot = nodes.stream()
+                .filter(n -> "onto-dis-brown-rot".equals(n.get("id")))
+                .findFirst()
+                .orElseThrow();
+        assertFalse(String.valueOf(brownRot.get("summary")).contains("0 篇个人文档"),
+                "Summary must NEVER say 0 docs when media links exist: " + brownRot.get("summary"));
+        assertTrue(String.valueOf(brownRot.get("summary")).contains("1 篇个人文档"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> meta = (Map<String, Object>) brownRot.get("metadata");
+        assertEquals(1, meta.get("overlayDocumentCount"));
+        assertTrue(((List<?>) meta.get("overlaySourceDocuments")).contains("脆李穿孔病图集.pdf"));
+    }
+
+    @Test
+    void n2PdfNullGlyphSanitizationAndCorruptionDetectionWorkAccurately() {
+        // [N2] Control-char cleaning + subset-font missing-digit detection
+        assertTrue(DocumentLayoutExtractor.hasCorruptedFontGlyphs("苯醚甲环唑\u0000\u0000\u0000\u0000倍液，安全间隔期\u0000\u0000天"));
+        assertTrue(DocumentLayoutExtractor.hasCorruptedFontGlyphs("| 物候期 | 苯醚甲环唑 | 倍液 | 天 |"));
+        assertFalse(DocumentLayoutExtractor.hasCorruptedFontGlyphs("10%苯醚甲环唑1500倍液，采前安全间隔期14天"));
+        assertEquals("图1：1500倍液", DocumentLayoutExtractor.sanitizeControlChars("图\u00001：\u0001\u00071500倍液\uFFFD"));
+    }
+
+    @Test
+    void n3SideBySidePdfCaptionsPairBy2DXCenterAndDecoupleTableText() throws Exception {
+        // [N3] Two side-by-side images sharing the exact same Y caption row must NOT merge captions or misclassify photo as CHART
+        byte[] pdfBytes = createSideBySideTwoFigurePdf();
+        DocumentLayoutExtractor.DeepLayoutResult deep = layoutExtractor.extractDeepLayout(
+                "wushan_multimodal_guide.pdf", pdfBytes, 12);
+        assertEquals(2, deep.visuals().size(), "Both side-by-side images should be extracted");
+
+        DocumentVisionAnalyzer offlineVlm = new DocumentVisionAnalyzer();
+        ReflectionTestUtils.setField(offlineVlm, "openCodeApiKey", "");
+
+        var leftVis = deep.visuals().stream().filter(v -> v.bbox()[0] < 0.35).findFirst().orElseThrow();
+        var rightVis = deep.visuals().stream().filter(v -> v.bbox()[0] >= 0.35).findFirst().orElseThrow();
+
+        assertTrue(leftVis.caption().contains("line chart") || leftVis.caption().contains("rainfall"),
+                "Left chart should bind to left caption, got: " + leftVis.caption());
+        assertFalse(leftVis.caption().contains("lesion photo"),
+                "Left caption must NOT merge right caption: " + leftVis.caption());
+
+        assertTrue(rightVis.caption().contains("lesion photo") || rightVis.caption().contains("leaf"),
+                "Right photo should bind to right caption, got: " + rightVis.caption());
+        assertFalse(rightVis.caption().contains("line chart"),
+                "Right photo caption must NOT merge left chart caption: " + rightVis.caption());
+
+        // Table rows must NOT leak into either image's surrounding context
+        assertFalse(leftVis.surroundingText().contains("Difenoconazole"),
+                "Table row leaked into left image context: " + leftVis.surroundingText());
+        assertFalse(rightVis.surroundingText().contains("Difenoconazole"),
+                "Table row leaked into right image context: " + rightVis.surroundingText());
+
+        var leftVlm = offlineVlm.analyzeMedia(leftVis.jpegBytes(), "image/jpeg", leftVis.caption(), leftVis.surroundingText(), "USER_OVERLAY");
+        var rightVlm = offlineVlm.analyzeMedia(rightVis.jpegBytes(), "image/jpeg", rightVis.caption(), rightVis.surroundingText(), "USER_OVERLAY");
+        assertEquals("CHART", leftVlm.mediaType(), "Left rainfall trend visual must classify as CHART");
+        assertEquals("PHOTO", rightVlm.mediaType(), "Right leaf lesion photo must classify as PHOTO, NOT CHART");
+    }
+
+    @Test
+    void n5StandaloneImageTokenizationVlmPromotionAndPptxChartRecognition() throws Exception {
+        // [N5 Part A1] Underscore filename tokenization matches English plum disease immediately
+        var enPhoto = domainClassifier.classify("photo_brown_rot_leaf.png", "", "AUTO");
+        assertEquals("AGRI_RELEVANT", enPhoto.domain());
+        assertEquals("plum", enPhoto.cropScope());
+        assertEquals("USER_OVERLAY", enPhoto.track());
+
+        // [N5 Part A2] Generic-named standalone photo initially enters SESSION_ONLY, then promotes to USER_OVERLAY after VLM
+        BufferedImage leafImg = new BufferedImage(160, 120, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = leafImg.createGraphics();
+        g.setColor(new Color(45, 130, 55));
+        g.fillRect(0, 0, 160, 120);
+        g.dispose();
+        ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(leafImg, "png", pngOut);
+        byte[] pngBytes = pngOut.toByteArray();
+
+        when(visionAnalyzer.ocrPage(any(), anyString(), anyInt())).thenReturn("");
+        Map<String, Object> init = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "IMG_20260512.png", pngBytes.length, "image/png", null, "sess-photo", "AUTO"));
+        String photoDocId = String.valueOf(init.get("docId"));
+        ingestionService.uploadSingleDirectRelay(USER_A, photoDocId, pngBytes);
+        Map<String, Object> fastDone = ingestionService.completeUpload(USER_A, photoDocId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+        assertEquals("OCR_PROCESSING", fastDone.get("status"));
+
+        outboxWorker.drainPendingSynchronously();
+        Map<String, Object> promoted = ingestionService.getDocumentDetail(USER_A, photoDocId);
+        assertEquals("USER_OVERLAY", promoted.get("track"),
+                "Standalone agricultural photo must auto-promote to USER_OVERLAY after VLM analysis");
+        assertEquals("OVERLAY_INDEXED", promoted.get("status"));
+        assertTrue(String.valueOf(promoted.get("cosPrefix")).startsWith("users/" + USER_A + "/docs/"),
+                "Promoted photo COS prefix must relocate from ephemeral/ to users/");
+        assertFalse(Files.exists(tempDir.resolve("cos-fallback").resolve("ephemeral").resolve(String.valueOf(USER_A)).resolve("sess-photo")),
+                "Empty ephemeral parent directories must be pruned after promotion");
+
+        // [N5 Part B] PPTX slide with "表1：" title + chart textbox + embedded chart PNG classifies as CHART
+        byte[] pptxBytes = createSamplePptxWithTableTitleAndChart();
+        DocumentLayoutExtractor.DeepLayoutResult pptxDeep = layoutExtractor.extractDeepLayout(
+                "plum_training_deck.pptx", pptxBytes, 12);
+        assertEquals(1, pptxDeep.visuals().size());
+        var pptxVis = pptxDeep.visuals().get(0);
+        assertTrue(pptxVis.caption().contains("折线图") || pptxVis.caption().contains("图2"),
+                "PPTX caption should match non-table chart textbox, got: " + pptxVis.caption());
+        DocumentVisionAnalyzer offlineVlm = new DocumentVisionAnalyzer();
+        ReflectionTestUtils.setField(offlineVlm, "openCodeApiKey", "");
+        var pptxVlm = offlineVlm.analyzeMedia(pptxVis.jpegBytes(), "image/jpeg", pptxVis.caption(), pptxVis.surroundingText(), "USER_OVERLAY");
+        assertEquals("CHART", pptxVlm.mediaType(), "PPTX embedded chart must classify as CHART");
+    }
+
+    @Test
+    void n6DeletedDocGetDetailReturns404AndPrunesEmptyLocalDirs() throws Exception {
+        // [N6] Deleted document GET /{docId} returns USER_DOC_NOT_FOUND (404) & empty ephemeral/user dirs are pruned
+        byte[] mdBytes = "# 巫山脆李褐腐病采前防控要点\n采前21天停药，推荐使用10%苯醚甲环唑1500倍液。".getBytes(StandardCharsets.UTF_8);
+        Map<String, Object> init = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "plum_delete_check.md", mdBytes.length, "text/markdown", null, "sess-n6", "AUTO"));
+        String docId = String.valueOf(init.get("docId"));
+        ingestionService.uploadSingleDirectRelay(USER_A, docId, mdBytes);
+        ingestionService.completeUpload(USER_A, docId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+
+        // After Fast-Lane promotion from ephemeral/ -> users/, old empty ephemeral dir must be pruned
+        assertFalse(Files.exists(tempDir.resolve("cos-fallback").resolve("ephemeral").resolve(String.valueOf(USER_A)).resolve("sess-n6")),
+                "Empty ephemeral session dir must be pruned after Fast-Lane promotion");
+
+        ingestionService.deleteDocument(USER_A, docId);
+        // After delete, empty users/{uid}/docs/{docId} & users/{uid} dirs must be pruned too
+        assertFalse(Files.exists(tempDir.resolve("cos-fallback").resolve("users").resolve(String.valueOf(USER_A)).resolve("docs").resolve(docId)));
+
+        // Subsequent GET detail must throw USER_DOC_NOT_FOUND (-> HTTP 404), NOT return 200 status=DELETED
+        KnowledgeBackendException notFound = assertThrows(KnowledgeBackendException.class,
+                () -> ingestionService.getDocumentDetail(USER_A, docId));
+        assertEquals("USER_DOC_NOT_FOUND", notFound.getCode());
+    }
+
     // ==================== 7. Optional Live Cloud E2E Smoke (-Dfarmap.live.smoke=true) ====================
 
     @Test
@@ -638,6 +1109,97 @@ class UserDocumentOverlayPipelineTest {
         assertTrue(vlmRes.modelUsed().contains("glm-5.3-flash"));
     }
 
+    @Test
+    void duplicateUploadAndForcedReindexNeverDoubleMediaUnitsOrChunks() throws Exception {
+        byte[] pdfBytes = createSamplePdfWithTableAndChart();
+        String sha256;
+        {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(pdfBytes);
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : d) sb.append(String.format("%02x", b));
+            sha256 = sb.toString();
+        }
+
+        // 1. First upload + deep ingest -> OVERLAY_INDEXED
+        Map<String, Object> init1 = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "05_climate_water_guidebook.pdf", pdfBytes.length, "application/pdf", sha256, "sess-idem-1", "AUTO"));
+        assertEquals(false, init1.get("instantHit"));
+        String docId = String.valueOf(init1.get("docId"));
+        ingestionService.uploadSingleDirectRelay(USER_A, docId, pdfBytes);
+        ingestionService.completeUpload(USER_A, docId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+        outboxWorker.drainPendingSynchronously();
+
+        Map<String, Object> detail1 = ingestionService.getDocumentDetail(USER_A, docId);
+        assertEquals("OVERLAY_INDEXED", detail1.get("status"));
+        int initialMediaCount = countRows("SELECT COUNT(*) FROM doc_media_units WHERE doc_id = ? AND owner_user_id = ?", docId, USER_A);
+        int initialChunkCount = countRows("SELECT COUNT(*) FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ?", docId, USER_A);
+        assertTrue(initialMediaCount >= 1, "Initial deep ingest must produce visual/table media units");
+        assertEquals(initialMediaCount, ((Number) detail1.get("mediaCount")).intValue());
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> firstMediaList = (List<Map<String, Object>>) detail1.get("mediaUnits");
+        List<String> firstMediaIds = firstMediaList.stream().map(m -> String.valueOf(m.get("mediaId"))).toList();
+        List<String> firstCosKeys = firstMediaList.stream()
+                .map(m -> m.get("cosKey") == null ? "" : String.valueOf(m.get("cosKey")))
+                .filter(k -> !k.isBlank())
+                .toList();
+
+        // 2. Duplicate SHA-256 upload -> instantHit reuses docId; even replaying /complete or duplicate outbox skips cleanly!
+        Map<String, Object> init2 = ingestionService.initUpload(USER_A, new UserDocumentIngestionService.InitUploadRequest(
+                "05_climate_water_guidebook.pdf", pdfBytes.length, "application/pdf", sha256, "sess-idem-2", "AUTO"));
+        assertEquals(true, init2.get("instantHit"));
+        assertEquals(docId, init2.get("docId"));
+
+        Map<String, Object> replayComplete = ingestionService.completeUpload(USER_A, docId,
+                new UserDocumentIngestionService.CompleteUploadRequest("AUTO", false, null));
+        assertEquals(true, replayComplete.get("idempotentReplay"));
+        assertEquals(false, replayComplete.get("asyncDeepQueued"));
+
+        // Manually inject a duplicate non-forced ENQUEUE_DEEP_INGEST outbox event -> worker MUST skip!
+        outboxWorker.handleEvent(new UserDocumentOutboxWorker.OutboxEvent(
+                "evt-dup-skip", docId, USER_A, "ENQUEUE_DEEP_INGEST",
+                "{\"docId\":\"" + docId + "\",\"ownerUserId\":" + USER_A + ",\"sha256\":\"" + sha256 + "\"}",
+                60, 0));
+        assertEquals(initialMediaCount,
+                countRows("SELECT COUNT(*) FROM doc_media_units WHERE doc_id = ? AND owner_user_id = ?", docId, USER_A),
+                "Duplicate deep ingest for already OVERLAY_INDEXED doc must NOT double doc_media_units");
+        assertEquals(initialChunkCount,
+                countRows("SELECT COUNT(*) FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ?", docId, USER_A));
+
+        // 3. Explicit forced re-index -> MUST wipe old media_units/chunks/links/derived blobs before inserting fresh batch!
+        outboxWorker.handleEvent(new UserDocumentOutboxWorker.OutboxEvent(
+                "evt-force-reindex", docId, USER_A, "ENQUEUE_DEEP_INGEST",
+                "{\"docId\":\"" + docId + "\",\"ownerUserId\":" + USER_A + ",\"forceReindex\":true}",
+                60, 0));
+        int afterReindexMediaCount = countRows("SELECT COUNT(*) FROM doc_media_units WHERE doc_id = ? AND owner_user_id = ?", docId, USER_A);
+        int afterReindexChunkCount = countRows("SELECT COUNT(*) FROM user_doc_chunks WHERE doc_id = ? AND owner_user_id = ?", docId, USER_A);
+        assertEquals(initialMediaCount, afterReindexMediaCount,
+                "Forced re-index must atomically replace media units (exact 1x count, never 2x)");
+        assertEquals(initialChunkCount, afterReindexChunkCount,
+                "Forced re-index must atomically replace chunks (exact 1x count, never 2x)");
+
+        Map<String, Object> detailAfter = ingestionService.getDocumentDetail(USER_A, docId);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> secondMediaList = (List<Map<String, Object>>) detailAfter.get("mediaUnits");
+        List<String> secondMediaIds = secondMediaList.stream().map(m -> String.valueOf(m.get("mediaId"))).toList();
+        assertEquals(initialMediaCount, secondMediaIds.size());
+        for (String oldId : firstMediaIds) {
+            assertFalse(secondMediaIds.contains(oldId), "Stale med-* ID must be purged on re-index: " + oldId);
+        }
+        for (String oldKey : firstCosKeys) {
+            assertEquals(-1L, cosStorage.headObjectContentLength(oldKey),
+                    "Replaced derived figure blob must be pruned from storage: " + oldKey);
+        }
+        for (Map<String, Object> m : secondMediaList) {
+            String k = m.get("cosKey") == null ? "" : String.valueOf(m.get("cosKey"));
+            if (!k.isBlank()) {
+                assertTrue(cosStorage.headObjectContentLength(k) > 0, "Fresh derived figure blob must exist: " + k);
+            }
+        }
+    }
+
     private static Map<String, String> loadDotEnv(Path path) throws Exception {
         Map<String, String> map = new LinkedHashMap<>();
         if (!Files.exists(path)) return map;
@@ -682,6 +1244,202 @@ class UserDocumentOverlayPipelineTest {
             doc.save(baos);
             return baos.toByteArray();
         }
+    }
+
+    private static byte[] createSamplePdfWithTableAndChart() throws Exception {
+        BufferedImage img = new BufferedImage(160, 100, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, 160, 100);
+        g.setColor(new Color(23, 107, 77));
+        g.drawLine(20, 80, 140, 25);
+        g.dispose();
+
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            PDImageXObject pdImg = LosslessFactory.createFromImage(doc, img);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                String[][] rows = {
+                        {"Stage", "Disease", "Agent"},
+                        {"Bloom", "BrownRot", "Difenoconazole"},
+                        {"YoungFruit", "ShotHole", "Kasugamycin"},
+                        {"PreHarvest", "Cracking", "CalciumBoron"}
+                };
+                cs.setFont(PDType1Font.HELVETICA, 11);
+                cs.beginText();
+                cs.newLineAtOffset(50, 740);
+                cs.showText("Table 1 Wushan Plum Annual Control Matrix");
+                cs.endText();
+                float y = 715;
+                float[] xs = {50, 200, 360};
+                for (String[] row : rows) {
+                    for (int c = 0; c < row.length; c++) {
+                        cs.beginText();
+                        cs.newLineAtOffset(xs[c], y);
+                        cs.showText(row[c]);
+                        cs.endText();
+                    }
+                    y -= 20;
+                }
+                cs.drawImage(pdImg, 50, 440, 220, 130);
+                cs.beginText();
+                cs.newLineAtOffset(50, 420);
+                cs.showText("Fig 2 Rainfall and fruit cracking rate line chart");
+                cs.endText();
+            }
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static byte[] createScannedImageOnlyPdf() throws Exception {
+        BufferedImage img = new BufferedImage(200, 160, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, 200, 160);
+        g.setColor(Color.DARK_GRAY);
+        g.drawRect(10, 10, 180, 140);
+        g.dispose();
+
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            PDImageXObject pdImg = LosslessFactory.createFromImage(doc, img);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawImage(pdImg, 40, 300, 500, 400);
+            }
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static byte[] createNonAgriPdfWithImage() throws Exception {
+        BufferedImage img = new BufferedImage(120, 80, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(new Color(30, 64, 175));
+        g.fillRect(0, 0, 120, 80);
+        g.dispose();
+
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            PDImageXObject pdImg = LosslessFactory.createFromImage(doc, img);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(PDType1Font.HELVETICA, 12);
+                cs.newLineAtOffset(50, 720);
+                cs.showText("Q4 Corporate Travel Expense Policy and Finance Invoice Approval Rules");
+                cs.endText();
+                cs.drawImage(pdImg, 50, 520, 180, 120);
+            }
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static byte[] createSideBySideTwoFigurePdf() throws Exception {
+        BufferedImage chartImg = new BufferedImage(160, 110, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g1 = chartImg.createGraphics();
+        g1.setColor(Color.WHITE);
+        g1.fillRect(0, 0, 160, 110);
+        g1.setColor(new Color(23, 107, 77));
+        g1.drawLine(15, 90, 145, 20);
+        g1.dispose();
+
+        BufferedImage leafImg = new BufferedImage(160, 110, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g2 = leafImg.createGraphics();
+        g2.setColor(new Color(55, 130, 60));
+        g2.fillRect(0, 0, 160, 110);
+        g2.setColor(new Color(120, 50, 40));
+        g2.fillOval(50, 35, 35, 30);
+        g2.dispose();
+
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            PDImageXObject pdChart = LosslessFactory.createFromImage(doc, chartImg);
+            PDImageXObject pdLeaf = LosslessFactory.createFromImage(doc, leafImg);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.setFont(PDType1Font.HELVETICA, 10);
+                // Top 3-column table (must NOT leak into figure descriptions)
+                String[][] rows = {
+                        {"Stage", "Disease", "Agent"},
+                        {"Bloom", "BrownRot", "Difenoconazole"},
+                        {"YoungFruit", "ShotHole", "Kasugamycin"}
+                };
+                float y = 740;
+                float[] xs = {50, 220, 390};
+                for (String[] row : rows) {
+                    for (int c = 0; c < row.length; c++) {
+                        cs.beginText();
+                        cs.newLineAtOffset(xs[c], y);
+                        cs.showText(row[c]);
+                        cs.endText();
+                    }
+                    y -= 18;
+                }
+                // Two side-by-side images at bottom: left chart (x=40..250), right leaf photo (x=320..530)
+                cs.drawImage(pdChart, 40, 330, 210, 140);
+                cs.drawImage(pdLeaf, 320, 330, 210, 140);
+                // Both captions share the EXACT SAME Y coordinate (y=310)
+                cs.beginText();
+                cs.newLineAtOffset(40, 310);
+                cs.showText("Fig 1: Monthly rainfall and plum cracking rate line chart");
+                cs.endText();
+                cs.beginText();
+                cs.newLineAtOffset(320, 310);
+                cs.showText("Fig 2: Wushan plum leaf bacterial shot-hole lesion photo");
+                cs.endText();
+            }
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static byte[] createSamplePptxWithTableTitleAndChart() throws Exception {
+        BufferedImage chartImg = new BufferedImage(200, 120, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = chartImg.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, 200, 120);
+        g.setColor(Color.BLUE);
+        g.drawLine(20, 100, 180, 30);
+        g.dispose();
+        ByteArrayOutputStream imgOut = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(chartImg, "png", imgOut);
+
+        try (var ppt = new org.apache.poi.xslf.usermodel.XMLSlideShow();
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            var slide = ppt.createSlide();
+            var titleBox = slide.createTextBox();
+            titleBox.setAnchor(new java.awt.geom.Rectangle2D.Double(30, 20, 640, 45));
+            titleBox.setText("表1：巫山脆李裂果防治对照表");
+
+            var picData = ppt.addPicture(imgOut.toByteArray(), org.apache.poi.sl.usermodel.PictureData.PictureType.PNG);
+            var pic = slide.createPicture(picData);
+            pic.setAnchor(new java.awt.geom.Rectangle2D.Double(80, 110, 380, 240));
+
+            var capBox = slide.createTextBox();
+            capBox.setAnchor(new java.awt.geom.Rectangle2D.Double(80, 360, 420, 40));
+            capBox.setText("图2：2026年5-6月降雨量与裂果率趋势折线图");
+
+            ppt.write(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static Map<String, String> parseQueryParams(String url) {
+        Map<String, String> out = new LinkedHashMap<>();
+        int q = url.indexOf('?');
+        if (q < 0) return out;
+        for (String pair : url.substring(q + 1).split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                out.put(pair.substring(0, eq),
+                        java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
+            }
+        }
+        return out;
     }
 
     private int countRows(String sql, Object... args) {

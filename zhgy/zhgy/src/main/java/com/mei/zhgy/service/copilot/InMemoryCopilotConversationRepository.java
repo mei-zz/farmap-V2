@@ -83,9 +83,20 @@ public class InMemoryCopilotConversationRepository implements CopilotConversatio
         if (current == null || !java.util.Objects.equals(current.getUserId(), turn.getUserId())) {
             throw new CopilotConversationException("CONVERSATION_NOT_FOUND", "conversation 不存在或不属于当前用户。", 404);
         }
-        current.setTurnCount(current.getTurnCount() + 1);
+        if ("USER".equalsIgnoreCase(turn.getRole())) {
+            current.setTurnCount(current.getTurnCount() + 1);
+        }
         current.setUpdatedAt(turn.getCreatedAt());
         turns.computeIfAbsent(turn.getConversationId(), ignored -> new ArrayList<>()).add(turn);
+    }
+
+    @Override
+    public synchronized boolean updateSummary(String conversationId, Long userId, String summaryJson) {
+        CopilotConversationSnapshot current = conversations.get(conversationId);
+        if (current == null || !java.util.Objects.equals(current.getUserId(), userId)) return false;
+        current.setSummary(summaryJson);
+        current.setSummaryVersion(current.getSummaryVersion() + 1);
+        return true;
     }
 
     @Override
@@ -95,7 +106,7 @@ public class InMemoryCopilotConversationRepository implements CopilotConversatio
 
     private CopilotConversationSnapshot withTurns(CopilotConversationSnapshot snapshot) {
         CopilotConversationSnapshot copy = snapshot.copy();
-        copy.setRecentTurns(recentTurns(snapshot.getConversationId(), snapshot.getUserId(), 10));
+        copy.setRecentTurns(recentVisibleTurns(snapshot.getConversationId(), snapshot.getUserId(), CopilotContextAssembler.DEFAULT_MAX_RECENT_MESSAGES));
         return copy;
     }
 }

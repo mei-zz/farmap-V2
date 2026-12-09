@@ -33,7 +33,9 @@ public class CopilotConversationService {
     }
 
     public CopilotConversationService(CopilotConversationRepository repository) {
-        this(repository, new CopilotContextAssembler(10, 4000), new ObjectMapper().findAndRegisterModules());
+        this(repository, new CopilotContextAssembler(
+                CopilotContextAssembler.DEFAULT_MAX_RECENT_MESSAGES,
+                CopilotContextAssembler.DEFAULT_HISTORY_TOKEN_BUDGET), new ObjectMapper().findAndRegisterModules());
     }
 
     public ConversationHandle begin(CopilotRouteRequest request, Long userId) {
@@ -74,6 +76,12 @@ public class CopilotConversationService {
     private CopilotActivityJournal activityJournal;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setActivityJournal(CopilotActivityJournal journal) { this.activityJournal = journal; }
+
+    private CopilotRollingSummaryService rollingSummaryService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRollingSummaryService(CopilotRollingSummaryService rollingSummaryService) {
+        this.rollingSummaryService = rollingSummaryService;
+    }
 
     public void recordActivity(String conversationId, Long userId, Map<String, Object> event) {
         load(conversationId, userId);
@@ -266,12 +274,145 @@ public class CopilotConversationService {
         return assembler.assemble(snapshot, page);
     }
 
+    /**
+     * Aggregated conversation-level observability analytics (P2 #9):
+     * Token estimates, tool success rate, average latency / TTFT, citation hits (SYS / USR / SESSION),
+     * and rolling summary state across all turns of a conversation.
+     */
+    public Map<String, Object> analytics(String conversationId, Long userId) {
+        CopilotConversationSnapshot snapshot = load(conversationId, userId);
+        List<CopilotConversationTurn> turns = exposeResponseMetadata(repository.allTurns(conversationId, userId));
+
+        int userTurns = 0;
+        int assistantTurns = 0;
+        long totalInputTokensEst = 0;
+        long totalOutputTokensEst = 0;
+        long totalReportedInputTokens = 0;
+        long totalReportedOutputTokens = 0;
+        long latencySum = 0;
+        int latencyCount = 0;
+        long ttftSum = 0;
+        int ttftCount = 0;
+        int toolCallsTotal = 0;
+        int toolCallsSucceeded = 0;
+        int toolCallsFailed = 0;
+        int sysHits = 0;
+        int usrHits = 0;
+        int sessionHits = 0;
+
+        for (CopilotConversationTurn turn : turns) {
+            if ("USER".equalsIgnoreCase(turn.getRole())) {
+                userTurns++;
+                continue;
+            }
+            if (!"ASSISTANT".equalsIgnoreCase(turn.getRole())) continue;
+            assistantTurns++;
+            Map<String, Object> meta = turn.getResponseMetadata();
+            Object rawTel = meta == null ? null : meta.get("telemetry");
+            if (rawTel instanceof Map<?, ?> tel) {
+                totalInputTokensEst += toLong(tel.get("inputTokensEst"), 0);
+                totalOutputTokensEst += toLong(tel.get("outputTokensEst"), CopilotContextAssembler.estimateTokens(turn.getMessage()));
+                totalReportedInputTokens += toLong(tel.get("inputTokens"), 0);
+                totalReportedOutputTokens += toLong(tel.get("outputTokens"), 0);
+                long lat = toLong(tel.get("latencyMs"), toLong(tel.get("totalLatencyMs"), -1));
+                if (lat >= 0) { latencySum += lat; latencyCount++; }
+                long ttft = toLong(tel.get("ttftMs"), -1);
+                if (ttft >= 0) { ttftSum += ttft; ttftCount++; }
+
+                int tc;
+                int ts = 0;
+                int tf = 0;
+                if (tel.get("toolCalls") instanceof List<?> list && !list.isEmpty()) {
+                    tc = list.size();
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> tm) {
+                            String st = String.valueOf(tm.get("status"));
+                            boolean benignEmpty = isBenignEmptyToolCall(tm);
+                            if ("completed".equalsIgnoreCase(st) || "done".equalsIgnoreCase(st) || benignEmpty) {
+                                ts++;
+                            } else if ("failed".equalsIgnoreCase(st)) {
+                                tf++;
+                            }
+                        }
+                    }
+                } else {
+                    tc = (int) toLong(tel.get("toolCallCount"), 0);
+                    ts = (int) toLong(tel.get("toolSuccessCount"), 0);
+                    tf = (int) toLong(tel.get("toolFailureCount"), 0);
+                }
+                if (tc > 0) {
+                    toolCallsTotal += tc;
+                    toolCallsSucceeded += ts;
+                    toolCallsFailed += tf;
+                }
+                if (tel.get("docHits") instanceof Map<?, ?> hits) {
+                    sysHits += (int) toLong(hits.get("sys"), 0);
+                    usrHits += (int) toLong(hits.get("usr"), 0);
+                    sessionHits += (int) toLong(hits.get("session"), 0);
+                }
+            } else {
+                totalOutputTokensEst += CopilotContextAssembler.estimateTokens(turn.getMessage());
+            }
+        }
+
+        boolean hasSemanticSummary = snapshot.getSummary() != null && snapshot.getSummary().contains("\"schemaVersion\":2");
+        double toolSuccessRate = toolCallsTotal > 0 ? Math.round((toolCallsSucceeded * 10000.0) / toolCallsTotal) / 100.0 : 100.0;
+
+        Map<String, Object> docHits = new LinkedHashMap<>();
+        docHits.put("sys", sysHits);
+        docHits.put("usr", usrHits);
+        docHits.put("session", sessionHits);
+        docHits.put("total", sysHits + usrHits + sessionHits);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("conversationId", conversationId);
+        out.put("effectiveTurns", snapshot.getTurnCount());
+        out.put("userTurns", userTurns);
+        out.put("assistantTurns", assistantTurns);
+        out.put("totalInputTokensEst", totalInputTokensEst);
+        out.put("totalOutputTokensEst", totalOutputTokensEst);
+        out.put("totalReportedInputTokens", totalReportedInputTokens);
+        out.put("totalReportedOutputTokens", totalReportedOutputTokens);
+        out.put("avgLatencyMs", latencyCount > 0 ? Math.round((double) latencySum / latencyCount) : 0L);
+        out.put("avgTtftMs", ttftCount > 0 ? Math.round((double) ttftSum / ttftCount) : 0L);
+        out.put("toolCallsTotal", toolCallsTotal);
+        out.put("toolCallsSucceeded", toolCallsSucceeded);
+        out.put("toolCallsFailed", toolCallsFailed);
+        out.put("toolSuccessRatePct", toolSuccessRate);
+        out.put("docHits", docHits);
+        out.put("summaryVersion", snapshot.getSummaryVersion());
+        out.put("hasSemanticSummary", hasSemanticSummary);
+        return out;
+    }
+
+    private boolean isBenignEmptyToolCall(Map<?, ?> tm) {
+        if (tm == null) return false;
+        Object errCode = tm.get("errorCode");
+        if (errCode != null && !String.valueOf(errCode).isBlank()) return false;
+        if (Boolean.TRUE.equals(tm.get("empty"))) return true;
+        if (tm.get("hitCount") instanceof Number n && n.intValue() == 0) return true;
+        String summary = tm.get("summary") == null ? "" : String.valueOf(tm.get("summary"));
+        String name = tm.get("name") == null ? "" : String.valueOf(tm.get("name"));
+        boolean retrievalTool = java.util.Set.of(
+                "search_multimodal_knowledge", "search_session_document", "search_agricultural_knowledge",
+                "read_agricultural_knowledge", "query_agronomy_ontology", "search_historical_cases",
+                "lookup_reference_atlas", "web_search"
+        ).contains(name);
+        return retrievalTool && summary.matches(".*(?:未命中|命中\\s*0\\s*条|无匹配).*");
+    }
+
+    private long toLong(Object val, long fallback) {
+        if (val instanceof Number n) return n.longValue();
+        if (val == null) return fallback;
+        try { return Long.parseLong(String.valueOf(val)); } catch (Exception ex) { return fallback; }
+    }
+
     public void commit(ConversationHandle handle, CopilotRouteRequest request, CopilotRouteResult result) {
         if (handle == null || handle.duplicateResult() != null) return;
         CopilotConversationSnapshot current = handle.snapshot();
         CopilotConversationSnapshot next = current.copy();
         next.setVersion(current.getVersion() + 1);
-        next.setTurnCount(current.getTurnCount() + 2);
+        next.setTurnCount(current.getTurnCount() + 1);
         next.setUpdatedAt(Instant.now());
         next.setExpiresAt(next.getUpdatedAt().plus(TTL));
         next.setLastIntent(result.getIntent());
@@ -292,7 +433,7 @@ public class CopilotConversationService {
         } else {
             next.setPendingClarification(null);
         }
-        next.setSummary(summary(next, result));
+        next.setSummary(summary(current.getSummary(), next, result));
         next.setSummaryVersion(current.getSummaryVersion() + 1);
         String clientMessageId = normalize(request == null ? null : request.getClientMessageId());
         String userTurnId = "turn-" + UUID.randomUUID();
@@ -341,6 +482,9 @@ public class CopilotConversationService {
                 .role("ASSISTANT").message(redact(message)).intent(intent).traceId(traceId)
                 .resultJson(writeResponseMetadata(responseMetadata))
                 .createdAt(Instant.now()).build());
+        if (rollingSummaryService != null) {
+            rollingSummaryService.maybeSummarizeAsync(conversationId, userId, repository);
+        }
     }
 
     public void updateAssistantUiBlocks(String conversationId, Long userId, String traceId, List<Map<String, Object>> blocks) {
@@ -380,6 +524,7 @@ public class CopilotConversationService {
             copyResponseField(persisted, safe, "referenceImageMatch");
             copyResponseFieldIncludingNull(persisted, safe, "knowledgeCount");
             copyResponseFieldIncludingNull(persisted, safe, "knowledgeStatus");
+            copyResponseField(persisted, safe, "telemetry");
             if (!safe.isEmpty()) turn.setResponseMetadata(safe);
         } catch (Exception ignored) {
             // Older assistant turns and malformed optional metadata remain
@@ -440,14 +585,23 @@ public class CopilotConversationService {
         return snapshot.getTurnCount() - pending.getCreatedAtTurn() >= pending.getExpiresAfterTurns() ? null : pending;
     }
 
-    private String summary(CopilotConversationSnapshot snapshot, CopilotRouteResult result) {
+    private String summary(String existingSummaryJson, CopilotConversationSnapshot snapshot, CopilotRouteResult result) {
         Map<String, Object> value = new LinkedHashMap<>();
+        if (existingSummaryJson != null && !existingSummaryJson.isBlank() && !"{}".equals(existingSummaryJson.trim())) {
+            try {
+                Map<String, Object> prev = mapper.readValue(existingSummaryJson, new TypeReference<>() {});
+                if (prev != null) value.putAll(prev);
+            } catch (Exception ignored) { /* start fresh if corrupted */ }
+        }
         value.put("topic", result.getIntent() == null ? null : result.getIntent().name());
-        value.put("confirmedFacts", List.of("server_validated_context"));
         value.put("userGoals", result.getIntent() == null ? List.of() : List.of(result.getIntent().name()));
         value.put("resolvedEntityIds", snapshot.getActiveContext());
         value.put("lastOutcome", result.getAllowedNextAction());
         value.put("pendingQuestion", snapshot.getPendingClarification() == null ? null : snapshot.getPendingClarification().getQuestion());
+        // Preserve semantic rolling summary fields when present; otherwise keep lightweight context marker
+        if (!value.containsKey("schemaVersion")) {
+            value.putIfAbsent("confirmedFacts", List.of("server_validated_context"));
+        }
         try { return mapper.writeValueAsString(value); } catch (Exception error) { return "{}"; }
     }
 

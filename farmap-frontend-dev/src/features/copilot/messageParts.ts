@@ -33,6 +33,8 @@ export type MessageToolCallPart = {
   label: string;
   status: MessageToolStatus;
   summary?: string;
+  empty?: boolean;
+  hitCount?: number;
 };
 
 export type MessageTextPart = {
@@ -230,6 +232,10 @@ export function parseMessagePart(value: unknown): MessagePart | undefined {
     const status = normalizeStatus(input.status);
     const callId = key(input.callId ?? input.toolCallId ?? input.id ?? toolName);
     if (!callId || !toolName || !toolNamePattern.test(toolName) || !status) return undefined;
+    const empty = input.empty === true ? true : undefined;
+    const hitCount = typeof input.hitCount === "number" && Number.isSafeInteger(input.hitCount) && input.hitCount >= 0
+      ? input.hitCount
+      : undefined;
     return {
       type: "tool_call",
       callId,
@@ -237,6 +243,8 @@ export function parseMessagePart(value: unknown): MessagePart | undefined {
       label: text(input.label, 100) ?? toolName,
       status,
       summary: text(input.summary, 800),
+      ...(empty ? { empty } : {}),
+      ...(hitCount !== undefined ? { hitCount } : {}),
     };
   }
 
