@@ -225,10 +225,10 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
     <section style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <Card
         size="small"
-        style={{ borderRadius: 12, borderColor: "#dce7e0" }}
+        style={{ borderRadius: 14, borderColor: "var(--fm-border, #e6e2d8)", background: "var(--fm-surface, #fcfbf8)" }}
         title={
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <UploadCloud size={17} color="#176b4d" />
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--fm-ink, #1e2a24)" }}>
+            <UploadCloud size={17} color="var(--fm-success, #3d7a52)" />
             上传我的农事资料（自动叠加到个人知识图谱 · 系统基座只读不变）
           </span>
         }
@@ -249,10 +249,10 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
               display: "inline-flex",
               alignItems: "center",
               gap: 6,
-              padding: "7px 14px",
-              borderRadius: 8,
-              background: uploading ? "#94a3b8" : "#176b4d",
-              color: "#fff",
+              padding: "8px 16px",
+              borderRadius: 10,
+              background: uploading ? "var(--fm-disabled-bg, #d8d4ca)" : "var(--fm-pine, #152820)",
+              color: uploading ? "var(--fm-ink-disabled, #8a867c)" : "var(--fm-pine-ink, #fcfbf8)",
               fontWeight: 600,
               cursor: uploading ? "not-allowed" : "pointer",
             }}
@@ -273,7 +273,7 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
         </div>
         {progress && (
           <div style={{ marginTop: 10 }}>
-            <Progress percent={progress.percent} size="small" strokeColor="#176b4d" />
+            <Progress percent={progress.percent} size="small" strokeColor="#3D7A52" />
             <Text type="secondary" style={{ fontSize: 12 }}>
               {progress.phase === "UPLOADING"
                 ? `分块上传 ${progress.completedParts}/${progress.totalParts}（${formatFileSize(progress.loadedBytes)} / ${formatFileSize(progress.totalBytes)}）`
@@ -281,8 +281,8 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
             </Text>
           </div>
         )}
-        <div style={{ marginTop: 10, fontSize: 12, color: "#536c59", display: "flex", alignItems: "center", gap: 6 }}>
-          <ShieldCheck size={14} color="#176b4d" />
+        <div style={{ marginTop: 10, fontSize: 12, color: "var(--fm-ink-secondary, #4a554e)", display: "flex", alignItems: "center", gap: 6 }}>
+          <ShieldCheck size={14} color="var(--fm-success, #3d7a52)" />
           <span>支持 PDF/DOCX/PPTX/TXT/MD/图片（≤20 MB）；农事相关文档将自动裁切配图/图表并写入您的个人叠加层，删除文档时连带清空腾讯云 COS 与个人图谱增量。</span>
         </div>
       </Card>
@@ -292,7 +292,7 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
 
       <Card
         size="small"
-        style={{ borderRadius: 12, borderColor: "#dce7e0" }}
+        style={{ borderRadius: 14, borderColor: "var(--fm-border, #e6e2d8)", background: "var(--fm-surface, #fcfbf8)" }}
         title={<span>我的农事叠加知识库（{overlayDocs.length} 篇）</span>}
       >
         {loading ? (
@@ -312,17 +312,19 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 10,
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  border: "1px solid #e3ece6",
-                  background: "#fafdfb",
+                  padding: "11px 14px",
+                  borderRadius: 12,
+                  border: "1px solid var(--fm-border, #e6e2d8)",
+                  background: "var(--fm-surface-elevated, #ffffff)",
                 }}
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 240, flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <FileText size={15} color="#176b4d" />
-                    <strong style={{ color: "#143328" }}>{doc.fileName}</strong>
-                    <Tag color="green">农事叠加 · {doc.cropScope === "plum" ? "巫山脆李" : "通用农艺"}</Tag>
+                    <FileText size={15} color="var(--fm-overlay, #5b4fa8)" />
+                    <strong style={{ color: "var(--fm-ink, #1e2a24)" }}>{doc.fileName}</strong>
+                    <Tag style={{ background: "var(--fm-overlay-soft, #f2f0fa)", color: "var(--fm-overlay-ink, #473c8b)", borderColor: "var(--fm-overlay-border, #cec7eb)" }}>
+                      农事叠加 · {doc.cropScope === "plum" ? "巫山脆李" : "通用农艺"}
+                    </Tag>
                     <Tag color={statusMeta.color}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {statusMeta.spinning ? (
@@ -336,7 +338,7 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                       </span>
                     </Tag>
                   </div>
-                  <div style={{ fontSize: 12, color: "#536c59" }}>
+                  <div style={{ fontSize: 12, color: "var(--fm-ink-secondary, #4a554e)" }}>
                     {formatFileSize(doc.fileSize)} · {doc.chunkCount ?? 0} 条文本切片 · {doc.mediaCount ?? 0} 张提取配图/图表
                     {doc.classificationReason ? ` · ${doc.classificationReason}` : ""}
                   </div>
@@ -390,7 +392,7 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
       {sessionDocs.length > 0 && (
         <Card
           size="small"
-          style={{ borderRadius: 12, borderColor: "#e2e8f0" }}
+          style={{ borderRadius: 14, borderColor: "var(--fm-border, #e6e2d8)", background: "var(--fm-surface, #fcfbf8)" }}
           title={<span>仅当前会话临时文档（{sessionDocs.length} 篇 · 不写入知识图谱，到期自动清理）</span>}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -405,17 +407,17 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 10,
-                  padding: "8px 12px",
-                  borderRadius: 8,
-                  border: "1px solid #e2e8f0",
-                  background: "#f8fafc",
+                  padding: "9px 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--fm-border, #e6e2d8)",
+                  background: "var(--fm-surface-hover, #f8f6f1)",
                 }}
               >
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                  <strong>{doc.fileName}</strong>
-                  <Tag color="geekblue">仅当前会话</Tag>
+                  <strong style={{ color: "var(--fm-ink, #1e2a24)" }}>{doc.fileName}</strong>
+                  <Tag style={{ background: "var(--fm-surface-subtle, #f2efe8)", color: "var(--fm-ink-secondary, #4a554e)", borderColor: "var(--fm-border-strong, #dfdbd2)" }}>仅当前会话</Tag>
                   <Tag color={statusMeta.color}>{statusMeta.label}</Tag>
-                  <span style={{ fontSize: 12, color: "#64748b" }}>
+                  <span style={{ fontSize: 12, color: "var(--fm-ink-muted, #7d7a72)" }}>
                     {formatFileSize(doc.fileSize)} · {doc.classificationReason || "已物理隔离于农业图谱"}
                   </span>
                 </div>
@@ -453,8 +455,8 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
         footer={null}
         width={760}
         title={
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <Images size={17} color="#176b4d" />
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--fm-ink, #1e2a24)" }}>
+            <Images size={17} color="var(--fm-success, #3d7a52)" />
             {detailDoc?.fileName} · 图文对齐与提取详情
           </span>
         }
@@ -463,8 +465,14 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
           <div style={{ padding: 24, textAlign: "center" }}><Spin /></div>
         ) : detailDoc ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ fontSize: 12, color: "#475569", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <Tag color={detailDoc.track === "USER_OVERLAY" ? "green" : "geekblue"}>
+            <div style={{ fontSize: 12, color: "var(--fm-ink-secondary, #4a554e)", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <Tag
+                style={
+                  detailDoc.track === "USER_OVERLAY"
+                    ? { background: "var(--fm-overlay-soft, #f2f0fa)", color: "var(--fm-overlay-ink, #5b4fa8)", borderColor: "var(--fm-overlay-border, #d6cff0)" }
+                    : { background: "var(--fm-surface-subtle, #f2efe8)", color: "var(--fm-ink-secondary, #4a554e)", borderColor: "var(--fm-border-strong, #dfdbd2)" }
+                }
+              >
                 {formatTrackLabel(detailDoc.track)}
               </Tag>
               <Tag color={formatDocStatusMeta(detailDoc).color}>
@@ -476,14 +484,14 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                 {` · ${detailDoc.chunkCount ?? 0} 条切片 · ${detailDoc.mediaUnits?.length ?? detailDoc.mediaCount ?? 0} 个视觉/表格单元`}
               </span>
               {detailDoc.downloadUrl && (
-                <a href={detailDoc.downloadUrl} target="_blank" rel="noreferrer">下载原文件</a>
+                <a href={detailDoc.downloadUrl} target="_blank" rel="noreferrer" style={{ color: "var(--fm-success, #3d7a52)", fontWeight: 600 }}>下载原文件</a>
               )}
             </div>
             {(detailDoc.mediaUnits?.length ?? 0) === 0 ? (
               detailDoc.status === "DEEP_PROCESSING" || detailDoc.status === "OCR_PROCESSING" ? (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12 }}>
                   {[0, 1].map((idx) => (
-                    <Card key={idx} size="small" style={{ borderRadius: 10 }}>
+                    <Card key={idx} size="small" style={{ borderRadius: 12, borderColor: "var(--fm-border, #e6e2d8)" }}>
                       <Skeleton.Image active style={{ width: "100%", height: 120 }} />
                       <Skeleton active paragraph={{ rows: 2 }} title={false} style={{ marginTop: 10 }} />
                     </Card>
@@ -504,12 +512,22 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                         key={m.mediaId}
                         size="small"
                         style={{
-                          borderRadius: 10,
+                          borderRadius: 12,
+                          borderColor: "var(--fm-border, #e6e2d8)",
+                          background: "var(--fm-surface, #fcfbf8)",
                           gridColumn: parsedTable ? "1 / -1" : undefined,
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                          <Tag color={m.mediaType === "TABLE" ? "purple" : m.mediaType === "CHART" ? "blue" : "cyan"}>
+                          <Tag
+                            style={
+                              m.mediaType === "TABLE"
+                                ? { background: "var(--fm-overlay-soft, #f2f0fa)", color: "var(--fm-overlay-ink, #5b4fa8)", borderColor: "var(--fm-overlay-border, #d6cff0)" }
+                                : m.mediaType === "CHART"
+                                  ? { background: "var(--fm-warning-soft, #fdf5e8)", color: "var(--fm-warning-ink, #9a5d18)", borderColor: "var(--fm-warning-border, #e7c896)" }
+                                  : { background: "var(--fm-success-soft, #e7f1ea)", color: "var(--fm-success-ink, #235335)", borderColor: "var(--fm-success-border, #b8d8c2)" }
+                            }
+                          >
                             {formatMediaTypeLabel(m.mediaType)}
                           </Tag>
                           <Text type="secondary" style={{ fontSize: 11 }}>第 {m.pageNum} 页</Text>
@@ -519,15 +537,15 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                             src={m.imageUrl}
                             alt={cleanCaption || formatMediaTypeLabel(m.mediaType)}
                             fallback={MEDIA_FALLBACK_SVG}
-                            style={{ width: "100%", maxHeight: 150, objectFit: "cover", borderRadius: 6 }}
+                            style={{ width: "100%", maxHeight: 150, objectFit: "cover", borderRadius: 8 }}
                             preview={{ mask: "放大" }}
                           />
                         )}
-                        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6, color: "var(--fm-ink, #1e2a24)" }}>
                           {cleanCaption || formatMediaTypeLabel(m.mediaType)}
                         </div>
                         {parsedTable ? (
-                          <div style={{ marginTop: 8, overflowX: "auto", borderRadius: 8, border: "1px solid #dce7e0" }}>
+                          <div style={{ marginTop: 8, overflowX: "auto", borderRadius: 10, border: "1px solid var(--fm-border, #e6e2d8)" }}>
                             <table
                               style={{
                                 width: "100%",
@@ -537,16 +555,16 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                               }}
                             >
                               <thead>
-                                <tr style={{ background: "#edf5f0" }}>
+                                <tr style={{ background: "var(--fm-surface-subtle, #f6f4ef)" }}>
                                   {parsedTable.headers.map((col, colIdx) => (
                                     <th
                                       key={`h-${colIdx}`}
                                       style={{
                                         textAlign: "left",
                                         padding: "6px 10px",
-                                        color: "#143328",
+                                        color: "var(--fm-ink, #1e2a24)",
                                         fontWeight: 600,
-                                        borderBottom: "1px solid #cfe0d6",
+                                        borderBottom: "1px solid var(--fm-border-strong, #dfdbd2)",
                                         whiteSpace: "nowrap",
                                       }}
                                     >
@@ -559,15 +577,15 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                                 {parsedTable.rows.map((row, rowIdx) => (
                                   <tr
                                     key={`r-${rowIdx}`}
-                                    style={{ background: rowIdx % 2 === 1 ? "#f8fbf9" : "#ffffff" }}
+                                    style={{ background: rowIdx % 2 === 1 ? "var(--fm-surface-hover, #f8f6f1)" : "var(--fm-surface-elevated, #ffffff)" }}
                                   >
                                     {row.map((cell, cellIdx) => (
                                       <td
                                         key={`c-${rowIdx}-${cellIdx}`}
                                         style={{
                                           padding: "6px 10px",
-                                          color: "#334155",
-                                          borderBottom: rowIdx < parsedTable.rows.length - 1 ? "1px solid #e8f0ec" : "none",
+                                          color: "var(--fm-ink-secondary, #4a554e)",
+                                          borderBottom: rowIdx < parsedTable.rows.length - 1 ? "1px solid var(--fm-border-subtle, #ece8df)" : "none",
                                           verticalAlign: "top",
                                         }}
                                       >
@@ -580,7 +598,7 @@ export function UserDocumentsPanel({ onGraphChanged, onAsk }: Props) {
                             </table>
                           </div>
                         ) : cleanDesc ? (
-                          <p style={{ fontSize: 12, color: "#475569", marginTop: 4, marginBottom: 4 }}>
+                          <p style={{ fontSize: 12, color: "var(--fm-ink-secondary, #4a554e)", marginTop: 4, marginBottom: 4 }}>
                             {cleanDesc.slice(0, 220)}
                             {cleanDesc.length > 220 ? "…" : ""}
                           </p>

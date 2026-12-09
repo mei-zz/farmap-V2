@@ -10,8 +10,9 @@
   width: 48px;
   height: 48px;
   margin: 0 auto 14px;
-  color: var(--fm-green);
-  background: #e5efe7;
+  color: var(--fm-success, #3d7a52);
+  background: var(--fm-success-soft, #e7f1ea);
+  border: 1px solid var(--fm-success-border, #b8d8c2);
   border-radius: 14px;
 }
 
@@ -19,17 +20,23 @@
   flex: none;
   display: flex;
   justify-content: flex-end;
-  width: min(800px, 100%);
+  width: min(840px, 100%);
   margin: 16px auto 10px;
 }
 
 .farmap-guest__toolbar button {
   cursor: pointer;
-  background: white;
-  border: 1px solid var(--fm-line);
-  border-radius: 7px;
-  padding: 5px 10px;
-  color: var(--fm-green);
+  background: var(--fm-surface, #fcfbf8);
+  border: 1px solid var(--fm-border-strong, #dfdbd2);
+  border-radius: 10px;
+  padding: 6px 12px;
+  color: var(--fm-ink, #1e2a24);
+  font-weight: 550;
+  transition: background-color var(--fm-ease-fast, 140ms ease-out), border-color var(--fm-ease-fast, 140ms ease-out);
+}
+.farmap-guest__toolbar button:hover:not(:disabled) {
+  background: var(--fm-surface-subtle, #f2efe8);
+  border-color: var(--fm-border-hover, #b8b2a6);
 }
 
 .farmap-guest__role {
@@ -166,23 +173,29 @@
 .farmap-guest__composer-footer button {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-height: 36px;
-  padding: 0 13px;
-  color: white;
-  background: var(--fm-green);
+  padding: 0 15px;
+  color: var(--fm-pine-ink, #fcfbf8);
+  background: var(--fm-pine, #152820);
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
+  font-weight: 600;
   cursor: pointer;
+  transition: background-color var(--fm-ease-fast, 140ms ease-out), transform var(--fm-ease-fast, 140ms ease-out);
+}
+
+.farmap-guest__composer-footer button:hover:not(:disabled) {
+  background: var(--fm-pine-hover, #1f3b2f);
 }
 
 .farmap-guest__composer-footer button:disabled {
-  color: #52675a;
-  background: #e4ede6;
+  color: var(--fm-ink-disabled, #8a867c);
+  background: var(--fm-disabled-bg, #d8d4ca);
   cursor: default;
 }
 
-.farmap-guest__error { margin: 0 0 8px; color: #a43731; }
+.farmap-guest__error { margin: 0 0 8px; color: var(--fm-danger-ink, #b55427); }
 
 @media (max-width: 700px) {
   .farmap-guest__toolbar {

@@ -1,11 +1,11 @@
 .farmap-ops-artifact,
 .farmap-ops-task {
-  --fmo-green: #176b4d;
-  --fmo-green-dark: #23543e;
-  --fmo-ink: #1c2923;
-  --fmo-muted: #637068;
-  --fmo-border: #e3e9e3;
-  --fmo-soft: #f6f8f4;
+  --fmo-green: var(--fm-success, #3d7a52);
+  --fmo-green-dark: var(--fm-pine, #152820);
+  --fmo-ink: var(--fm-ink, #1e2a24);
+  --fmo-muted: var(--fm-ink-muted, #7d7a72);
+  --fmo-border: var(--fm-border, #e6e2d8);
+  --fmo-soft: var(--fm-canvas, #f6f4ef);
   display: grid;
   gap: 12px;
   color: var(--fmo-ink);
@@ -13,10 +13,10 @@
   line-height: 1.55;
 }
 .farmap-ops-artifact {
-  padding: 12px;
+  padding: 13px;
   border: 1px solid var(--fmo-border);
-  border-radius: 12px;
-  background: #fff;
+  border-radius: 14px;
+  background: var(--fm-surface, #fcfbf8);
 }
 .farmap-ops-task { padding-top: 2px; }
 .farmap-ops-artifact__heading {

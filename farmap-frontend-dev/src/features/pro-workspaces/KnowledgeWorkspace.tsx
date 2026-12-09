@@ -352,12 +352,19 @@ export default function KnowledgeWorkspace() {
 
   return (
     <main className="kc-page">
-      <header className="kc-header">
-        <div>
-          <span className="kc-eyebrow">农业知识中心</span>
-          <h1>知识中心</h1>
-          <p>把脆李物候、病虫害与农事依据连成可追溯的知识关系，直接带入 AI 助手。</p>
-        </div>
+      <header className="kc-topbar">
+        <nav className="kc-tabs" aria-label="知识中心模块">
+          <button type="button" className={activeTab === "graph" ? "is-active" : ""} onClick={() => setTab("graph")}>
+            知识图谱与检索
+          </button>
+          <button type="button" className={activeTab === "documents" ? "is-active" : ""} onClick={() => setTab("documents")}>
+            我的农事文档
+          </button>
+          <button type="button" className={activeTab === "review" ? "is-active" : ""} onClick={() => setTab("review")}>
+            复核与案例归档
+          </button>
+        </nav>
+
         <div className="kc-header-right">
           {farm.id > 0 && <span className="kc-farm-pill">{farm.name}</span>}
           <Popover content={statusContent} trigger="click" placement="bottomRight">
@@ -369,18 +376,6 @@ export default function KnowledgeWorkspace() {
           </Popover>
         </div>
       </header>
-
-      <nav className="kc-tabs" aria-label="知识中心模块">
-        <button type="button" className={activeTab === "graph" ? "is-active" : ""} onClick={() => setTab("graph")}>
-          知识图谱与检索
-        </button>
-        <button type="button" className={activeTab === "documents" ? "is-active" : ""} onClick={() => setTab("documents")}>
-          我的农事文档
-        </button>
-        <button type="button" className={activeTab === "review" ? "is-active" : ""} onClick={() => setTab("review")}>
-          复核与案例归档
-        </button>
-      </nav>
 
       {activeTab === "graph" ? (
         <>
@@ -456,8 +451,7 @@ export default function KnowledgeWorkspace() {
             </button>
             <button
               type="button"
-              className="kc-camera-trigger"
-              style={{ background: "rgba(23, 107, 77, 0.08)", color: "#176b4d" }}
+              className="kc-camera-trigger kc-sample-trigger"
               title="一键加载内置脆李黄化示范病叶图体验多模态图搜"
               onClick={async () => {
                 try {

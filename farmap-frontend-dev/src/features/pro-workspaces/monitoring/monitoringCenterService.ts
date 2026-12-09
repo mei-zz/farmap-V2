@@ -1,6 +1,7 @@
 import { req } from "@/utils/reqeust";
 import { permanence } from "@/utils/permanence";
 import type { CurrentWeatherContext } from "@/features/agricultural/context";
+import type { CanonicalFarmMapData } from "@/features/farm/mapData";
 
 export interface SignalRuleItem {
   ruleId: string;
@@ -120,6 +121,97 @@ export async function rescheduleOperationTask(taskId: string, scheduledFor: stri
   );
 }
 
+type ForecastDayItem = NonNullable<CurrentWeatherContext["forecast"]>[number];
+
+function wmoWeatherCondition(code?: number): string {
+  if (code === undefined || code === null || !Number.isFinite(code)) return "多云";
+  if (code === 0) return "晴";
+  if (code === 1 || code === 2) return "多云";
+  if (code === 3) return "阴";
+  if (code === 45 || code === 48) return "雾";
+  if (code >= 51 && code <= 57) return "毛毛雨";
+  if (code === 61 || code === 80) return "小雨";
+  if (code === 63 || code === 81) return "中雨";
+  if (code === 65 || code === 82) return "大雨";
+  if (code >= 66 && code <= 67) return "冻雨";
+  if (code >= 71 && code <= 77) return "雪";
+  if (code >= 95) return "雷阵雨";
+  return "多云";
+}
+
+export function extractFarmCoordinates(mapData?: CanonicalFarmMapData): [number, number] | undefined {
+  if (!mapData) return undefined;
+  if (typeof mapData.center === "string" && mapData.center.includes(",")) {
+    const [lonStr, latStr] = mapData.center.split(",");
+    const lon = Number(lonStr?.trim());
+    const lat = Number(latStr?.trim());
+    if (Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lon) <= 180 && Math.abs(lat) <= 90) {
+      return [lon, lat];
+    }
+  }
+  const firstLoc = mapData.locations?.find(
+    (loc) => typeof loc.longitude === "number" && typeof loc.latitude === "number",
+  );
+  if (firstLoc?.longitude !== undefined && firstLoc?.latitude !== undefined) {
+    return [firstLoc.longitude, firstLoc.latitude];
+  }
+  return undefined;
+}
+
+/**
+ * Fetches a real 7-day daily forecast from Open-Meteo (the same keyless public
+ * provider configured in FarMap backend) using the farm's real GPS center when
+ * the backend snapshot only includes live single-day weather.
+ */
+export async function fetchOpenMeteoSevenDayForecast(
+  longitude: number,
+  latitude: number,
+): Promise<ForecastDayItem[]> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 6500);
+  try {
+    const url =
+      `https://api.open-meteo.com/v1/forecast` +
+      `?latitude=${latitude.toFixed(6)}&longitude=${longitude.toFixed(6)}` +
+      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max` +
+      `&forecast_days=7&timezone=Asia%2FShanghai`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as {
+      daily?: {
+        time?: string[];
+        weather_code?: number[];
+        temperature_2m_max?: number[];
+        temperature_2m_min?: number[];
+        precipitation_sum?: number[];
+        precipitation_probability_max?: number[];
+      };
+    };
+    const dates = payload.daily?.time;
+    if (!Array.isArray(dates) || dates.length === 0) return [];
+    return dates.slice(0, 7).map((date, idx) => {
+      const code = payload.daily?.weather_code?.[idx];
+      const maxT = payload.daily?.temperature_2m_max?.[idx];
+      const minT = payload.daily?.temperature_2m_min?.[idx];
+      const precip = payload.daily?.precipitation_sum?.[idx];
+      const prob = payload.daily?.precipitation_probability_max?.[idx];
+      return {
+        date,
+        condition: wmoWeatherCondition(code),
+        temperatureMax: typeof maxT === "number" && Number.isFinite(maxT) ? String(Math.round(maxT)) : undefined,
+        temperatureMin: typeof minT === "number" && Number.isFinite(minT) ? String(Math.round(minT)) : undefined,
+        precipitationMm: typeof precip === "number" && Number.isFinite(precip) ? precip : 0,
+        precipitationProbability: typeof prob === "number" && Number.isFinite(prob) ? Math.round(prob) : 0,
+        weatherCode: typeof code === "number" && Number.isFinite(code) ? code : undefined,
+      };
+    });
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export function formatCropLabel(crop?: string): string {
   const c = (crop || "").trim().toLowerCase();
   if (!c || c === "plum" || c.includes("脆李")) return "巫山脆李";
@@ -206,12 +298,15 @@ export function computeDailyWorkWindows(
     }];
   }
 
-  return forecast.slice(0, 7).map((day) => {
+  const weekdayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  return forecast.slice(0, 7).map((day, idx) => {
     const rainMm = typeof day.precipitationMm === "number" ? day.precipitationMm : 0;
     const rainProb = typeof day.precipitationProbability === "number" ? day.precipitationProbability : 0;
-    const cond = day.condition || (rainMm > 0.5 ? "小雨" : "多云");
-    const maxT = Number(day.temperatureMax ?? 20);
-    const minT = Number(day.temperatureMin ?? 10);
+    const liveCond = idx === 0 ? weather?.condition || fallbackWeather?.condition : undefined;
+    const cond = liveCond || day.condition || (rainMm > 0.5 ? "小雨" : "多云");
+    const maxT = day.temperatureMax !== undefined ? Number(day.temperatureMax) : NaN;
+    const minT = day.temperatureMin !== undefined ? Number(day.temperatureMin) : NaN;
     const hasRain = rainMm >= 1.5 || rainProb >= 55 || /雨|雪|雷/.test(cond);
     const lightRain = !hasRain && (rainMm >= 0.3 || rainProb >= 30);
     const highHeat = Number.isFinite(maxT) && maxT >= 34;
@@ -220,19 +315,42 @@ export function computeDailyWorkWindows(
     const fertilize: WindowLevel = rainMm >= 10 || /暴雨|大雨/.test(cond) ? "avoid" : hasRain ? "caution" : "optimal";
     const harvest: WindowLevel = hasRain ? "avoid" : lightRain ? "caution" : "optimal";
 
+    const liveWind = idx === 0 ? weather?.windPower || fallbackWeather?.windPower : undefined;
+    const liveHumidity = idx === 0 ? weather?.humidity ?? fallbackWeather?.humidity : undefined;
+
     const note = hasRain
       ? "预报降水，药液易冲刷，不宜喷药与采收"
       : highHeat
         ? "高温时段易灼伤叶片，建议清晨/傍晚作业"
         : lightRain
           ? "零星降水风险，施药请密切关注云层变化"
-          : "气象平稳，适宜全园打药、追肥与巡园";
+          : liveWind
+            ? `风力${liveWind}${liveHumidity ? ` · 湿度 ${liveHumidity}%` : ""}，气象平稳，适宜全园打药、追肥与巡园`
+            : "气象平稳，适宜全园打药、追肥与巡园";
+
+    let shortDate = day.date.slice(5);
+    if (idx === 0) {
+      shortDate = `今日 ${day.date.slice(5)}`;
+    } else if (idx === 1) {
+      shortDate = `明日 ${day.date.slice(5)}`;
+    } else {
+      const parsed = new Date(`${day.date}T00:00:00`);
+      const wd = Number.isNaN(parsed.getTime()) ? "" : weekdayNames[parsed.getDay()];
+      shortDate = wd ? `${wd} ${day.date.slice(5)}` : day.date.slice(5);
+    }
+
+    const tempRange =
+      Number.isFinite(minT) && Number.isFinite(maxT)
+        ? `${Math.round(minT)}~${Math.round(maxT)}°C`
+        : idx === 0 && (weather?.temperature ?? fallbackWeather?.temperature) != null
+          ? `${String(weather?.temperature ?? fallbackWeather?.temperature).replace(/°C$/i, "")}°C`
+          : "—";
 
     return {
       date: day.date,
-      shortDate: day.date.slice(5),
+      shortDate,
       condition: cond,
-      tempRange: `${Number.isFinite(minT) ? minT : "—"}~${Number.isFinite(maxT) ? maxT : "—"}°C`,
+      tempRange,
       rainMm: Math.round(rainMm * 10) / 10,
       rainProb: Math.round(rainProb),
       spray,

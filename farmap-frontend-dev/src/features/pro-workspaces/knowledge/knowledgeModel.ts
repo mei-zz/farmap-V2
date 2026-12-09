@@ -41,26 +41,26 @@ export const CATEGORY_META: Record<
   phenology: {
     label: "物候期",
     english: "PHENOLOGY",
-    color: "#143328",
-    soft: "#E7F0EA",
+    color: "#3D7A52",
+    soft: "#E7F1EA",
   },
   disease: {
     label: "病虫害",
     english: "PEST & DISEASE",
-    color: "#E07A5F",
-    soft: "#FBEDE8",
+    color: "#C86D3B",
+    soft: "#FDF4F0",
   },
   action: {
     label: "农事与证据",
     english: "FIELD ACTION",
-    color: "#0F766E",
-    soft: "#E7F4F1",
+    color: "#2A5D3C",
+    soft: "#EBF4EE",
   },
   source: {
     label: "来源标准",
     english: "SOURCE",
-    color: "#475569",
-    soft: "#EEF2F6",
+    color: "#7D7A72",
+    soft: "#F2EFE8",
   },
 };
 

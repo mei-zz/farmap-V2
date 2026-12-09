@@ -18,10 +18,10 @@ type Props = {
 };
 
 const BUCKETS = [
-  { key: "UNRIPE", label: "青果", color: "#a7f3d0" },
-  { key: "TURNING", label: "转色", color: "#34d399" },
-  { key: "RIPE", label: "采收峰", color: "#10b981" },
-  { key: "OVER_RIPE", label: "过熟", color: "#f87171" },
+  { key: "UNRIPE", label: "青果", color: "#A5CEB3" },
+  { key: "TURNING", label: "转色", color: "#3D7A52" },
+  { key: "RIPE", label: "采收峰", color: "#D49B42" },
+  { key: "OVER_RIPE", label: "过熟", color: "#C86D3B" },
 ] as const;
 
 export function SpatialMaturityChart({ cropLabel, observations, stageCounts, confidence, scopeLabel }: Props) {
@@ -71,20 +71,20 @@ export function SpatialMaturityChart({ cropLabel, observations, stageCounts, con
         xAxis: {
           type: "category",
           data: BUCKETS.map((b) => b.label),
-          axisLine: { lineStyle: { color: "#e5eae6" } },
+          axisLine: { lineStyle: { color: "#E6E2D8" } },
           axisTick: { show: false },
-          axisLabel: { color: "#5c6d63", fontSize: 11 },
+          axisLabel: { color: "#4A554E", fontSize: 11 },
         },
         yAxis: {
           type: "value",
           minInterval: stats.distribution ? 10 : 1,
           max: stats.distribution ? 100 : undefined,
           axisLabel: {
-            color: "#829087",
+            color: "#7D7A72",
             fontSize: 10,
             formatter: stats.distribution ? "{value}%" : "{value}",
           },
-          splitLine: { lineStyle: { color: "#eef2ee" } },
+          splitLine: { lineStyle: { color: "#EFECE4" } },
         },
         series: [
           {
@@ -103,8 +103,8 @@ export function SpatialMaturityChart({ cropLabel, observations, stageCounts, con
             smooth: true,
             symbol: "circle",
             symbolSize: 6,
-            lineStyle: { color: "#26352d", width: 2 },
-            itemStyle: { color: "#ffffff", borderColor: "#26352d", borderWidth: 2 },
+            lineStyle: { color: "#152820", width: 2 },
+            itemStyle: { color: "#FCFBF8", borderColor: "#152820", borderWidth: 2 },
             data: dataValues,
           },
         ],

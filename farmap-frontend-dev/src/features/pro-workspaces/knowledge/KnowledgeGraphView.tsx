@@ -294,7 +294,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
               refY="4"
               orient="auto"
             >
-              <path d="M0,0 L8,4 L0,8 z" fill="#B8C8BF" />
+              <path d="M0,0 L8,4 L0,8 z" fill="#C8C3B8" />
             </marker>
             <marker
               id="kc-arrow-active"
@@ -304,7 +304,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
               refY="4"
               orient="auto"
             >
-              <path d="M0,0 L8,4 L0,8 z" fill="#2E7D5B" />
+              <path d="M0,0 L8,4 L0,8 z" fill="#3D7A52" />
             </marker>
             <marker
               id="kc-arrow-overlay"
@@ -314,9 +314,25 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
               refY="4"
               orient="auto"
             >
-              <path d="M0,0 L8,4 L0,8 z" fill="#7C3AED" />
+              <path d="M0,0 L8,4 L0,8 z" fill="#5B4FA8" />
             </marker>
           </defs>
+          {/* Subtle Concentric Botanical Guide Rings */}
+          <g className="kc-graph-rings" aria-hidden="true">
+            {[110, 200, 290].map((r) => (
+              <circle
+                key={r}
+                cx={layout.width / 2}
+                cy={layout.height / 2}
+                r={r}
+                fill="none"
+                stroke="#E6E2D8"
+                strokeWidth="1"
+                strokeDasharray={r === 200 ? "4 5" : undefined}
+                opacity="0.72"
+              />
+            ))}
+          </g>
           <g
             transform={`translate(${(layout.width * (1 - zoom)) / 2} ${
               (layout.height * (1 - zoom)) / 2
@@ -344,9 +360,9 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                     style={
                       isOverlayEdge
                         ? {
-                            stroke: "#7C3AED",
-                            strokeDasharray: "6 4",
-                            strokeWidth: active ? 2.4 : 1.7,
+                            stroke: "#5B4FA8",
+                            strokeDasharray: "4 3",
+                            strokeWidth: active ? 2.2 : 1.5,
                           }
                         : undefined
                     }
@@ -361,7 +377,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                       x={path.label.x}
                       y={path.label.y - 3}
                       className="kc-graph-edge-label"
-                      style={isOverlayEdge ? { fill: "#6D28D9", fontWeight: 600 } : undefined}
+                      style={isOverlayEdge ? { fill: "#473C8B", fontWeight: 650 } : undefined}
                     >
                       {edge.label}
                     </text>
@@ -407,7 +423,7 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                         cx={point.x}
                         cy={point.y}
                         r={radius + 9}
-                        fill={isUserOverlay ? "#7C3AED" : category.color}
+                        fill={isUserOverlay ? "#5B4FA8" : category.color}
                         opacity="0.18"
                         className="kc-graph-node__halo"
                       />
@@ -418,8 +434,8 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                         cy={point.y}
                         r={radius + 4.5}
                         fill="none"
-                        stroke="#7C3AED"
-                        strokeWidth={2}
+                        stroke="#5B4FA8"
+                        strokeWidth={1.8}
                         strokeDasharray={isUserOverlay ? "4 2.5" : undefined}
                         opacity={0.92}
                       />
@@ -428,23 +444,23 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
                       cx={point.x}
                       cy={point.y}
                       r={radius}
-                      fill={isUserOverlay ? "#7C3AED" : category.color}
-                      stroke={isSelected ? "#D4A017" : "#FFFFFF"}
+                      fill={isUserOverlay ? "#5B4FA8" : category.color}
+                      stroke={isSelected ? "#D49B42" : "#FCFBF8"}
                       strokeWidth={isSelected ? 3 : 2}
                     />
                     <circle
                       cx={point.x}
                       cy={point.y}
                       r={Math.max(4, radius * 0.28)}
-                      fill="#FFFFFF"
-                      opacity="0.9"
+                      fill="#FCFBF8"
+                      opacity="0.92"
                     />
                     <text
                       x={point.x}
                       y={point.y + radius + 16}
                       textAnchor="middle"
                       className="kc-graph-node__label"
-                      style={isUserOverlay ? { fill: "#5B21B6", fontWeight: 600 } : undefined}
+                      style={isUserOverlay ? { fill: "#473C8B", fontWeight: 650 } : undefined}
                     >
                       {lines.map((line, index) => (
                         <tspan key={line + index} x={point.x} dy={index === 0 ? 0 : 13}>
@@ -481,19 +497,19 @@ export function KnowledgeGraphView({ graph, selectedId, activeCategory = "all", 
           <>
             <span
               className="kc-legend-item is-enabled"
-              style={{ borderColor: "#ddd6fe", color: "#5b21b6", background: "#f5f3ff", cursor: "default" }}
-              title="紫色外环/虚线边表示仅您本人可见的个人农事文档叠加层（系统基座只读不变）"
+              style={{ borderColor: "#CEC7EB", color: "#473C8B", background: "#F2F0FA", cursor: "default" }}
+              title="黛青紫外环/虚线边表示仅您本人可见的个人农事文档叠加层（系统基座只读不变）"
             >
-              <i style={{ background: "#7C3AED" }} />
-              我的文档叠加（虚线边）
+              <i style={{ background: "#5B4FA8" }} />
+              个人叠加（虚线边）
             </span>
             <button
               type="button"
               className={onlyOverlay ? "kc-legend-item is-enabled" : "kc-legend-item"}
               style={
                 onlyOverlay
-                  ? { background: "#7C3AED", color: "#fff", borderColor: "#7C3AED", fontWeight: 600 }
-                  : { borderColor: "#c4b5fd", color: "#6d28d9" }
+                  ? { background: "#5B4FA8", color: "#FCFBF8", borderColor: "#5B4FA8", fontWeight: 600 }
+                  : { borderColor: "#CEC7EB", color: "#5B4FA8" }
               }
               onClick={() => setOnlyOverlay((v) => !v)}
               title="一键只看个人文档叠加的新增节点、被补充节点与增量关系"

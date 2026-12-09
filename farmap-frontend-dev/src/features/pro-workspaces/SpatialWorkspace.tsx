@@ -798,13 +798,13 @@ export default function SpatialWorkspace() {
           <div className="fm-map-legend" aria-label="片区状态图例">
             <strong>片区状态</strong>
             <span>
-              <i style={{ background: "#10b981" }} /> 健康 / 采收峰
+              <i style={{ background: "#3d7a52" }} /> 健康
             </span>
             <span>
-              <i style={{ background: "#f59e0b" }} /> 诊断 / 采收预警
+              <i style={{ background: "#d49b42" }} /> 采收峰 / 监测中
             </span>
             <span>
-              <i style={{ background: "#06b6d4" }} /> 采收监测中
+              <i style={{ background: "#c86d3b" }} /> 诊断预警
             </span>
           </div>
 
@@ -890,34 +890,36 @@ export default function SpatialWorkspace() {
             </div>
 
             {inspectedField ? (
-              <div className="fm-inspector-metrics">
-                <div>
-                  <span>片区面积</span>
-                  <strong>{inspectedField.area != null ? `${inspectedField.area} 亩` : "未记录"}</strong>
+              <div className="fm-inspector-metrics-wrap">
+                <div className="fm-inspector-metrics">
+                  <div>
+                    <span>片区面积</span>
+                    <strong>{inspectedField.area != null ? `${inspectedField.area} 亩` : "未记录"}</strong>
+                  </div>
+                  <div>
+                    <span>关联监测</span>
+                    <strong>{fieldCameras.length} 路监控</strong>
+                  </div>
+                  <div>
+                    <span>当前物候</span>
+                    <strong>
+                      {growthStageDisplayName(inspectedField.growthStage) || "未标注"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>诊断 / 农事</span>
+                    <strong>
+                      {recordsLoading
+                        ? "读取中…"
+                        : recordErrors.length > 0 && !diagnoses && !tasks
+                          ? "暂不可用"
+                          : `${diagnoses?.length ?? 0} 诊 · ${tasks?.length ?? 0} 事`}
+                    </strong>
+                  </div>
                 </div>
-                <div>
-                  <span>当前物候</span>
-                  <strong>
-                    {growthStageDisplayName(inspectedField.growthStage) || "未标注"}
-                  </strong>
-                </div>
-                <div>
-                  <span>关联监测设备</span>
-                  <strong>{fieldCameras.length} 路监控</strong>
-                </div>
-                <div>
-                  <span>近期诊断 / 农事</span>
-                  <strong>
-                    {recordsLoading
-                      ? "读取中…"
-                      : recordErrors.length > 0 && !diagnoses && !tasks
-                        ? "暂不可用"
-                        : `${diagnoses?.length ?? 0} 条诊断 · ${tasks?.length ?? 0} 项农事`}
-                  </strong>
-                </div>
-                <div>
+                <div className="fm-inspector-summary-box">
                   <span>AI 巡园摘要</span>
-                  <strong className="fm-inspector-summary">{inspectorSummaryText}</strong>
+                  <p className="fm-inspector-summary">{inspectorSummaryText}</p>
                 </div>
               </div>
             ) : (
@@ -1079,9 +1081,16 @@ export default function SpatialWorkspace() {
           </div>
 
           <div className="fm-inspector-footer">
-            <button type="button" className="fm-inspector-cta" onClick={openFieldConsult}>
+            <button
+              type="button"
+              className="fm-inspector-cta"
+              disabled={!inspectedField || maturityJob?.status === "RUNNING"}
+              onClick={() => void triggerMaturityEvaluation()}>
+              {maturityJob?.status === "RUNNING" ? "成熟度评估运行中…" : "发起本片区成熟度评估"}
+            </button>
+            <button type="button" className="fm-inspector-cta-secondary" onClick={openFieldConsult}>
               <Sparkles size={15} aria-hidden="true" />
-              向 AI 咨询 {inspectedField ? shortFieldCode(inspectedField.name) : "当前"} 片区
+              向 AI 咨询 {inspectedField ? shortFieldCode(inspectedField.name) : "本"} 片区
             </button>
           </div>
         </aside>

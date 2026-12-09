@@ -80,7 +80,7 @@ export const useCopilotStore = create<CopilotStore>((set) => ({
   open: () => set({ isOpen: true }),
   close: () => set({ isOpen: false }),
   toggle: () => set((state) => ({ isOpen: !state.isOpen })),
-  setDraft: (draft) => set({ draft }),
+  setDraft: (draft) => set({ draft: typeof draft === "string" ? draft : "" }),
   setContext: (context) => set({ context }),
   addMessage: (message) =>
     set((state) => ({

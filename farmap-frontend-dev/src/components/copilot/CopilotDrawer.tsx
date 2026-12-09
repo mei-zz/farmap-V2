@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Sprout, Map, Bug, CalendarDays, CloudSun, ArrowDown, ArrowUp, CornerDownRight, BookMarked, History, ImagePlus, Mic, Monitor, Moon, Plus, Square, Sun, Volume2, VolumeX } from "lucide-react";
+import { Map, CalendarDays, CloudSun, ArrowDown, ArrowUp, CornerDownRight, BookMarked, History, ImagePlus, Mic, Monitor, Moon, Plus, ShieldAlert, Square, Sun, Volume2, VolumeX, Workflow } from "lucide-react";
 import { useWorkspaceTheme } from "@/features/copilot/themeMode";
 import { applyChatActivity } from "@/features/copilot/chatActivity";
 import { farmMaturityPrompt } from "@/features/farm/cameras";
@@ -2186,7 +2186,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
 
       <div
         className="farmap-copilot__composer"
-        style={composerDragActive ? { outline: "2px dashed #176b4d", background: "#f2faf6" } : undefined}
+        style={composerDragActive ? { outline: "2px dashed var(--fm-success, #3d7a52)", background: "var(--fm-success-soft-alt, #ebf4ee)" } : undefined}
         onDragOver={(event) => {
           if (event.dataTransfer?.types?.includes("Files")) {
             event.preventDefault();
@@ -2278,8 +2278,8 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               padding: "8px 12px",
               marginBottom: 8,
               borderRadius: 8,
-              background: "#e7f5ee",
-              color: "#156245",
+              background: "var(--fm-success-soft, #e7f1ea)",
+              color: "var(--fm-success-ink, #235335)",
               fontSize: 12.5,
               fontWeight: 600,
               textAlign: "center",
@@ -2461,6 +2461,29 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               {voiceOutputEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
             </button>
             {voiceListening && <span className="fm-listening-dot" role="status" aria-live="polite">正在聆听…</span>}
+            {variant === "workspace" && (
+              <div className="fm-composer-quick-modes" role="group" aria-label="快捷意图填充">
+                {[
+                  { label: "诊断病害", template: "请结合当前地块与上传图片排查可能的病虫害风险：" },
+                  { label: "施药配比", template: "请校核当前物候期施药安全红线与稀释配比：" },
+                  { label: "农事排期", template: "请结合未来气象窗口起草分阶段农事排期方案：" },
+                ].map((chip) => {
+                  const safeDraft = typeof draft === "string" ? draft : "";
+                  const isActive = safeDraft.startsWith(chip.template);
+                  return (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      className={`fm-composer-mode-chip${isActive ? " is-active" : ""}`}
+                      disabled={sending}
+                      onClick={() => setDraft(isActive ? "" : chip.template)}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
           <div className="fm-composer-actions">
             {sending && draft.trim() && activeChatRoute.current && (
@@ -2481,7 +2504,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
               aria-label={sending ? "停止生成" : "发送消息"}
               title={sending ? "停止生成" : "发送消息"}
             >
-              {sending ? <Square size={14} aria-hidden="true" /> : <ArrowUp size={16} strokeWidth={2.3} aria-hidden="true" />}
+              {sending ? <><Square size={13} aria-hidden="true" /><span>停止</span></> : <><ArrowUp size={15} strokeWidth={2.3} aria-hidden="true" /><span>发送</span></>}
             </button>
           </div>
         </div>
@@ -2498,16 +2521,16 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
   const activeScopeSummary = [
     canonicalContext.farmId > 0 ? canonicalContext.farmName : undefined,
     canonicalContext.fieldName || undefined,
-    canonicalContext.weather?.summary
-      ? `${canonicalContext.weather.summary}${canonicalContext.weather.temperature ? ` ${canonicalContext.weather.temperature}` : ""}`
+    canonicalContext.weather?.summary && canonicalContext.weather.summary !== "暂无气象观测"
+      ? `${canonicalContext.weather.summary}${canonicalContext.weather.temperature && canonicalContext.weather.temperature !== "—" ? ` ${canonicalContext.weather.temperature}` : ""}`
       : undefined,
   ].filter(Boolean).join(" · ");
   const chatContent = <div ref={workspaceChat} className={`farmap-copilot-workspace ${hasConversation || splitWorkspace ? "has-conversation" : "is-empty"}`}>
     <div className="farmap-copilot-workspace__toolbar">{drawerTitle}</div>
     {!hasConversation && !splitWorkspace && (
       <div className="farmap-copilot-workspace__welcome">
-        <span className="farmap-copilot-workspace__mark" aria-hidden="true">
-          <Sprout size={22} strokeWidth={1.75} />
+        <span className="farmap-copilot-workspace__eyebrow-pill">
+          AGRI-INTELLIGENCE DECISION AGENT · 农艺 AI 决策大脑
         </span>
         <h1>巫山脆李 AI 农艺大脑</h1>
         <p>融合实时气象、农艺本体图谱与施药安全红线引擎，让每一项果园决策有据可查、可控落地。</p>
@@ -2521,20 +2544,21 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
     )}
     {workspaceBody}
     {!hasConversation && !splitWorkspace && <div className="farmap-copilot-workspace__suggestions">{[
-      { tag: "安全红线", title: "L-01 今日能否喷施酸性杀菌剂", icon: <Bug size={16} aria-hidden="true" />, prompt: "L-01地块今天能不能喷一点多菌灵或者酸性杀菌剂防病？" },
-      { tag: "DAG 排期", title: "起草 L-02 病虫防控分阶段方案", icon: <CalendarDays size={16} aria-hidden="true" />, prompt: "请帮我起草一份 L-02 地块的病虫防控分阶段方案：先巡园排查越冬虫卵，再根据天气安排一次清园施药，7 天后复查效果。" },
-      { tag: "长期记忆", title: "登记绿色认证与明年采收期", icon: <Sprout size={16} aria-hidden="true" />, prompt: "我们果园已经通过绿色食品认证，明年脆李预计在 2027年7月20日 左右开摘，请帮我记一下。" },
-      { tag: "气象窗口", title: "查看未来 72 小时施药适宜度", icon: <CloudSun size={16} aria-hidden="true" />, prompt: "查看 L-01 地块未来 72 小时气象与施药适宜度窗口，近期降雨对清园排水有什么影响？" },
-      { tag: "视觉巡检", title: "分析果园成熟度空间分布", icon: <Sprout size={16} aria-hidden="true" />, prompt: farmMaturityPrompt },
-      { tag: "农事台账", title: "查看本周所有农事任务", icon: <CalendarDays size={16} aria-hidden="true" />, prompt: "查看本周所有农事任务" },
-    ].map(({ tag, title, icon, prompt }) => (
-      <button type="button" key={title} className="farmap-copilot-workspace__suggestion" onClick={() => setDraft(prompt ?? title)}>
+      { tag: "安全红线", tone: "danger", desc: "核验施药间隔期、混配禁忌与实时气象红线", title: "L-01 今日能否喷施酸性杀菌剂", icon: <ShieldAlert size={16} aria-hidden="true" />, prompt: "L-01地块今天能不能喷一点多菌灵或者酸性杀菌剂防病？" },
+      { tag: "DAG 排期", tone: "success", desc: "编排巡查、施药与复查多阶段门控工作流", title: "起草 L-02 病虫防控分阶段方案", icon: <Workflow size={16} aria-hidden="true" />, prompt: "请帮我起草一份 L-02 地块的病虫防控分阶段方案：先巡园排查越冬虫卵，再根据天气安排一次清园施药，7 天后复查效果。" },
+      { tag: "长期记忆", tone: "overlay", desc: "沉淀认证资质、采收节点与地块管理偏好", title: "登记绿色认证与明年采收期", icon: <BookMarked size={16} aria-hidden="true" />, prompt: "我们果园已经通过绿色食品认证，明年脆李预计在 2027年7月20日 左右开摘，请帮我记一下。" },
+      { tag: "气象窗口", tone: "success", desc: "结合逐日降雨与风速测算施药适宜窗口", title: "查看未来 72 小时施药适宜度", icon: <CloudSun size={16} aria-hidden="true" />, prompt: "查看 L-01 地块未来 72 小时气象与施药适宜度窗口，近期降雨对清园排水有什么影响？" },
+      { tag: "视觉巡检", tone: "success", desc: "联动园区监控画面分析成熟度空间分布", title: "分析果园成熟度空间分布", icon: <Map size={16} aria-hidden="true" />, prompt: farmMaturityPrompt },
+      { tag: "农事台账", tone: "warning", desc: "汇总全园待办工单、排期状态与执行留痕", title: "查看本周所有农事任务", icon: <CalendarDays size={16} aria-hidden="true" />, prompt: "查看本周所有农事任务" },
+    ].map(({ tag, tone, desc, title, icon, prompt }) => (
+      <button type="button" key={title} className={`farmap-copilot-workspace__suggestion is-${tone}`} onClick={() => setDraft(prompt ?? title)}>
         <span className="farmap-copilot-workspace__suggestion-head">
           <span className="farmap-copilot-workspace__suggestion-icon">{icon}</span>
           <span className="farmap-copilot-workspace__suggestion-tag">{tag}</span>
           <span className="farmap-copilot-workspace__suggestion-arrow" aria-hidden="true">↗</span>
         </span>
         <span className="farmap-copilot-workspace__suggestion-title">{title}</span>
+        <span className="farmap-copilot-workspace__suggestion-desc">{desc}</span>
       </button>
     ))}</div>}
     {!hasConversation && !splitWorkspace && <nav className="farmap-copilot-workspace__data-views" aria-label="专业数据视图">

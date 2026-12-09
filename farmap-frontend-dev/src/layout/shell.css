@@ -1,319 +1,466 @@
+/* ==========================================================================
+   FarMap V2 Global Application Shell — 山野精密主义 (Botanical Precision)
+   Deep Pine Left Rail (#152820) + Minimal Warm-White Top Bar (#FCFBF8)
+   ========================================================================== */
+
 .agent-shell.ant-layout {
   height: 100vh;
   min-height: 100vh;
   flex-direction: row;
-  background: #f7f8f6;
-  color: #1c2923;
+  background: var(--fm-canvas);
+  color: var(--fm-ink);
 }
+
 .agent-shell.ant-layout:has(.agent-shell__content.is-workspace) {
   height: 100dvh;
   min-height: 0;
 }
+
+/* Deep Pine Left Navigation Rail */
 .agent-shell__rail {
-  width: 64px;
-  flex: 0 0 64px;
+  width: 84px;
+  flex: 0 0 84px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: #fff;
-  border-right: 1px solid #e5eae6;
-  z-index: 2;
+  padding: 14px 6px 14px;
+  background: var(--fm-rail-bg);
+  border-right: 1px solid var(--fm-rail-border);
+  z-index: 20;
+  user-select: none;
 }
+
 .agent-shell__rail-mark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 0 14px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--fm-rail-border);
+  color: var(--fm-rail-ink-active);
+  text-decoration: none;
+  transition: opacity var(--fm-ease-fast);
+}
+
+.agent-shell__rail-mark:hover {
+  color: var(--fm-rail-ink-active);
+  opacity: 0.92;
+}
+
+.agent-shell__rail-emblem {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  margin: 12px 0 25px;
+  width: 34px;
+  height: 34px;
   border-radius: 10px;
-  background: #176b4d;
-  color: white;
-  font-size: 19px;
+  background: rgba(252, 251, 248, 0.12);
+  border: 1px solid rgba(252, 251, 248, 0.16);
+  color: #e7f1ea;
+}
+
+.agent-shell__rail-brand {
+  font-size: 11px;
   font-weight: 700;
-  text-decoration: none;
+  letter-spacing: 0.03em;
+  color: rgba(252, 251, 248, 0.9);
 }
-.agent-shell__rail-mark:hover {
-  color: white;
-}
+
 .agent-shell__nav {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
+
 .agent-shell__nav-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 72px;
+  min-height: 54px;
+  padding: 8px 3px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  color: var(--fm-rail-ink);
+  text-decoration: none;
+  transition:
+    background-color var(--fm-ease-fast),
+    color var(--fm-ease-fast),
+    border-color var(--fm-ease-fast);
+}
+
+.agent-shell__nav-link:hover {
+  color: var(--fm-rail-ink-active);
+  background: var(--fm-rail-hover);
+}
+
+.agent-shell__nav-link.is-active {
+  color: var(--fm-rail-ink-active);
+  background: var(--fm-rail-active);
+  border-color: var(--fm-rail-active-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.agent-shell__nav-label {
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-shell__nav-link.is-active .agent-shell__nav-label {
+  font-weight: 650;
+}
+
+/* Rail Footer: Real Account Identity & Quick Logout */
+.agent-shell__rail-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  width: 100%;
+  border-top: 1px solid var(--fm-rail-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-shell__rail-profile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+}
+
+.agent-shell__rail-avatar {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  color: #78877e;
-  font-size: 19px;
-  transition:
-    background 0.2s,
-    color 0.2s;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(231, 241, 234, 0.16);
+  border: 1px solid rgba(231, 241, 234, 0.25);
+  color: #fcfbf8;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
-.agent-shell__nav-link:hover,
-.agent-shell__nav-link.is-active {
-  color: #176b4d;
-  background: #eaf3ed;
+
+.agent-shell__rail-user {
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(252, 251, 248, 0.88);
+  line-height: 1.25;
 }
+
+.agent-shell__rail-role {
+  font-size: 9.5px;
+  color: rgba(252, 251, 248, 0.54);
+  line-height: 1.2;
+}
+
+.agent-shell__rail-action {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: rgba(252, 251, 248, 0.62);
+  cursor: pointer;
+  transition: background-color var(--fm-ease-fast), color var(--fm-ease-fast);
+}
+
+.agent-shell__rail-action:hover {
+  background: var(--fm-rail-hover);
+  color: #fcfbf8;
+}
+
+/* Main Content Area & Minimal Top Header */
 .agent-shell__main.ant-layout {
   min-width: 0;
   min-height: 0;
-  background: #f7f8f6;
+  background: var(--fm-canvas);
 }
+
 .agent-shell__header.ant-layout-header {
-  height: 56px;
-  min-height: 56px;
-  padding: 0 24px;
+  height: 58px;
+  min-height: 58px;
+  padding: 0 22px;
   line-height: normal;
-  background: #fff;
-  border-bottom: 1px solid #e5eae6;
+  background: var(--fm-surface);
+  border-bottom: 1px solid var(--fm-border);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 16px;
+  z-index: 15;
 }
+
 .agent-shell__header-left,
 .agent-shell__header-right {
   display: flex;
   align-items: center;
   min-width: 0;
 }
+
 .agent-shell__header-left {
-  gap: 14px;
+  gap: 8px;
 }
+
 .agent-shell__brand {
   white-space: nowrap;
-  color: #1c2923;
-  font-size: 17px;
+  color: var(--fm-ink);
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.02em;
+  transition: color var(--fm-ease-fast);
 }
+
 .agent-shell__brand:hover {
-  color: #176b4d;
+  color: var(--fm-success);
 }
+
 .agent-shell__brand span {
   margin-left: 8px;
-  color: #8a968e;
+  color: var(--fm-ink-muted);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 450;
   letter-spacing: 0;
 }
-.agent-shell__separator {
-  width: 1px;
-  height: 20px;
-  background: #e5eae6;
-}
+
 .agent-shell__farm-select {
-  min-width: 145px;
+  min-width: 138px;
 }
-.agent-shell__farm-select .ant-select-selector {
-  border: 0 !important;
+
+.agent-shell__farm-select .ant-select-selector,
+.agent-shell__field-select .ant-select-selector {
+  border: 1px solid transparent !important;
   box-shadow: none !important;
-  background: #f5f8f5 !important;
-  border-radius: 8px !important;
+  background: transparent !important;
+  border-radius: 9px !important;
+  font-weight: 600;
+  color: var(--fm-ink) !important;
+  padding-inline: 8px !important;
+  transition: background-color var(--fm-ease-fast), border-color var(--fm-ease-fast);
+}
+
+.agent-shell__farm-select:hover .ant-select-selector,
+.agent-shell__field-select:hover .ant-select-selector,
+.agent-shell__farm-select.ant-select-focused .ant-select-selector,
+.agent-shell__field-select.ant-select-focused .ant-select-selector {
+  background: var(--fm-surface-subtle) !important;
+  border-color: var(--fm-border) !important;
+}
+
+.agent-shell__farm-select .ant-select-selection-item,
+.agent-shell__field-select .ant-select-selection-item {
+  color: var(--fm-ink);
+  font-size: 14px;
+}
+
+.agent-shell__field-select .ant-select-selection-placeholder {
+  color: var(--fm-ink-secondary);
   font-weight: 500;
 }
-.agent-shell__field {
-  padding: 5px 9px;
-  color: #66776c;
-  background: #f5f8f5;
-  border-radius: 7px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.agent-shell__weather,
-.agent-shell__date {
-  color: #738178;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.agent-shell__weather .anticon,
-.agent-shell__date .anticon {
-  margin-right: 4px;
-  color: #8b9b90;
-}
-.agent-shell__user.ant-btn {
-  display: flex;
+
+/* Unified Weather + Date Status Capsule */
+.agent-shell__status-capsule {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 0 4px;
-  color: #35473c;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-canvas);
+  border: 1px solid var(--fm-border);
+  color: var(--fm-ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
 }
-.agent-shell__user .ant-avatar {
-  background: #e9f2eb;
-  color: #176b4d;
+
+.agent-shell__weather {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fm-ink);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
+
+.agent-shell__live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fm-success);
+  box-shadow: 0 0 0 3px rgba(61, 122, 82, 0.16);
+  flex: none;
+}
+
+.agent-shell__capsule-sep {
+  color: var(--fm-border-hover);
+  user-select: none;
+}
+
+.agent-shell__date {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fm-ink-secondary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agent-shell__date svg {
+  color: var(--fm-ink-muted);
+  flex: none;
+}
+
+/* Account Menu Pill */
+.agent-shell__user.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 3px 10px 3px 4px;
+  border-radius: var(--fm-radius-pill);
+  border: 1px solid var(--fm-border);
+  background: var(--fm-surface);
+  color: var(--fm-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color var(--fm-ease-fast), border-color var(--fm-ease-fast);
+}
+
+.agent-shell__user.ant-btn:hover {
+  background: var(--fm-surface-subtle) !important;
+  border-color: var(--fm-border-hover) !important;
+  color: var(--fm-ink) !important;
+}
+
+.agent-shell__user-avatar {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--fm-pine);
+  color: var(--fm-pine-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.agent-shell__user-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Content Area */
 .agent-shell__content.ant-layout-content {
   min-height: 0;
+  margin: 0;
   overflow: auto;
+  background: var(--fm-canvas);
 }
+
 .agent-shell__content.is-workspace {
   padding: 0;
   overflow: hidden;
 }
-@media (max-width: 1000px) {
+
+@media (max-width: 1060px) {
   .agent-shell__brand span,
-  .agent-shell__weather span,
-  .agent-shell__date,
-  .agent-shell__field {
+  .agent-shell__weather,
+  .agent-shell__capsule-sep {
     display: none;
   }
 }
-@media (max-width: 600px) {
+
+@media (max-width: 680px) {
   .agent-shell__header.ant-layout-header {
     padding: 0 12px;
+    gap: 8px;
   }
   .agent-shell__header-left {
-    gap: 8px;
+    gap: 4px;
   }
   .agent-shell__brand {
     font-size: 15px;
   }
   .agent-shell__farm-select {
-    min-width: 110px;
-    max-width: 125px;
+    min-width: 105px;
+    max-width: 126px;
   }
-  .agent-shell__weather,
-  .agent-shell__user span:not(.ant-avatar):not(.anticon) {
+  .agent-shell__user-name {
     display: none;
   }
+  .agent-shell__user.ant-btn {
+    padding: 3px;
+  }
 }
 
-
-/* ===== Global Shell Dark Mode Harmonization (AntD 6 + FarMap Forest Slate) ===== */
-[data-theme="dark"] .agent-shell,
-[data-theme="dark"] .agent-shell__main {
-  background: #0c1411;
-  color: #e8f1ec;
-}
-[data-theme="dark"] .agent-shell__rail,
-[data-theme="dark"] .agent-shell__topbar {
-  background: #101b16;
-  border-color: #22372e;
-  color: #e8f1ec;
-}
-[data-theme="dark"] .agent-shell__rail-mark {
-  background: #237453;
-}
-[data-theme="dark"] .agent-shell__brand,
-[data-theme="dark"] .agent-shell__brand-copy strong,
-[data-theme="dark"] .agent-shell__brand-title {
-  color: #eef7f2;
-}
-[data-theme="dark"] .agent-shell__brand:hover {
-  color: #7ee0b2;
-}
-[data-theme="dark"] .agent-shell__brand span,
-[data-theme="dark"] .agent-shell__brand-copy span {
-  color: #93ada0;
-}
-[data-theme="dark"] .agent-shell__separator {
-  background: #23382f;
-}
-[data-theme="dark"] .agent-shell__field {
-  background: #16251f;
-  color: #b4cbbd;
-}
-[data-theme="dark"] .agent-shell__weather,
-[data-theme="dark"] .agent-shell__date {
-  color: #a9c2b4;
-  font-variant-numeric: tabular-nums;
-}
+/* Dark Theme Shell Refinements */
 [data-theme="dark"] .agent-shell__header.ant-layout-header {
-  background: #101b16 !important;
-  border-bottom-color: #22372e !important;
-  color: #e8f1ec !important;
+  background: var(--fm-surface) !important;
+  border-bottom-color: var(--fm-border) !important;
+  color: var(--fm-ink) !important;
 }
-[data-theme="dark"] .agent-shell__header-left strong,
-[data-theme="dark"] .agent-shell__header-right,
-[data-theme="dark"] .agent-shell__header .ant-btn {
-  color: #dcebe3;
-}
-[data-theme="dark"] .agent-shell__nav-link,
-[data-theme="dark"] .agent-shell__nav-item {
-  color: #93ada0 !important;
-}
-[data-theme="dark"] .agent-shell__nav-link:hover {
-  background: #192c24 !important;
-  color: #eaf4ee !important;
-}
-[data-theme="dark"] .agent-shell__nav-link.is-active,
-[data-theme="dark"] .agent-shell__nav-item.is-active {
-  background: #1c392d !important;
-  color: #6ad1a2 !important;
-}
-/* Ant Design 6 Select root & inner content in dark header */
-[data-theme="dark"] .agent-shell__header .ant-select,
-[data-theme="dark"] .agent-shell__header .ant-select-outlined,
-[data-theme="dark"] .agent-shell__header .ant-select .ant-select-selector,
-[data-theme="dark"] .agent-shell__header .ant-select-single .ant-select-selector {
-  --ant-select-background-color: #16251f;
-  --ant-select-border-color: #2a4439;
-  --ant-select-color: #e8f1ec;
-  --ant-select-affix-color: #93ada0;
-  background-color: #16251f !important;
-  border-color: #2a4439 !important;
-  color: #e8f1ec !important;
-}
-[data-theme="dark"] .agent-shell__header .ant-select:hover,
-[data-theme="dark"] .agent-shell__header .ant-select-focused {
-  --ant-select-background-color: #1a2d25;
-  --ant-select-border-color: #3f9972;
-  border-color: #3f9972 !important;
-}
-[data-theme="dark"] .agent-shell__header .ant-select-content,
+
+[data-theme="dark"] .agent-shell__header .ant-select-selector,
 [data-theme="dark"] .agent-shell__header .ant-select-selection-item,
-[data-theme="dark"] .agent-shell__header .ant-select-content-value {
-  color: #e8f1ec !important;
-}
-[data-theme="dark"] .agent-shell__header .ant-select-placeholder,
-[data-theme="dark"] .agent-shell__header .ant-select-selection-placeholder {
-  color: #9eb6a9 !important;
-}
 [data-theme="dark"] .agent-shell__header .ant-select-arrow,
-[data-theme="dark"] .agent-shell__header .ant-select-suffix,
 [data-theme="dark"] .agent-shell__header .ant-select-clear {
-  color: #93ada0 !important;
-  background: transparent !important;
+  color: var(--fm-ink) !important;
 }
-/* Ant Design Select & User Menu Popups when dark mode is active */
+
+[data-theme="dark"] .agent-shell__status-capsule {
+  background: var(--fm-surface-elevated);
+  border-color: var(--fm-border);
+}
+
+[data-theme="dark"] .agent-shell__date-picker input {
+  color: var(--fm-ink);
+}
+
 [data-theme="dark"] .ant-select-dropdown,
 [data-theme="dark"] .ant-dropdown .ant-dropdown-menu {
-  background-color: #13201b !important;
-  border: 1px solid #273e34;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  background: var(--fm-surface) !important;
+  border-color: var(--fm-border) !important;
 }
+
 [data-theme="dark"] .ant-select-dropdown .ant-select-item,
 [data-theme="dark"] .ant-dropdown .ant-dropdown-menu-item {
-  color: #dcebe3 !important;
+  color: var(--fm-ink) !important;
 }
+
 [data-theme="dark"] .ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled),
 [data-theme="dark"] .ant-dropdown .ant-dropdown-menu-item:hover {
-  background-color: #1d3129 !important;
+  background: var(--fm-surface-hover) !important;
 }
+
 [data-theme="dark"] .ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
-  background-color: #214033 !important;
-  color: #8af0bf !important;
-  font-weight: 600;
-}
-[data-theme="dark"] .agent-shell__user.ant-btn,
-[data-theme="dark"] .agent-shell__account {
-  background: #16251f !important;
-  border: 1px solid #284237 !important;
-  border-radius: 999px;
-  padding: 2px 10px 2px 4px;
-  color: #e8f1ec !important;
-}
-[data-theme="dark"] .agent-shell__user.ant-btn:hover {
-  background: #1d3129 !important;
-  border-color: #3f9972 !important;
-}
-[data-theme="dark"] .agent-shell__user .ant-avatar,
-[data-theme="dark"] .agent-shell__login-entry .ant-avatar {
-  background: #1e3b2f !important;
-  color: #7ee0b2 !important;
+  background: var(--fm-success-soft) !important;
+  color: var(--fm-success-ink) !important;
 }

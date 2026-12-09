@@ -254,12 +254,12 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
               {meta.label}
             </span>
             {overlayScope === "USER_OVERLAY" && (
-              <span className="kc-inspector-category" style={{ color: "#6d28d9", background: "#f3e8ff" }}>
+              <span className="kc-inspector-category" style={{ color: "#473C8B", background: "#F2F0FA" }}>
                 个人文档叠加节点
               </span>
             )}
             {overlayScope === "SYSTEM_WITH_OVERLAY" && (
-              <span className="kc-inspector-category" style={{ color: "#5b21b6", background: "#ede9fe" }}>
+              <span className="kc-inspector-category" style={{ color: "#473C8B", background: "#F2F0FA" }}>
                 系统基座 + 个人补充
               </span>
             )}
@@ -309,7 +309,7 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
         <section className="kc-inspector-section">
           <div className="kc-section-title">
             <h3>我的农事文档叠加补充</h3>
-            <span className="kc-soft-badge" style={{ background: "#f3e8ff", color: "#6d28d9" }}>
+            <span className="kc-soft-badge" style={{ background: "#F2F0FA", color: "#473C8B" }}>
               {unifiedOverlayDocCount} 篇个人文档
             </span>
           </div>
@@ -322,13 +322,13 @@ export function KnowledgeEntityInspector({ node, graph, onSelectNode, onAsk }: P
             <p
               className="kc-inspector-summary-text"
               style={{
-                background: "#faf5ff",
-                border: "1px solid #e9d5ff",
-                borderRadius: 8,
-                padding: "8px 10px",
+                background: "#F2F0FA",
+                border: "1px solid #CEC7EB",
+                borderRadius: 10,
+                padding: "9px 11px",
                 marginBottom: 10,
                 fontSize: 12.5,
-                color: "#3b0764",
+                color: "#473C8B",
               }}
             >
               {highlightTerm(cleanOverlayExcerpt, label)}

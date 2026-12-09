@@ -1,21 +1,21 @@
 .farmap-weather {
-  --fw-green: #176b4d;
-  --fw-ink: #263b30;
-  --fw-muted: #617468;
-  --fw-line: rgba(23, 107, 77, .11);
+  --fw-green: var(--fm-success, #3d7a52);
+  --fw-ink: var(--fm-ink, #1e2a24);
+  --fw-muted: var(--fm-ink-muted, #7d7a72);
+  --fw-line: var(--fm-border, #e6e2d8);
   position: relative;
   display: grid;
   gap: 12px;
   min-width: 0;
-  padding: 14px;
+  padding: 15px;
   overflow: hidden;
-  border: 1px solid #e0e9e2;
+  border: 1px solid var(--fm-border, #e6e2d8);
   border-radius: 14px;
   background:
-    radial-gradient(120% 95% at 95% -10%, rgba(226, 177, 80, .15), transparent 44%),
-    linear-gradient(145deg, #fbfdfb 0%, #f3f8f4 100%);
+    radial-gradient(120% 95% at 95% -10%, rgba(212, 155, 66, 0.14), transparent 44%),
+    linear-gradient(145deg, var(--fm-surface, #fcfbf8) 0%, var(--fm-canvas, #f6f4ef) 100%);
   color: var(--fw-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   font-size: 13px;
   line-height: 1.45;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Avatar, Button, Dropdown, Flex, Layout as AntLayout, Select, Tooltip } from "antd";
-import { CalendarOutlined, CloudOutlined, LogoutOutlined, MessageOutlined, UserOutlined } from "@ant-design/icons";
+import { LogoutOutlined, UserOutlined } from "@ant-design/icons";
+import { Calendar, LogOut, MessageSquare, Sprout } from "lucide-react";
 import { NavLink, Outlet, useLoaderData, useLocation, useNavigate, useRevalidator } from "react-router";
 import { loadCurrentWeather } from "@/features/agricultural/context";
 import { clearCopilotConversation } from "@/features/copilot/service";
@@ -23,6 +24,21 @@ const farmStorageKey = "farmap.selected-farm-id";
 const localOnlyKeys = ["user", "token", "accessToken", "farm", farmStorageKey];
 type FarmField = { fieldId: string; name: string; crop?: string; area?: number; growthStage?: string };
 export type SessionLoaderResult = { checkedToken: string; isExpired: boolean };
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: "管理员",
+  expert: "农艺专家",
+  user: "果园成员",
+  viewer: "只读访客",
+  guest: "访客",
+};
+
+function userInitials(name?: string): string {
+  const clean = (name || "").trim();
+  if (!clean) return "FM";
+  if (/^[a-zA-Z0-9._-]+$/.test(clean)) return clean.slice(0, 2).toUpperCase();
+  return clean.slice(0, 1);
+}
 
 export async function loadWorkspaceSession(): Promise<SessionLoaderResult> {
   const checkedToken = permanence.token.useToken();
@@ -155,23 +171,61 @@ export default function Layout() {
   const inWorkspace = location.pathname === "/workspace";
   const routeRoot = location.pathname.split("/")[1];
   const activeKey = ["workspace", "planning", "diagnosis", "analysis"].includes(routeRoot) ? "agent" : routeRoot === "admin" ? "settings" : routeRoot;
+  const rawWeatherBrief = context.currentWeather
+    ? [
+        context.currentWeather.summary && context.currentWeather.summary !== "暂无气象观测"
+          ? context.currentWeather.summary
+          : undefined,
+        context.currentWeather.temperature && context.currentWeather.temperature !== "—"
+          ? context.currentWeather.temperature
+          : undefined,
+      ].filter(Boolean).join(" ")
+    : "";
+  const weatherBrief = rawWeatherBrief && rawWeatherBrief !== "—" ? rawWeatherBrief : "";
 
   return <AntLayout className={`farmap-shell agent-shell${signedIn ? " has-account" : ""}`}>
     {signedIn && <aside className="agent-shell__rail" aria-label="主导航">
-      <NavLink to="/workspace" className="agent-shell__rail-mark" aria-label="FarMap 工作台">F</NavLink>
+      <NavLink to="/workspace" className="agent-shell__rail-mark" aria-label="FarMap 工作台">
+        <span className="agent-shell__rail-emblem" aria-hidden="true">
+          <Sprout size={19} strokeWidth={1.85} />
+        </span>
+        <span className="agent-shell__rail-brand">FarMap</span>
+      </NavLink>
       <nav className="agent-shell__nav">{nav.map((item) => {
         const Icon = item.icon;
-        return <Tooltip key={item.key} title={item.label} placement="right"><NavLink to={item.path} aria-label={item.label}
-          className={`agent-shell__nav-link ${activeKey === item.key || (item.key === "agent" && inWorkspace) ? "is-active" : ""}`}><Icon /></NavLink></Tooltip>;
+        const isActive = activeKey === item.key || (item.key === "agent" && inWorkspace);
+        return <Tooltip key={item.key} title={item.label} placement="right">
+          <NavLink to={item.path} aria-label={item.label}
+            className={`agent-shell__nav-link${isActive ? " is-active" : ""}`}>
+            <Icon size={18} strokeWidth={1.75} />
+            <span className="agent-shell__nav-label">{item.shortLabel ?? item.label}</span>
+          </NavLink>
+        </Tooltip>;
       })}</nav>
+      <div className="agent-shell__rail-footer">
+        <div className="agent-shell__rail-profile" title={`${username || ""}（${ROLE_LABELS[role]}）`}>
+          <span className="agent-shell__rail-avatar" aria-hidden="true">{userInitials(username)}</span>
+          <span className="agent-shell__rail-user">{username}</span>
+          <small className="agent-shell__rail-role">{ROLE_LABELS[role]}</small>
+        </div>
+        <Tooltip title="退出登录" placement="right">
+          <button type="button" className="agent-shell__rail-action" aria-label="快捷退出登录" onClick={signOut}>
+            <LogOut size={16} strokeWidth={1.75} />
+          </button>
+        </Tooltip>
+      </div>
     </aside>}
     <AntLayout className="farmap-main agent-shell__main">
       <Header className="farmap-header agent-shell__header">
         <div className="agent-shell__header-left">
-          <NavLink to="/workspace" className="agent-shell__brand">FarMap <span>农事智能工作台</span></NavLink>
+          <NavLink to="/workspace" className="agent-shell__brand">
+            FarMap{!signedIn && <span>农事智能工作台</span>}
+          </NavLink>
           {signedIn && <div className="agent-shell__scope" aria-label="共享农场上下文">
+            <span className="agent-shell__scope-dot" aria-hidden="true">·</span>
             <Select aria-label="当前农场" className="agent-shell__farm-select" value={farmId} placeholder="暂无农场"
               options={farms.map(({ id, name }) => ({ value: id, label: name }))} onChange={chooseFarm} />
+            <span className="agent-shell__scope-dot" aria-hidden="true">·</span>
             <Select aria-label="当前地块" className="agent-shell__field-select" placeholder="全部地块" allowClear
               value={context.currentField?.id}
               options={fields.length > 0
@@ -183,20 +237,35 @@ export default function Layout() {
             {context.currentCrop?.name && <span className="agent-shell__scope-label">{context.currentCrop.name}</span>}
           </div>}
         </div>
-        <Flex align="center" gap={12} className="agent-shell__header-right">
-          {signedIn && context.currentWeather && <span className="agent-shell__weather"><CloudOutlined /> {context.currentWeather.temperature}</span>}
-          {signedIn ? <label className="agent-shell__date agent-shell__date-picker"><CalendarOutlined />
-            <input type="date" aria-label="参考日期" value={referenceDate}
-              onChange={(event) => setContext({ referenceDate: event.target.value || today })} />
-          </label> : <span className="agent-shell__date"><CalendarOutlined /> {formatCurrentLocalDate(date)}</span>}
-          {signedIn && !inWorkspace && <Button className="agent-shell__takeover" aria-label="让 Agent 接管当前上下文" icon={<MessageOutlined />}
+        <Flex align="center" gap={10} className="agent-shell__header-right">
+          <div className="agent-shell__status-capsule">
+            {signedIn && weatherBrief && <span className="agent-shell__weather" title={context.currentWeather?.precipitation || undefined}>
+              <i className="agent-shell__live-dot" aria-hidden="true" />
+              <span>{weatherBrief}</span>
+            </span>}
+            {signedIn && weatherBrief && <span className="agent-shell__capsule-sep" aria-hidden="true">·</span>}
+            {signedIn ? <label className="agent-shell__date agent-shell__date-picker">
+              <Calendar size={13} strokeWidth={1.8} aria-hidden="true" />
+              <input type="date" aria-label="参考日期" value={referenceDate}
+                onChange={(event) => setContext({ referenceDate: event.target.value || today })} />
+            </label> : <span className="agent-shell__date">
+              <Calendar size={13} strokeWidth={1.8} aria-hidden="true" /> {formatCurrentLocalDate(date)}
+            </span>}
+          </div>
+          {signedIn && !inWorkspace && <Button className="agent-shell__takeover" aria-label="让 Agent 接管当前上下文"
+            icon={<MessageSquare size={14} strokeWidth={1.8} />}
             onClick={() => useCopilotStore.getState().open()}><span className="agent-shell__takeover-text">询问 Agent</span></Button>}
           <ProactiveReminderHost signedIn={signedIn} />
           {signedIn ? <Dropdown trigger={["click"]} menu={{ items: [
-            { key: "user", label: username, disabled: true },
+            { key: "user", label: `${username}（${ROLE_LABELS[role]}）`, disabled: true },
             { key: "logout", icon: <LogoutOutlined />, label: "退出登录", onClick: signOut },
-          ] }}><Button type="text" aria-label="账号菜单" className="agent-shell__user"><Avatar size={30} icon={<UserOutlined />} /><span>{username}</span></Button></Dropdown>
-            : <Button type="text" className="agent-shell__login-entry" aria-label="登录" onClick={session.openLogin}><Avatar size={30} icon={<UserOutlined />} />登录</Button>}
+          ] }}><Button type="text" aria-label="账号菜单" className="agent-shell__user">
+            <span className="agent-shell__user-avatar" aria-hidden="true">{userInitials(username)}</span>
+            <span className="agent-shell__user-name">{username}</span>
+          </Button></Dropdown>
+            : <Button type="text" className="agent-shell__login-entry" aria-label="登录" onClick={session.openLogin}>
+              <Avatar size={28} icon={<UserOutlined />} />登录
+            </Button>}
         </Flex>
       </Header>
       <Content className={`farmap-content agent-shell__content ${inWorkspace ? "is-workspace" : ""}`}>

@@ -1,40 +1,35 @@
 @import "tailwindcss";
 
 :root {
-  --background-color: #e8eaec;
-  --background-color-radial: #b8bdc0;
+  --background-color: #f6f4ef;
+  --background-color-radial: #efece4;
 
-  --font-color: #2a3043;
-  --gray-font: #434650;
-  --light-font: #8f929a;
+  --font-color: #1e2a24;
+  --gray-font: #4a554e;
+  --light-font: #7d7a72;
 
-  --light-box: #ffffff;
-  --gray-box: #e4e8ec;
-  --dark-box: #272f43;
+  --light-box: #fcfbf8;
+  --gray-box: #f2efe8;
+  --dark-box: #152820;
 
-  --primary: #2e66e1;
-  --success: #58aa65;
-  --warning: #eaa052;
-  --danger: #de3030;
+  --primary: #152820;
+  --success: #3d7a52;
+  --warning: #d49b42;
+  --danger: #c86d3b;
 
-  --primary-shadow: #849fd7;
+  --primary-shadow: rgba(21, 40, 32, 0.14);
 
   --title-font-size: 1.2rem;
   --title-icon-size: 1.4rem;
 
-  --box-border-radius: 1rem;
+  --box-border-radius: 14px;
 }
 
 body {
-  font-family: "Noto Sans SC", sans-serif;
+  font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   margin: 0;
-  background: radial-gradient(
-      circle at left top,
-      var(--background-color) 20%,
-      var(--background-color-radial) 100%
-    )
-    no-repeat fixed;
-  color: var(--font-color);
+  background: var(--fm-canvas, #f6f4ef);
+  color: var(--fm-ink, #1e2a24);
 }
 
 a {

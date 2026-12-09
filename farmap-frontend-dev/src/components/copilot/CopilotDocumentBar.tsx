@@ -137,7 +137,7 @@ export function CopilotDocumentCapsules({
         return (
           <div key={item.tempId} className="farmap-doc-capsule is-uploading">
             <div className="farmap-doc-capsule__head">
-              <UploadCloud size={14} aria-hidden="true" color={item.error ? "#dc2626" : "#176b4d"} />
+              <UploadCloud size={14} aria-hidden="true" color={item.error ? "#c86d3b" : "#3d7a52"} />
               <span className="farmap-doc-capsule__name" title={item.file.name}>
                 {item.file.name}
               </span>
@@ -147,10 +147,10 @@ export function CopilotDocumentCapsules({
               </Tag>
             </div>
             {!item.error && (
-              <Progress percent={p.percent} size="small" showInfo={false} strokeColor="#176b4d" style={{ margin: "2px 0" }} />
+              <Progress percent={p.percent} size="small" showInfo={false} strokeColor="#3d7a52" style={{ margin: "2px 0" }} />
             )}
             <div className="farmap-doc-capsule__meta">
-              <span className="farmap-doc-capsule__status" style={item.error ? { color: "#dc2626" } : undefined}>
+              <span className="farmap-doc-capsule__status" style={item.error ? { color: "#b55427" } : undefined}>
                 {item.error ? <AlertTriangle size={12} /> : <Loader2 size={12} className="farmap-spin" />}
                 <span>{statusText}</span>
               </span>

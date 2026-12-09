@@ -1,10 +1,10 @@
 .farmap-ops-view {
-  --fov-green: #176b4d;
-  --fov-green-dark: #23543e;
-  --fov-ink: #1c2923;
-  --fov-muted: #637068;
-  --fov-border: #e1e8e1;
-  --fov-soft: #f6f8f4;
+  --fov-green: var(--fm-pine, #152820);
+  --fov-green-dark: var(--fm-ink, #1e2a24);
+  --fov-ink: var(--fm-ink, #1e2a24);
+  --fov-muted: var(--fm-ink-muted, #7d7a72);
+  --fov-border: var(--fm-border, #e6e2d8);
+  --fov-soft: var(--fm-canvas, #f6f4ef);
   display: grid;
   gap: 14px;
   color: var(--fov-ink);
@@ -19,45 +19,48 @@
 }
 .farmap-ops-view button {
   min-height: 34px;
-  padding: 5px 11px;
-  color: var(--fov-green-dark);
-  background: #fff;
-  border: 1px solid #d7e2d8;
-  border-radius: 8px;
+  padding: 5px 12px;
+  color: var(--fm-ink, #1e2a24);
+  background: var(--fm-surface, #fcfbf8);
+  border: 1px solid var(--fm-border-strong, #dfdbd2);
+  border-radius: 10px;
   cursor: pointer;
+  transition: background-color var(--fm-ease-fast, 140ms ease-out), border-color var(--fm-ease-fast, 140ms ease-out);
 }
 .farmap-ops-view button:hover:not(:disabled) {
-  background: #eff5ef;
+  background: var(--fm-surface-subtle, #f2efe8);
+  border-color: var(--fm-border-hover, #b8b2a6);
 }
 .farmap-ops-view button:focus-visible,
 .farmap-ops-view input:focus-visible,
 .farmap-ops-view select:focus-visible,
 .farmap-ops-view summary:focus-visible {
-  outline: 2px solid #a9cdb7;
+  outline: 2px solid var(--fm-success, #3d7a52);
   outline-offset: 2px;
 }
 .farmap-ops-view button:disabled {
-  opacity: .58;
+  opacity: .55;
   cursor: not-allowed;
 }
 .farmap-ops-view button.farmap-ops-view__primary {
-  color: #fff;
-  background: var(--fov-green);
-  border-color: var(--fov-green);
+  color: var(--fm-pine-ink, #fcfbf8);
+  background: var(--fm-pine, #152820);
+  border-color: var(--fm-pine, #152820);
 }
 .farmap-ops-view button.farmap-ops-view__primary:hover:not(:disabled) {
-  background: #125a40;
+  background: var(--fm-pine-hover, #1f3b2f);
+  border-color: var(--fm-pine-hover, #1f3b2f);
 }
 .farmap-ops-view input,
 .farmap-ops-view select {
   width: 100%;
   min-width: 0;
   min-height: 34px;
-  padding: 6px 8px;
-  color: #203228;
-  background: #fff;
-  border: 1px solid #d9e3da;
-  border-radius: 7px;
+  padding: 6px 10px;
+  color: var(--fm-ink, #1e2a24);
+  background: var(--fm-surface-elevated, #ffffff);
+  border: 1px solid var(--fm-border-input, #e2ddd2);
+  border-radius: 10px;
 }
 .farmap-ops-view__header {
   display: flex;
@@ -94,16 +97,16 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(120px, 1fr)) auto;
   align-items: end;
-  gap: 9px;
-  padding: 10px;
-  border: 1px solid var(--fov-border);
-  border-radius: 10px;
-  background: #fafcf9;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--fm-border, #e6e2d8);
+  border-radius: 12px;
+  background: var(--fm-canvas, #f6f4ef);
 }
 .farmap-ops-view__filters label {
   display: grid;
   gap: 4px;
-  color: #425648;
+  color: var(--fm-ink-secondary, #4a554e);
   font-size: 12px;
   font-weight: 600;
 }
@@ -116,15 +119,15 @@
 .farmap-ops-view__totals {
   display: grid;
   grid-template-columns: repeat(4, minmax(92px, 1fr));
-  gap: 8px;
+  gap: 10px;
   margin: 0;
 }
 .farmap-ops-view__totals > div {
   min-width: 0;
-  padding: 9px 11px;
-  border: 1px solid var(--fov-border);
-  border-radius: 10px;
-  background: #fff;
+  padding: 11px 13px;
+  border: 1px solid var(--fm-border, #e6e2d8);
+  border-radius: 12px;
+  background: var(--fm-surface, #fcfbf8);
 }
 .farmap-ops-view__totals dt {
   color: var(--fov-muted);
@@ -284,32 +287,31 @@
 .farmap-ops-view__task {
   display: grid;
   gap: 0;
-  padding: 12px 13px;
-  border: 1px solid var(--fov-border);
-  border-left: 3px solid #c8d6cb;
-  border-radius: 11px;
-  background: #fff;
-  box-shadow: 0 1px 0 rgba(28, 41, 35, .03);
-  transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease;
+  padding: 13px 14px;
+  border: 1px solid var(--fm-border, #e6e2d8);
+  border-left: 3px solid var(--fm-border-hover, #b8b2a6);
+  border-radius: 12px;
+  background: var(--fm-surface, #fcfbf8);
+  box-shadow: var(--fm-shadow-subtle, 0 2px 8px rgba(21, 40, 32, 0.04));
+  transition: border-color var(--fm-ease-fast, 140ms ease-out), background-color var(--fm-ease-fast, 140ms ease-out), box-shadow var(--fm-ease-fast, 140ms ease-out);
 }
 .farmap-ops-view__task:hover {
-  border-color: #c7d8cb;
-  box-shadow: 0 4px 12px rgba(28, 41, 35, .055);
+  border-color: var(--fm-border-hover, #b8b2a6);
+  background: var(--fm-surface-hover, #f8f6f1);
 }
 .farmap-ops-view__task[data-status="IN_PROGRESS"] {
-  border-left-color: #3f8763;
+  border-left-color: var(--fm-warning, #d49b42);
 }
 .farmap-ops-view__task[data-status="COMPLETED"] {
-  border-left-color: #5c8094;
+  border-left-color: var(--fm-success, #3d7a52);
 }
 .farmap-ops-view__task.is-selected,
 .farmap-ops-view__task.is-batch-selected {
-  background: #f7faf6;
-  border-color: #bdd5c4;
+  background: var(--fm-success-soft-alt, #ebf4ee);
+  border-color: var(--fm-success-border, #b8d8c2);
 }
 .farmap-ops-view__task.is-selected {
-  border-left-color: var(--fov-green);
-  box-shadow: 0 0 0 1px rgba(23, 107, 77, .08), 0 4px 12px rgba(28, 41, 35, .05);
+  border-left-color: var(--fm-success, #3d7a52);
 }
 .farmap-ops-view__task-top {
   display: flex;

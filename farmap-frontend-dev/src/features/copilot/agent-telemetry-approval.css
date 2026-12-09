@@ -4,23 +4,23 @@
    ========================================================================== */
 
 :root {
-  --fm-telemetry-forest: #143328;
-  --fm-telemetry-emerald: #2e7d5b;
-  --fm-telemetry-emerald-soft: #e9f4ee;
-  --fm-telemetry-surface: #f6f8f6;
-  --fm-telemetry-surface-hover: #edf2ee;
-  --fm-telemetry-card-bg: #ffffff;
-  --fm-telemetry-border: #dbe4de;
-  --fm-telemetry-border-strong: #c2d4c9;
-  --fm-telemetry-text: #143328;
-  --fm-telemetry-text-secondary: #4a6357;
-  --fm-telemetry-text-muted: #5f756a;
-  --fm-telemetry-warn-bg: #fdf6e9;
-  --fm-telemetry-warn-border: #edd5a5;
-  --fm-telemetry-warn-text: #8c5a12;
-  --fm-telemetry-danger-bg: #fdf1f0;
-  --fm-telemetry-danger-border: #efc7c3;
-  --fm-telemetry-danger-text: #a6342a;
+  --fm-telemetry-forest: var(--fm-pine, #152820);
+  --fm-telemetry-emerald: var(--fm-success, #3d7a52);
+  --fm-telemetry-emerald-soft: var(--fm-success-soft, #e7f1ea);
+  --fm-telemetry-surface: var(--fm-canvas, #f6f4ef);
+  --fm-telemetry-surface-hover: var(--fm-surface-subtle, #f2efe8);
+  --fm-telemetry-card-bg: var(--fm-surface, #fcfbf8);
+  --fm-telemetry-border: var(--fm-border, #e6e2d8);
+  --fm-telemetry-border-strong: var(--fm-border-strong, #dfdbd2);
+  --fm-telemetry-text: var(--fm-ink, #1e2a24);
+  --fm-telemetry-text-secondary: var(--fm-ink-secondary, #4a554e);
+  --fm-telemetry-text-muted: var(--fm-ink-muted, #7d7a72);
+  --fm-telemetry-warn-bg: var(--fm-warning-soft, #fdf5e8);
+  --fm-telemetry-warn-border: var(--fm-warning-border, #e7c896);
+  --fm-telemetry-warn-text: var(--fm-warning-ink, #9a5d18);
+  --fm-telemetry-danger-bg: var(--fm-danger-soft-alt, #fdf6f1);
+  --fm-telemetry-danger-border: var(--fm-danger-border, #e8c5b5);
+  --fm-telemetry-danger-text: var(--fm-danger-ink, #b55427);
 }
 
 [data-theme="dark"] {

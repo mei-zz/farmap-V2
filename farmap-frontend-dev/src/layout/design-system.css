@@ -1,42 +1,190 @@
-:root {
-  --fm-bg: #f7f8f6;
-  --fm-surface: #ffffff;
-  --fm-green: #176b4d;
-  --fm-ink: #26352d;
-  --fm-muted: #829087;
-  --fm-line: #e5eae6;
-  --fm-muted-readable: #606e64;
-  --fm-space: 24px;
-  --fm-radius-card: 12px;
-  --fm-radius-container: 16px;
+/* Global Shell Utility & Responsive Layout Overrides — Botanical Precision */
+
+.agent-shell__login-description {
+  color: var(--fm-ink-secondary);
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  line-height: 1.6;
 }
 
-.agent-shell__login-description { color: var(--fm-muted-readable); margin: 0 0 16px; }
-.agent-shell__login-error { margin-bottom: 14px; }
-.agent-shell__nav-link:focus-visible, .agent-shell__rail-mark:focus-visible { outline: 2px solid var(--fm-green); outline-offset: 3px; }
-.agent-shell__scope { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.agent-shell__scope select { min-width: 100px; }
-.agent-shell__scope-label { color: var(--fm-muted-readable); white-space: nowrap; font-size: 12px; }
-.agent-shell__field-select { width: 130px; }
-.agent-shell__date-picker input { border: 0; color: var(--fm-ink); background: transparent; font: inherit; }
-.agent-shell__login-entry { display: inline-flex; align-items: center; gap: 8px; }
-.agent-shell__login-entry .ant-avatar { color: var(--fm-green); background: #e9f2eb; }
-.agent-shell .agent-shell__takeover.ant-btn { border-radius: 8px; color: var(--fm-green); border-color: var(--fm-line); }
+.agent-shell__login-error {
+  margin-bottom: 14px;
+}
 
-@media (max-width: 760px) {
-  .agent-shell__scope-label, .agent-shell__takeover-text { display: none; }
-  .agent-shell__scope { gap: 4px; }
+.agent-shell__nav-link:focus-visible,
+.agent-shell__rail-mark:focus-visible,
+.agent-shell__rail-action:focus-visible {
+  outline: 2px solid var(--fm-success);
+  outline-offset: 2px;
+}
+
+.agent-shell__scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-shell__scope-dot {
+  color: var(--fm-ink-disabled);
+  font-weight: 600;
+  user-select: none;
+}
+
+.agent-shell__scope select {
+  min-width: 100px;
+}
+
+.agent-shell__scope-label {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-success-soft);
+  color: var(--fm-success-ink);
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.agent-shell__field-select {
+  width: 136px;
+}
+
+.agent-shell__date-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.agent-shell__date-picker input {
+  border: 0;
+  color: var(--fm-ink);
+  background: transparent;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  cursor: pointer;
+  padding: 0;
+  width: 106px;
+}
+
+.agent-shell__login-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fm-ink);
+  font-weight: 600;
+  border-radius: var(--fm-radius-pill);
+  padding: 4px 12px 4px 6px;
+}
+
+.agent-shell__login-entry:hover {
+  background: var(--fm-surface-subtle) !important;
+  color: var(--fm-ink) !important;
+}
+
+.agent-shell__login-entry .ant-avatar {
+  color: var(--fm-pine-ink);
+  background: var(--fm-pine);
+}
+
+.agent-shell .agent-shell__takeover.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--fm-radius-pill);
+  color: var(--fm-ink);
+  background: var(--fm-surface);
+  border: 1px solid var(--fm-border-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: none;
+  transition: background-color var(--fm-ease-fast), border-color var(--fm-ease-fast), transform var(--fm-ease-fast);
+}
+
+.agent-shell .agent-shell__takeover.ant-btn:hover {
+  background: var(--fm-surface-subtle) !important;
+  border-color: var(--fm-border-hover) !important;
+  color: var(--fm-pine) !important;
+}
+
+.agent-shell .agent-shell__takeover.ant-btn:active {
+  transform: scale(0.98);
+}
+
+@media (max-width: 960px) {
+  .agent-shell__scope-label,
+  .agent-shell__takeover-text {
+    display: none;
+  }
+  .agent-shell__scope {
+    gap: 4px;
+  }
 }
 
 @media (max-width: 480px) {
-  .agent-shell.has-account .agent-shell__rail { width: 43px; flex-basis: 43px; }
-  .agent-shell.has-account .agent-shell__nav-link { width: 33px; height: 36px; font-size: 17px; }
-  .agent-shell.has-account .agent-shell__header.ant-layout-header { position: relative; height: 90px; min-height: 90px; align-items: flex-start; padding-top: 6px; }
-  .agent-shell.has-account .agent-shell__header-left { min-height: 34px; }
-  .agent-shell.has-account .agent-shell__header-right { gap: 3px !important; }
-  .agent-shell__scope { position: absolute; top: 46px; left: 12px; right: 114px; }
-  .agent-shell__scope .ant-select { flex: 1; min-width: 0; width: auto; }
-  .agent-shell.has-account .agent-shell__date-picker { display: block; position: absolute; right: 8px; top: 54px; }
-  .agent-shell.has-account .agent-shell__date-picker .anticon { display: none; }
-  .agent-shell.has-account .agent-shell__date-picker input { width: 102px; }
+  .agent-shell.has-account .agent-shell__rail {
+    width: 48px;
+    flex-basis: 48px;
+    padding-inline: 4px;
+  }
+  .agent-shell.has-account .agent-shell__rail-brand,
+  .agent-shell.has-account .agent-shell__nav-label,
+  .agent-shell.has-account .agent-shell__rail-user,
+  .agent-shell.has-account .agent-shell__rail-role {
+    display: none;
+  }
+  .agent-shell.has-account .agent-shell__nav-link {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+  .agent-shell.has-account .agent-shell__header.ant-layout-header {
+    position: relative;
+    height: 92px;
+    min-height: 92px;
+    align-items: flex-start;
+    padding: 8px 12px 6px;
+  }
+  .agent-shell.has-account .agent-shell__header-left {
+    min-height: 34px;
+  }
+  .agent-shell.has-account .agent-shell__header-right {
+    gap: 6px !important;
+  }
+  .agent-shell__scope {
+    position: absolute;
+    top: 48px;
+    left: 12px;
+    right: 118px;
+  }
+  .agent-shell__scope-dot {
+    display: none;
+  }
+  .agent-shell__scope .ant-select {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+  .agent-shell__status-capsule {
+    position: absolute;
+    right: 10px;
+    top: 50px;
+    padding: 3px 8px;
+    height: 28px;
+  }
+  .agent-shell.has-account .agent-shell__weather,
+  .agent-shell.has-account .agent-shell__capsule-sep,
+  .agent-shell.has-account .agent-shell__date-picker svg {
+    display: none;
+  }
+  .agent-shell.has-account .agent-shell__date-picker input {
+    width: 92px;
+    font-size: 11.5px;
+  }
 }
