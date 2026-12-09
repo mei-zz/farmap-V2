@@ -496,11 +496,16 @@ export default function KnowledgeWorkspace() {
                     className={`kc-phenology-node${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
                     onClick={() => { setUploadedImage(undefined); setUploadedImageName(undefined); void runSearch(stage.query, ""); }}
                   >
-                    <span className="kc-phenology-node__name">
-                      {stage.label}
-                      {isCurrent && <em>当前</em>}
-                    </span>
+                    <span className="kc-phenology-node__dot" aria-hidden="true" />
+                    <span className="kc-phenology-node__name">{stage.label}</span>
                     <span className="kc-phenology-node__season">{stage.season}</span>
+                    {isSelected ? (
+                      <span className="kc-phenology-node__badge is-selected">当前选中</span>
+                    ) : isCurrent ? (
+                      <span className="kc-phenology-node__badge is-current">当前现实物候</span>
+                    ) : (
+                      <span className="kc-phenology-node__badge is-placeholder" aria-hidden="true">&nbsp;</span>
+                    )}
                   </button>
                 );
               })}
@@ -533,6 +538,11 @@ export default function KnowledgeWorkspace() {
                 error={searchError}
                 graph={activeGraph ?? graph}
                 onSelectNode={jumpToNode}
+                onSearchTag={(tagQuery) => {
+                  setUploadedImage(undefined);
+                  setUploadedImageName(undefined);
+                  void runSearch(tagQuery, "");
+                }}
                 onAsk={askAI}
               />
             ) : (

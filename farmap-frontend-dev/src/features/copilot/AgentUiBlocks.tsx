@@ -496,7 +496,18 @@ const registry: Record<BlockComponentType, { content: (props: ContentProps) => R
   CameraMonitorCard: { content: CameraMonitorCard, icon: Camera },
 };
 
+function degradedBlockFallbackSummary(block: AgentUiBlock): string | undefined {
+  if (block.componentType === "SprayWeatherWindowCard" && !block.data?.sprayWeather) {
+    return "暂无可用于评估的逐小时预报";
+  }
+  if (block.componentType === "WeatherCard" && (block.status === "unavailable" || block.status === "failed")) {
+    return "天气数据暂不可用";
+  }
+  return undefined;
+}
+
 function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps & { defaultExpanded?: boolean }) {
+  const collapsedInlineSummary = block.summary || degradedBlockFallbackSummary(block);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [large, setLarge] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -613,7 +624,7 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
           <span className="farmap-block__icon" aria-hidden="true"><Icon size={16} /></span>
           <span className="farmap-block__title-wrap">
             <h3>{block.title}</h3>
-            {!expanded && block.summary && <span className="farmap-block__inline-summary">{block.summary}</span>}
+            {!expanded && collapsedInlineSummary && <span className="farmap-block__inline-summary">{collapsedInlineSummary}</span>}
           </span>
         </button>
         {block.status !== "ready" && <span className="farmap-block__tag">{blockStatus[block.status]}</span>}
@@ -683,11 +694,17 @@ function AgentUiCard({ block, defaultExpanded = true, ...actions }: ContentProps
 
 export function AgentUiBlocks({ blocks, ...actions }: BlockActions & { blocks: AgentUiBlock[] }) {
   if (!blocks.length) return null;
+  let firstRichEvidenceExpanded = false;
   return (
     <div className="farmap-blocks">
-      {blocks.map((block, index) => {
+      {blocks.map((block) => {
         const isHitl = actionCards.has(block.componentType);
-        const defaultExpanded = isHitl || index === 0;
+        const isDegraded = Boolean(degradedBlockFallbackSummary(block));
+        let defaultExpanded = isHitl;
+        if (!isHitl && !isDegraded && !firstRichEvidenceExpanded) {
+          defaultExpanded = true;
+          firstRichEvidenceExpanded = true;
+        }
         return <AgentUiCard key={block.blockId} block={block} defaultExpanded={defaultExpanded} {...actions} />;
       })}
     </div>

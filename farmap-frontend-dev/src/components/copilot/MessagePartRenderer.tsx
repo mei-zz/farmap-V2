@@ -178,6 +178,11 @@ const HITL_ACTION_TYPES = new Set<string>([
   "ClarificationForm", "FarmPlanCard", "FertilizerPlanCard", "IrrigationPlanCard",
 ]);
 
+function isLiveExecutionBlock(block: AgentUiBlock): boolean {
+  return isExecutionBlock(block)
+    || (block.componentType === "FarmMaturityCard" && (block.status === "loading" || Boolean(block.data?.watchEndsAt)));
+}
+
 function dedupeUiBlocks(blocks: readonly AgentUiBlock[]): AgentUiBlock[] {
   const seenIds = new Set<string>();
   const seenSemantic = new Set<string>();
@@ -318,8 +323,8 @@ function LegacyMessage({
   ...actions
 }: Omit<MessagePartRendererProps, "parts">) {
   const visibleBlocks = uniqueBlocks(uiBlocks);
-  const executionBlocks = visibleBlocks.filter(isExecutionBlock);
-  const contentBlocks = visibleBlocks.filter((block) => !isExecutionBlock(block));
+  const executionBlocks = visibleBlocks.filter(isLiveExecutionBlock);
+  const contentBlocks = visibleBlocks.filter((block) => !isLiveExecutionBlock(block));
   return (
     <>
       {!hideProcessStrip && <CopilotTurnActivity activity={activity} pending={pending} answering={answering} preparing={preparing} />}
@@ -329,7 +334,11 @@ function LegacyMessage({
           <MarkdownMessage text={content} />
         </div>
       )}
-      {contentBlocks.length > 0 && <AgentUiBlocks blocks={contentBlocks} {...blockActionProps(actions)} busy={actions.busy} />}
+      {!pending && contentBlocks.length > 0 && (
+        <div className="farmap-message-parts__deferred-blocks">
+          <AgentUiBlocks blocks={contentBlocks} {...blockActionProps(actions)} busy={actions.busy} />
+        </div>
+      )}
       {presentation?.analysis && <section className="farmap-response__analysis" aria-label="补充分析">
         <MarkdownMessage text={presentation.analysis} />
       </section>}
@@ -353,8 +362,9 @@ export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProp
     ...(props.uiBlocks ?? []),
   ];
   const allBlocks = dedupeUiBlocks(rawAllBlocks);
-  const evidenceBlocks = allBlocks.filter((b) => !HITL_ACTION_TYPES.has(b.componentType));
-  const hitlBlocks = allBlocks.filter((b) => HITL_ACTION_TYPES.has(b.componentType));
+  const liveBlocks = allBlocks.filter(isLiveExecutionBlock);
+  const evidenceBlocks = allBlocks.filter((b) => !isLiveExecutionBlock(b) && !HITL_ACTION_TYPES.has(b.componentType));
+  const hitlBlocks = allBlocks.filter((b) => !isLiveExecutionBlock(b) && HITL_ACTION_TYPES.has(b.componentType));
 
   const summary = props.presentation?.summary?.trim();
   const analysis = props.presentation?.analysis?.trim();
@@ -368,6 +378,14 @@ export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProp
     <div className="farmap-message-parts" data-presentation="three-stage">
       {!props.hideProcessStrip && hasTraceParts && <CollapsibleProcessStrip thinkingParts={thinkingParts} toolParts={toolParts} pending={props.pending} />}
       {!props.hideProcessStrip && (!hasTraceParts || hasLegacyActivity) && <CopilotTurnActivity activity={props.activity} pending={props.pending} answering={props.answering} preparing={props.preparing} showTools={!hasTraceParts} />}
+
+      {liveBlocks.length > 0 && (
+        <AgentUiBlocks
+          blocks={liveBlocks}
+          {...blockActionProps(props)}
+          busy={props.busy}
+        />
+      )}
 
       {summary && !summaryPart && (
         <div className="farmap-response__summary" data-part-kind="summary">
@@ -405,16 +423,18 @@ export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProp
         <MarkdownMessage text={analysis} citations={citations} onEvidenceClick={props.onOpenEvidence} />
       </section>}
 
-      {evidenceBlocks.length > 0 && (
-        <AgentUiBlocks
-          blocks={evidenceBlocks}
-          {...blockActionProps(props)}
-          busy={props.busy}
-        />
+      {!props.pending && evidenceBlocks.length > 0 && (
+        <div className="farmap-message-parts__deferred-blocks">
+          <AgentUiBlocks
+            blocks={evidenceBlocks}
+            {...blockActionProps(props)}
+            busy={props.busy}
+          />
+        </div>
       )}
 
-      {hitlBlocks.length > 0 && (
-        <div className="farmap-hitl-dock" aria-label="待确认与审批操作">
+      {!props.pending && hitlBlocks.length > 0 && (
+        <div className="farmap-hitl-dock farmap-message-parts__deferred-blocks" aria-label="待确认与审批操作">
           <AgentUiBlocks
             blocks={hitlBlocks}
             {...blockActionProps(props)}
@@ -424,7 +444,7 @@ export function MessagePartRenderer({ parts, ...props }: MessagePartRendererProp
       )}
 
       {props.error && <StreamError message={props.error} />}
-      {followUpParts.map((part, idx) => <FollowUpsPart key={`follow-${idx}`} part={part} onPrompt={props.onPrompt} />)}
+      {!props.pending && followUpParts.map((part, idx) => <FollowUpsPart key={`follow-${idx}`} part={part} onPrompt={props.onPrompt} />)}
     </div>
   );
 }

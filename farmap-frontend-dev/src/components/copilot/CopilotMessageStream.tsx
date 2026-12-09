@@ -163,9 +163,9 @@ function MessageItem({
           </Image.PreviewGroup>
         </div>
       )}
-      {message.role === "assistant" && message.referenceImages && message.referenceImages.length > 0 && (
+      {!pending && message.role === "assistant" && message.referenceImages && message.referenceImages.length > 0 && (
         <div
-          className="farmap-copilot__reference-images"
+          className="farmap-copilot__reference-images farmap-message-parts__deferred-footer"
           style={{ display: "flex", gap: 8, overflowX: "auto", maxWidth: "100%", paddingTop: 8, paddingBottom: 2 }}
         >
           <Image.PreviewGroup>
@@ -188,30 +188,32 @@ function MessageItem({
           </Image.PreviewGroup>
         </div>
       )}
-      {message.role === "assistant" && message.referenceImageNotice && (
+      {!pending && message.role === "assistant" && message.referenceImageNotice && (
         <small className="farmap-copilot__reference-image-note">{message.referenceImageNotice}</small>
       )}
-      {message.role === "assistant" && !message.presentation?.followUps?.length && (
+      {!pending && message.role === "assistant" && !message.presentation?.followUps?.length && (
         <ResponseMetadata metadata={message.responseMeta} onSetDraft={actions.onSetDraft} />
       )}
-      {message.role === "assistant" && !!message.presentation?.followUps?.length
+      {!pending && message.role === "assistant" && !!message.presentation?.followUps?.length
         && !message.parts?.some((part) => part.type === "follow_ups") && (
-          <div className="farmap-response__followups" aria-label="下一步">
+          <div className="farmap-response__followups farmap-message-parts__deferred-footer" aria-label="下一步">
             {message.presentation.followUps.map(({ label, prompt }) => (
               <button type="button" key={prompt} onClick={() => actions.onSetDraft(prompt)}>{label}</button>
             ))}
           </div>
         )}
-      {message.role === "assistant" && message.id !== "welcome" && (
-        <AgentExecutionTelemetryBar
-          activity={message.activity}
-          telemetry={message.telemetry}
-          pending={pending}
-          startedAt={message.startedAt}
-          finishedAt={message.finishedAt}
-          showTimeline={false}
-          showPillBar
-        />
+      {!pending && message.role === "assistant" && message.id !== "welcome" && (
+        <div className="farmap-message-parts__deferred-footer">
+          <AgentExecutionTelemetryBar
+            activity={message.activity}
+            telemetry={message.telemetry}
+            pending={pending}
+            startedAt={message.startedAt}
+            finishedAt={message.finishedAt}
+            showTimeline={false}
+            showPillBar
+          />
+        </div>
       )}
     </div>
   );
