@@ -2389,7 +2389,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
           onAskAboutDocument={(doc) => {
             setDraft(
               doc.track === "USER_OVERLAY"
-                ? `请结合我刚刚上传的农事文档《${doc.fileName}》以及系统巫山脆李知识图谱，总结其中关键农艺要点与安全注意事项。`
+                ? `请结合我刚刚上传的农事文档《${doc.fileName}》以及系统知识图谱，总结其中关键农艺要点与安全注意事项。`
                 : `请结合本会话上传的临时文档《${doc.fileName}》，概括其核心内容并回答我接下来的问题。`,
             );
           }}
@@ -2532,7 +2532,7 @@ export default function CopilotDrawer({ variant = "drawer" }: { variant?: "drawe
         <span className="farmap-copilot-workspace__eyebrow-pill">
           AGRI-INTELLIGENCE DECISION AGENT · 农艺 AI 决策大脑
         </span>
-        <h1>巫山脆李 AI 农艺大脑</h1>
+        <h1>{canonicalContext.farmId > 0 && canonicalContext.farmName ? `${canonicalContext.farmName} AI 农艺大脑` : "FarMap AI 农艺大脑"}</h1>
         <p>融合实时气象、农艺本体图谱与施药安全红线引擎，让每一项果园决策有据可查、可控落地。</p>
         {activeScopeSummary && (
           <div className="farmap-copilot-workspace__scope-pill" aria-label="当前工作上下文">

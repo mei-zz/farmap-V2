@@ -13,10 +13,10 @@ type Turn = { id: string; role: "user" | "assistant"; text: string; activity?: C
 const pinnedThreshold = 40;
 
 const suggestions = [
-  { icon: Wheat, label: "作物栽培", prompt: "柑橘萌芽期要注意哪些栽培管理事项？" },
-  { icon: Leaf, label: "病虫防治", prompt: "柑橘叶片发黄一般有哪些原因，应该怎么排查？" },
-  { icon: Sprout, label: "肥水管理", prompt: "果园如何判断是否需要灌溉？" },
-  { icon: CloudSun, label: "气象与农事", prompt: "连续降雨时果园可以做哪些准备？" },
+  { icon: Wheat, label: "作物栽培", prompt: "巫山脆李采后恢复期要注意哪些栽培管理事项？" },
+  { icon: Leaf, label: "病虫防治", prompt: "脆李叶片发黄一般有哪些原因，应该怎么排查？" },
+  { icon: Sprout, label: "肥水管理", prompt: "脆李果园如何判断是否需要灌溉？" },
+  { icon: CloudSun, label: "气象与农事", prompt: "连续降雨时脆李果园可以做哪些准备？" },
 ];
 
 export default function GuestCopilotWorkspace() {

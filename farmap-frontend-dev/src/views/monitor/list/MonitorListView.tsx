@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import { Flex, Typography } from "antd";
 
 interface Props {
-  accessToken: string;
   cameras: FarmCamera[];
   onSelect: (monitor: FarmCamera, url: string) => void;
   onLocate?: (monitor: FarmCamera) => void;
@@ -21,14 +20,8 @@ export default function MonitorListView(props: Props) {
     setSelected(monitor.cameraId);
     props.onError?.("");
 
-    if (!props.accessToken) {
-      props.onSelect(monitor, "");
-      props.onError?.("摄像头服务令牌尚未就绪，请稍后重试。");
-      return;
-    }
-
     try {
-      const preview = await getMonitorPreview(props.accessToken, monitor.serial);
+      const preview = await getMonitorPreview(monitor.serial);
       props.onSelect(monitor, preview.previewUrl);
     } catch (error) {
       props.onSelect(monitor, "");
@@ -58,11 +51,6 @@ export default function MonitorListView(props: Props) {
           borderRadius: 4,
           paddingLeft: 10,
         }}>
-        {!props.accessToken && (
-          <Typography.Text type="secondary" style={{ display: "block", padding: "0.75rem 0.5rem" }}>
-            正在连接摄像头服务，设备清单已加载。
-          </Typography.Text>
-        )}
         <ul style={{ padding: 0, margin: 0, listStyle: "none" }}>
           {props.cameras.map((li, idx) => (
             <li

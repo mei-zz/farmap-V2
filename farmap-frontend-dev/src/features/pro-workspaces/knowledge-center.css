@@ -3282,3 +3282,17 @@ button.kc-relation-chip:hover {
     padding: 14px;
   }
 }
+
+.kc-multimodal-hint {
+  margin: 8px 6px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fm-ink-muted, #7d7a72);
+  text-align: center;
+}
+
+.kc-review-notice--warning {
+  border-color: var(--fm-warning-border, rgba(212, 155, 66, 0.45));
+  background: var(--fm-warning-soft, #fdf5e8);
+  color: var(--fm-warning-ink, #9a5d18);
+}

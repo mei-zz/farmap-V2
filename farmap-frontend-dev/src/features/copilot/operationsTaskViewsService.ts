@@ -60,7 +60,9 @@ export type OperationsTaskViewCounts = {
   total: number;
   pending: number;
   inProgress: number;
+  blocked: number;
   completed: number;
+  cancelled: number;
 };
 
 export type OperationsTaskViewResult = {
@@ -197,7 +199,9 @@ function fallbackCounts(items: OperationsTaskViewItem[]): OperationsTaskViewCoun
     total: items.length,
     pending: items.filter((item) => item.status === "OPEN" || item.status === "ASSIGNED").length,
     inProgress: items.filter((item) => item.status === "IN_PROGRESS").length,
+    blocked: items.filter((item) => item.status === "BLOCKED").length,
     completed: items.filter((item) => item.status === "COMPLETED").length,
+    cancelled: items.filter((item) => item.status === "CANCELLED").length,
   };
 }
 
@@ -214,7 +218,9 @@ function normalizeResult(value: unknown): OperationsTaskViewResult {
       total: nonNegativeInteger(counts?.total, fallback.total),
       pending: nonNegativeInteger(counts?.pending, fallback.pending),
       inProgress: nonNegativeInteger(counts?.inProgress, fallback.inProgress),
+      blocked: nonNegativeInteger(counts?.blocked, fallback.blocked),
       completed: nonNegativeInteger(counts?.completed, fallback.completed),
+      cancelled: nonNegativeInteger(counts?.cancelled, fallback.cancelled),
     },
     truncated: raw.truncated === true,
   };

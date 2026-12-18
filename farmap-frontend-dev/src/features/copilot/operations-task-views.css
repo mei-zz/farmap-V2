@@ -118,9 +118,21 @@
 }
 .farmap-ops-view__totals {
   display: grid;
-  grid-template-columns: repeat(4, minmax(92px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
   gap: 10px;
   margin: 0;
+}
+.farmap-ops-view__overdue {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--fm-danger-soft, #fdf4f0);
+  border: 1px solid var(--fm-danger-border, rgba(200, 109, 59, 0.35));
+  color: var(--fm-danger-ink, #b55427);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 .farmap-ops-view__totals > div {
   min-width: 0;

@@ -148,6 +148,8 @@ export default function Layout() {
 
   function acceptAccount(nextToken: string, user: UserStoreState) {
     resetWorkspaceIdentity();
+    // A fresh login must start from the account's default farm, not a stale selection from a previous session.
+    localStorage.removeItem(farmStorageKey);
     permanence.token.setToken(nextToken);
     permanence.user.setUserStore(user);
     useUserStore.getState().login(user);

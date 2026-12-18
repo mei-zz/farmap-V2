@@ -174,18 +174,24 @@ public class OperationsTaskViewService {
     private Map<String, Integer> counts(List<Map<String, Object>> matched) {
         int pending = 0;
         int inProgress = 0;
+        int blocked = 0;
         int completed = 0;
+        int cancelled = 0;
         for (Map<String, Object> task : matched) {
             String status = upper(task.get("status"));
             if ("OPEN".equals(status) || "ASSIGNED".equals(status)) pending++;
-            else if ("IN_PROGRESS".equals(status)) inProgress++;
-            else if ("COMPLETED".equals(status)) completed++;
+            else if ("IN_PROGRESS".equals(status) || "STARTED".equals(status)) inProgress++;
+            else if ("BLOCKED".equals(status)) blocked++;
+            else if ("COMPLETED".equals(status) || "DONE".equals(status)) completed++;
+            else if ("CANCELLED".equals(status)) cancelled++;
         }
         Map<String, Integer> counts = new LinkedHashMap<>();
         counts.put("total", matched.size());
         counts.put("pending", pending);
         counts.put("inProgress", inProgress);
+        counts.put("blocked", blocked);
         counts.put("completed", completed);
+        counts.put("cancelled", cancelled);
         return counts;
     }
 

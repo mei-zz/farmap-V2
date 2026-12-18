@@ -12,19 +12,15 @@ interface AccessTokenResponse {
   data?: MonitorAccessToken;
 }
 
-interface PreviewEnvelope {
-  code?: number;
-  msg?: string;
-  data?: {
-    previewUrl?: string;
-    playbackUrl?: string;
-  };
-}
+type PreviewPayload = {
+  previewUrl?: string;
+  playbackUrl?: string;
+};
 
 interface PreviewResponse {
   code?: number;
   msg?: string;
-  data?: PreviewEnvelope;
+  data?: PreviewPayload | { data?: PreviewPayload };
 }
 
 export interface MonitorPreview {
@@ -52,21 +48,31 @@ export async function getMonitorAccessToken(): Promise<MonitorAccessToken> {
   return accessToken;
 }
 
+/**
+ * Requests a short-lived, token-free in-app playback session for the camera.
+ * The first argument is kept for backward compatibility with legacy callers;
+ * only the camera device serial is sent to the backend.
+ */
 export async function getMonitorPreview(
-  accessToken: string,
-  deviceSerial: string,
+  accessTokenOrSerial: string,
+  deviceSerial?: string,
 ): Promise<MonitorPreview> {
-  if (!accessToken) throw new Error("摄像头服务令牌尚未就绪");
+  const serial = (deviceSerial ?? accessTokenOrSerial).trim();
+  if (!serial) throw new Error("缺少摄像头序列号，无法接入实时画面");
 
-  const params = new URLSearchParams({ accessToken, deviceSerial });
   const authToken = permanence.token.useToken();
   const response = await req.get<PreviewResponse>(
-    `/monitor/preview?${params.toString()}`,
+    `/monitor/preview-session?deviceSerial=${encodeURIComponent(serial)}`,
     { Authorization: `Bearer ${authToken}` },
   );
-  const preview = response.data?.data;
+  const raw = response.data;
+  const preview = raw && "previewUrl" in raw
+    ? raw
+    : raw && "data" in raw
+      ? raw.data
+      : undefined;
   if (!preview?.previewUrl) {
-    throw new Error(response.data?.msg || response.msg || "该摄像头暂时无法获取预览地址");
+    throw new Error(response.msg || "该摄像头暂时无法获取预览地址");
   }
 
   return {

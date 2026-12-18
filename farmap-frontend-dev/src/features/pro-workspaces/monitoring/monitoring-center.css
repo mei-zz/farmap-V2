@@ -1347,6 +1347,93 @@
   }
 }
 
+.mc-inbox-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fm-ink, #1e2a24);
+}
+
+.mc-inbox-card.is-low-confidence {
+  border-color: var(--fm-warning-border, rgba(212, 155, 66, 0.45));
+}
+
+.mc-inbox-thumb {
+  position: relative;
+}
+
+.mc-inbox-thumb__tag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(21, 40, 32, 0.78);
+  color: #fcfbf8;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.mc-triage-detail__title {
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--fm-ink, #1e2a24);
+}
+
+.mc-low-conf-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--fm-warning-border, rgba(212, 155, 66, 0.45));
+  background: var(--fm-warning-soft, #fdf5e8);
+  color: var(--fm-warning-ink, #9a5d18);
+}
+
+.mc-low-conf-banner > div {
+  display: grid;
+  gap: 3px;
+}
+
+.mc-low-conf-banner strong {
+  font-size: 12.5px;
+}
+
+.mc-low-conf-banner span {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mc-triage-detail__gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 6px;
+}
+
+.mc-triage-detail__gallery img {
+  width: 100%;
+  height: 116px;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+}
+
+.mc-triage-detail__media-caption {
+  display: block;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--fm-ink-muted, #7d7a72);
+}
+
+.mc-task-status-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 @media (max-width: 680px) {
   .mc-page {
     padding: 0 14px 32px;
@@ -1356,11 +1443,37 @@
   .mc-growth-grid {
     grid-template-columns: 1fr;
   }
+  .mc-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding-top: 6px;
+  }
   .mc-tabs {
-    gap: 16px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+    overflow: visible;
   }
   .mc-tab {
-    font-size: 13px;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px 5px;
+    padding: 9px 4px 10px;
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: normal;
+    text-align: center;
+  }
+  .mc-tab-badge {
+    min-width: 17px;
+    height: 17px;
+    font-size: 10px;
+  }
+  .mc-topbar-meta {
+    padding-bottom: 6px;
+    justify-content: flex-end;
   }
   .mc-search-input {
     min-width: 0;
@@ -1368,5 +1481,12 @@
   }
   .mc-triage-detail__sub-actions {
     grid-template-columns: 1fr;
+  }
+  .mc-ledger-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mc-ledger-tools {
+    flex-wrap: wrap;
   }
 }

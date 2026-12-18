@@ -99,6 +99,22 @@ public class HikCameraPreviewService {
         }
     }
 
+    /** Resolves server-side preview links without ever returning the vendor access token to the browser. */
+    public Map<String, String> liveLinks(String serial) {
+        if (serial == null || serial.isBlank()) throw new IllegalArgumentException("deviceSerial 不能为空");
+        Map<String, Object> current = token();
+        String accessToken = String.valueOf(current.get("accessToken"));
+        JsonNode envelope = preview(accessToken, serial);
+        JsonNode data = envelope == null ? null : envelope.path("data");
+        String live = data == null ? "" : data.path("previewUrl").asText("");
+        String playback = data == null ? "" : data.path("playbackUrl").asText("");
+        if (live.isBlank()) throw new IllegalStateException("获取海康预览地址失败");
+        Map<String, String> result = new LinkedHashMap<>();
+        result.put("previewUrl", live);
+        if (!playback.isBlank()) result.put("playbackUrl", playback);
+        return result;
+    }
+
     /** Returns the vendor response envelope unchanged, exactly as the existing controller did. */
     public JsonNode preview(String accessToken, String serial) {
         if (accessToken == null || accessToken.isBlank()) throw new IllegalArgumentException("accessToken 不能为空");

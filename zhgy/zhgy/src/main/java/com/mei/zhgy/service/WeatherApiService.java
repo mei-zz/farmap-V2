@@ -143,10 +143,18 @@ public class WeatherApiService {
     }
 
     /**
-     * Fetches one authoritative farm weather snapshot. Configured Gaode is
-     * preferred for existing deployments; Open-Meteo is the keyless fallback.
+     * Fetches one authoritative farm weather snapshot.
+     *
+     * <p>Open-Meteo is preferred for every read path (top bar, agricultural
+     * context, Agent tools and reminders) so the current observation and the
+     * multi-day forecast always come from the same provider. Gaode remains a
+     * legacy fallback only when Open-Meteo is disabled or unavailable.</p>
      */
     public WeatherSnapshot getWeather(double longitude, double latitude) {
+        if (openMeteoEnabled) {
+            WeatherSnapshot openMeteo = getOpenMeteoWeather(longitude, latitude);
+            if (openMeteo != null) return openMeteo;
+        }
         if (isGaodeConfigured()) {
             String adcode = resolveAdcode(longitude, latitude);
             if (adcode != null && !adcode.isBlank()) {
@@ -156,7 +164,7 @@ public class WeatherApiService {
                 if (gaode != null) return gaode;
             }
         }
-        return openMeteoEnabled ? getOpenMeteoWeather(longitude, latitude) : null;
+        return null;
     }
 
     private WeatherSnapshot fromGaode(GaodeWeatherResponse liveResponse, GaodeWeatherResponse forecastResponse) {
@@ -291,7 +299,8 @@ public class WeatherApiService {
         if (code == 45 || code == 48) return "雾";
         if (code <= 57) return "毛毛雨";
         if (code <= 67 || (code >= 80 && code <= 82)) return "降雨";
-        if (code <= 77 || code == 85 || code == 86) return "降雪";
+        if (code == 71 || code == 73 || code == 75 || code == 77) return "降雪";
+        if (code == 85 || code == 86) return "阵雪";
         if (code == 95 || code == 96 || code == 99) return "雷雨";
         return "天气变化";
     }

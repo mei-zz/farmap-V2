@@ -12,13 +12,37 @@ final class CopilotDiagnosisPresentation {
     record Citations(List<Map<String, Object>> entries, List<Map<String, Object>> sources) {}
     private CopilotDiagnosisPresentation() {}
 
+    private static final double LOW_CONFIDENCE_THRESHOLD = 0.70D;
+
+    private static boolean lowConfidence(DiagnosisAnalysisResponse result) {
+        return result != null && result.getDiagnosis() != null
+                && result.getDiagnosis().getConfidence() != null
+                && result.getDiagnosis().getConfidence() < LOW_CONFIDENCE_THRESHOLD;
+    }
+
+    private static String confidenceText(DiagnosisAnalysisResponse result) {
+        if (result == null || result.getDiagnosis() == null || result.getDiagnosis().getConfidence() == null) return "";
+        return Math.round(result.getDiagnosis().getConfidence() * 100) + "%";
+    }
+
     static String summary(DiagnosisAnalysisResponse result) {
         if (result == null) return "诊断已完成，但暂未返回可展示的结构化结论。";
         StringBuilder output = new StringBuilder("### 只读诊断结果\n\n");
         if (result.getDiagnosis() != null) {
             String title = result.getDiagnosis().getTitle();
             String summary = result.getDiagnosis().getSummary();
-            if (title != null && !title.isBlank()) output.append("**结论：** ").append(title).append("\n\n");
+            boolean low = lowConfidence(result);
+            String confidence = confidenceText(result);
+            if (title != null && !title.isBlank()) {
+                output.append(low ? "**待确认方向：** " : "**结论：** ").append(title).append("\n\n");
+            }
+            if (!confidence.isBlank()) {
+                output.append("**诊断置信度：** ").append(confidence)
+                        .append(low ? "（低于 70% 复核阈值，不构成确诊）" : "").append("\n\n");
+            }
+            if (low) {
+                output.append("> 低置信度提示：该病名/方向仅作待排查线索，请先对照现场原图核验症状，并提交专家复核后再决定处置。\n\n");
+            }
             if (summary != null && !summary.isBlank()) output.append(summary).append("\n\n");
         }
         if (result.getRecommendations() != null && !result.getRecommendations().isEmpty()) {
@@ -37,9 +61,34 @@ final class CopilotDiagnosisPresentation {
     static List<CopilotPresentationCard> reportCards(String diagnosisId, DiagnosisAnalysisResponse result) {
         var cards = new ArrayList<CopilotPresentationCard>();
         List<Map<String, Object>> findings = new ArrayList<>();
-        if (result != null && result.getDiagnosis() != null) addItem(findings, "诊断结论", result.getDiagnosis().getTitle());
-        String summary = result == null || result.getDiagnosis() == null ? null : result.getDiagnosis().getSummary();
-        cards.add(new CopilotPresentationCard("DiagnosisCard", "诊断结果", summary, Map.of("diagnosisId", diagnosisId, "items", findings),
+        boolean low = lowConfidence(result);
+        String confidence = confidenceText(result);
+        if (result != null && result.getDiagnosis() != null) {
+            String title = result.getDiagnosis().getTitle();
+            addItem(findings, low ? "待确认方向" : "诊断结论", title);
+            if (!confidence.isBlank()) addItem(findings, "诊断置信度", confidence + (low ? "（低置信度）" : ""));
+            addItem(findings, "核验要求", low
+                    ? "低于 70% 复核阈值，不构成确诊；请先对照现场原图核验并提交专家复核"
+                    : "请结合现场原图与专家复核后再进入处置");
+            if (result.getDiagnosis().getAlternatives() != null && !result.getDiagnosis().getAlternatives().isEmpty()) {
+                StringBuilder alternatives = new StringBuilder();
+                for (var alternative : result.getDiagnosis().getAlternatives()) {
+                    if (alternative == null || safe(alternative.getName()).isBlank()) continue;
+                    if (alternatives.length() > 0) alternatives.append("；");
+                    alternatives.append(alternative.getName());
+                    if (alternative.getProbability() != null) {
+                        alternatives.append("（").append(Math.round(alternative.getProbability() * 100)).append("%）");
+                    }
+                }
+                if (alternatives.length() > 0) addItem(findings, "其他可能性", alternatives.toString());
+            }
+        }
+        String baseSummary = result == null || result.getDiagnosis() == null ? null : result.getDiagnosis().getSummary();
+        String summary = low
+                ? "低置信度" + (confidence.isBlank() ? "" : "（" + confidence + "）") + "：病名仅作待排查方向，请先对照现场原图核验并提交专家复核。\n" + (baseSummary == null ? "" : baseSummary)
+                : baseSummary;
+        cards.add(new CopilotPresentationCard("DiagnosisCard", low ? "诊断结果（低置信度 · 待复核）" : "诊断结果", summary,
+                Map.of("diagnosisId", diagnosisId, "items", findings),
                 "completed", List.of(Map.of("label", "诊断记录", "reference", diagnosisId)), null));
         if (result == null || result.getEvidence() == null || result.getEvidence().isEmpty()) return List.copyOf(cards);
         List<Map<String, Object>> rows = new ArrayList<>();

@@ -35,8 +35,9 @@ public class CurrentWeatherService {
             return unavailable(farm, "CONFIGURED_UNAVAILABLE", "farm center is not configured for provider lookup", retrievedAt);
         }
 
-        WeatherApiService.WeatherSnapshot snapshot = extendedForecast ? weatherApi.getOpenMeteoWeather(center[0], center[1]) : null;
-        if (snapshot == null) snapshot = weatherApi.getWeather(center[0], center[1]);
+        // Always resolve through the single authoritative snapshot path so the
+        // header, agricultural context, Agent weather card and reminders agree.
+        WeatherApiService.WeatherSnapshot snapshot = weatherApi.getWeather(center[0], center[1]);
         if (snapshot == null) {
             return unavailable(farm, "CONFIGURED_UNAVAILABLE", "weather provider returned no current observation", retrievedAt);
         }

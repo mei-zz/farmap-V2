@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Camera, MapPin, RefreshCw, Sparkles, Video } from "lucide-react";
 import VideoPlayer from "@/views/monitor/VideoPlayer";
-import { getMonitorAccessToken, getMonitorPreview } from "@/views/monitor/monitorService";
+import { getMonitorPreview } from "@/views/monitor/monitorService";
 import { permanence } from "@/utils/permanence";
 import { req } from "@/utils/reqeust";
 import type { AgentUiBlock } from "../uiBlocks";
@@ -20,7 +20,6 @@ export function CameraMonitorCard({ block, onPrompt, onOpenDetail }: Props) {
     [cameras, selectedId],
   );
 
-  const [accessToken, setAccessToken] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [videoLoading, setVideoLoading] = useState(false);
   const [videoError, setVideoError] = useState("");
@@ -35,9 +34,7 @@ export function CameraMonitorCard({ block, onPrompt, onOpenDetail }: Props) {
     setVideoError("");
     setSnapshotUrl("");
     try {
-      const tok = accessToken || (await getMonitorAccessToken()).accessToken;
-      if (!accessToken && tok) setAccessToken(tok);
-      const preview = await getMonitorPreview(tok, serial);
+      const preview = await getMonitorPreview(serial);
       if (reqSeq.current !== ver) return;
       setVideoUrl(preview.previewUrl);
       setVideoError("");
@@ -48,7 +45,7 @@ export function CameraMonitorCard({ block, onPrompt, onOpenDetail }: Props) {
     } finally {
       if (reqSeq.current === ver) setVideoLoading(false);
     }
-  }, [accessToken]);
+  }, []);
 
   useEffect(() => {
     if (!activeCamera) return;

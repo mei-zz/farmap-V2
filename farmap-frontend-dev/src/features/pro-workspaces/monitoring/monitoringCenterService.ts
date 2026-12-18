@@ -25,10 +25,12 @@ export interface DiagnosisInboxItem {
   status?: string;
   riskLevel?: string;
   confidence?: number;
+  title?: string | null;
   summary?: string;
   mode?: string;
   createdAt?: string;
   imageUrl?: string | null;
+  imageUrls?: string[];
 }
 
 export interface MonitoringTaskItem {
@@ -59,6 +61,7 @@ export interface MonitoringCenterData {
   taskStats: {
     open: number;
     inProgress: number;
+    blocked?: number;
     completed: number;
     cancelled: number;
     total: number;
@@ -124,19 +127,17 @@ export async function rescheduleOperationTask(taskId: string, scheduledFor: stri
 type ForecastDayItem = NonNullable<CurrentWeatherContext["forecast"]>[number];
 
 function wmoWeatherCondition(code?: number): string {
-  if (code === undefined || code === null || !Number.isFinite(code)) return "多云";
+  // Mirrors backend WeatherApiService.weatherCondition so fallback data uses the same wording.
+  if (code === undefined || code === null || !Number.isFinite(code)) return "天气变化";
   if (code === 0) return "晴";
-  if (code === 1 || code === 2) return "多云";
-  if (code === 3) return "阴";
+  if (code <= 3) return "多云";
   if (code === 45 || code === 48) return "雾";
-  if (code >= 51 && code <= 57) return "毛毛雨";
-  if (code === 61 || code === 80) return "小雨";
-  if (code === 63 || code === 81) return "中雨";
-  if (code === 65 || code === 82) return "大雨";
-  if (code >= 66 && code <= 67) return "冻雨";
-  if (code >= 71 && code <= 77) return "雪";
-  if (code >= 95) return "雷阵雨";
-  return "多云";
+  if (code <= 57) return "毛毛雨";
+  if (code <= 67 || (code >= 80 && code <= 82)) return "降雨";
+  if (code === 71 || code === 73 || code === 75 || code === 77) return "降雪";
+  if (code === 85 || code === 86) return "阵雪";
+  if (code === 95 || code === 96 || code === 99) return "雷雨";
+  return "天气变化";
 }
 
 export function extractFarmCoordinates(mapData?: CanonicalFarmMapData): [number, number] | undefined {
@@ -249,9 +250,14 @@ export function formatDiagnosisSummary(summary?: string): string {
   return summary
     .replace(/field-wushan-plum-core-east/gi, "巫山脆李东坡核心区")
     .replace(/field-wushan-plum-core-west/gi, "巫山脆李西坡主产区")
+    .replace(/field-wushan-plum-[a-z-]+/gi, "巫山脆李监测区")
     .replace(/field-[0-9a-f-]{16,}/gi, "示范监测片区")
     .replace(/（\s*plum\s*）|\(\s*plum\s*\)/gi, "（巫山脆李）")
     .replace(/（\s*citrus\s*）|\(\s*citrus\s*\)/gi, "（柑橘）")
+    .replace(/（\s*rice\s*）|\(\s*rice\s*\)/gi, "（水稻）")
+    .replace(/\bplum\b/gi, "巫山脆李")
+    .replace(/\bcitrus\b/gi, "柑橘")
+    .replace(/\brice\b/gi, "水稻")
     .trim();
 }
 
@@ -283,6 +289,8 @@ export function computeDailyWorkWindows(
     const rain24 = typeof weather?.rainfallForecast24h === "number" ? weather.rainfallForecast24h : 0;
     const prob24 = typeof weather?.rainfallProbability24h === "number" ? weather.rainfallProbability24h : 0;
     const hasRain = rain24 >= 1.5 || prob24 >= 55 || /雨|雪|雷/.test(cond);
+    const currentTemp = Number(String(rawTemp ?? "").replace(/[^\d.-]/g, ""));
+    const freezing = Number.isFinite(currentTemp) && currentTemp <= 0;
     const todayStr = new Date().toISOString().slice(0, 10);
     return [{
       date: todayStr,
@@ -291,10 +299,14 @@ export function computeDailyWorkWindows(
       tempRange: `${temp}${humidity ? ` · 湿度 ${humidity}%` : ""}`,
       rainMm: Math.round(rain24 * 10) / 10,
       rainProb: Math.round(prob24),
-      spray: hasRain ? "avoid" : "optimal",
-      fertilize: rain24 >= 10 ? "avoid" : hasRain ? "caution" : "optimal",
-      harvest: hasRain ? "avoid" : "optimal",
-      note: hasRain ? "实时降水条件，不宜喷药与采收" : `风力${windPower || "平稳"}，适宜开展田间管护、清园与施药`,
+      spray: hasRain || freezing ? "avoid" : "optimal",
+      fertilize: rain24 >= 10 || freezing ? "avoid" : hasRain ? "caution" : "optimal",
+      harvest: hasRain || freezing ? "avoid" : "optimal",
+      note: freezing
+        ? `当前气温 ${temp}，低温冰冻风险，不宜喷药、追肥与采收`
+        : hasRain
+          ? "实时降水条件，不宜喷药与采收"
+          : `风力${windPower || "平稳"}，适宜开展田间管护、清园与施药`,
     }];
   }
 
@@ -310,23 +322,29 @@ export function computeDailyWorkWindows(
     const hasRain = rainMm >= 1.5 || rainProb >= 55 || /雨|雪|雷/.test(cond);
     const lightRain = !hasRain && (rainMm >= 0.3 || rainProb >= 30);
     const highHeat = Number.isFinite(maxT) && maxT >= 34;
+    const freezing = Number.isFinite(minT) && minT <= 0;
+    const nearFreezing = Number.isFinite(minT) && minT > 0 && minT <= 2;
 
-    const spray: WindowLevel = hasRain || highHeat ? "avoid" : lightRain ? "caution" : "optimal";
-    const fertilize: WindowLevel = rainMm >= 10 || /暴雨|大雨/.test(cond) ? "avoid" : hasRain ? "caution" : "optimal";
-    const harvest: WindowLevel = hasRain ? "avoid" : lightRain ? "caution" : "optimal";
+    const spray: WindowLevel = hasRain || highHeat || freezing ? "avoid" : lightRain || nearFreezing ? "caution" : "optimal";
+    const fertilize: WindowLevel = rainMm >= 10 || /暴雨|大雨/.test(cond) || freezing ? "avoid" : hasRain ? "caution" : "optimal";
+    const harvest: WindowLevel = hasRain || freezing ? "avoid" : lightRain || nearFreezing ? "caution" : "optimal";
 
     const liveWind = idx === 0 ? weather?.windPower || fallbackWeather?.windPower : undefined;
     const liveHumidity = idx === 0 ? weather?.humidity ?? fallbackWeather?.humidity : undefined;
 
-    const note = hasRain
-      ? "预报降水，药液易冲刷，不宜喷药与采收"
-      : highHeat
-        ? "高温时段易灼伤叶片，建议清晨/傍晚作业"
-        : lightRain
-          ? "零星降水风险，施药请密切关注云层变化"
-          : liveWind
-            ? `风力${liveWind}${liveHumidity ? ` · 湿度 ${liveHumidity}%` : ""}，气象平稳，适宜全园打药、追肥与巡园`
-            : "气象平稳，适宜全园打药、追肥与巡园";
+    const note = freezing
+      ? `最低气温 ${Math.round(minT)}°C，低温冰冻风险，不宜喷药、追肥与采收${hasRain ? "，并注意清沟防冻" : ""}`
+      : hasRain
+        ? "预报降水，药液易冲刷，不宜喷药与采收"
+        : highHeat
+          ? "高温时段易灼伤叶片，建议清晨/傍晚作业"
+          : nearFreezing
+            ? `最低气温 ${Math.round(minT)}°C，近冰点，施药与采收需谨慎评估`
+            : lightRain
+              ? "零星降水风险，施药请密切关注云层变化"
+              : liveWind
+                ? `风力${liveWind}${liveHumidity ? ` · 湿度 ${liveHumidity}%` : ""}，气象平稳，适宜全园打药、追肥与巡园`
+                : "气象平稳，适宜全园打药、追肥与巡园";
 
     let shortDate = day.date.slice(5);
     if (idx === 0) {

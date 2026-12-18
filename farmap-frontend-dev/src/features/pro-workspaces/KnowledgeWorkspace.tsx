@@ -479,6 +479,9 @@ export default function KnowledgeWorkspace() {
               </button>
             )}
           </div>
+          <p className="kc-multimodal-hint">
+            多模态检索说明：输入文字检索脆李病害、物候与农艺规范；也可点击相机上传、拖拽或粘贴田间照片（JPG/PNG/WebP）进行以图搜图鉴，或点击「示例病叶图」体验识别流程。
+          </p>
 
           <section className="kc-phenology-strip" aria-label="巫山脆李全年物候快捷轴">
             <div className="kc-phenology-strip__head">

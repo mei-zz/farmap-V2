@@ -53,6 +53,19 @@ function modelLabel(model?: string) {
   return model || "未调用";
 }
 
+function polishDiagnosisText(value?: string): string {
+  if (!value) return "";
+  return value
+    .replace(/field-wushan-plum-[a-z-]+/gi, "巫山脆李监测区")
+    .replace(/field-[0-9a-f-]{16,}/gi, "示范监测片区")
+    .replace(/（\s*plum\s*）|\(\s*plum\s*\)/gi, "（巫山脆李）")
+    .replace(/（\s*citrus\s*）|\(\s*citrus\s*\)/gi, "（柑橘）")
+    .replace(/（\s*rice\s*）|\(\s*rice\s*\)/gi, "（水稻）")
+    .replace(/\bplum\b/gi, "巫山脆李")
+    .replace(/\bcitrus\b/gi, "柑橘")
+    .replace(/\brice\b/gi, "水稻");
+}
+
 export default function DiagnosisDetail() {
   const navigate = useNavigate();
   const { id: routeDiagnosisId } = useParams<{ id: string }>();
@@ -232,6 +245,10 @@ export default function DiagnosisDetail() {
   };
   const viewModel: DiagnosisViewModel = realResult ? toDiagnosisViewModel(realResult, realFallback) : demoViewModel;
   const displayDiagnosis = viewModel.diagnosis;
+  const displayTitle = polishDiagnosisText(displayDiagnosis.title);
+  const displaySummary = polishDiagnosisText(displayDiagnosis.summary);
+  const lowConfidence = displayDiagnosis.confidence < 70;
+  const originalImages = Array.from(new Set(viewModel.images.filter((url): url is string => Boolean(url))));
   const displayEvidence = viewModel.evidence;
   const displayRecommendations = viewModel.recommendations;
   const visibleEvidence = evidenceFilter === "全部"
@@ -295,12 +312,23 @@ export default function DiagnosisDetail() {
         <Flex align="flex-start" gap={16}>
           <div className="fm-conclusion-card__icon">⌁</div>
           <div className="fm-conclusion-card__main">
-            <div className="fm-eyebrow">主要诊断</div>
+            <div className="fm-eyebrow">{lowConfidence ? "初步诊断方向（待原图与专家复核）" : "主要诊断"}</div>
             <Flex align="center" gap={10} wrap>
-              <Title level={4}>{displayDiagnosis.title}</Title>
+              <Title level={4}>{lowConfidence ? "待确认方向：" : ""}{displayTitle}</Title>
               <StatusBadge tone={diagnosisTone} />
+              {lowConfidence && <StatusBadge tone="attention" label={`低置信度 ${displayDiagnosis.confidence}% · 未确诊`} />}
             </Flex>
-            <Text type="secondary">{displayDiagnosis.summary}</Text>
+            {lowConfidence && (
+              <Alert
+                className="fm-low-confidence-alert"
+                type="warning"
+                showIcon
+                title={`低置信度诊断（${displayDiagnosis.confidence}%），病名仅作待排查方向`}
+                description="该结论低于 70% 复核阈值，不构成确诊。请先对照下方现场原图核验症状，再提交专家复核，确认前不要直接按病名用药。"
+                style={{ margin: "10px 0" }}
+              />
+            )}
+            <Text type="secondary">{displaySummary}</Text>
             <div className="fm-diagnosis-summary-facts">
               <span>严重程度 <b>{displayDiagnosis.severityLabel}</b></span>
               <span>影响范围 <b>{viewModel.field.area} ha</b></span>
@@ -309,7 +337,7 @@ export default function DiagnosisDetail() {
             <div className="fm-confidence">
               <Flex justify="space-between">
                 <span>诊断置信度</span>
-                <b>{displayDiagnosis.confidence}%</b>
+                <b>{displayDiagnosis.confidence}%{lowConfidence ? " · 低于复核阈值" : ""}</b>
               </Flex>
               <span className="fm-confidence__track">
                 <i style={{ width: `${displayDiagnosis.confidence}%` }} />
@@ -330,6 +358,53 @@ export default function DiagnosisDetail() {
             ))}
           </div>
         </Flex>
+      </Card>
+
+      <Card
+        className="fm-evidence-section fm-original-images-card"
+        bordered={false}
+        title={
+          <span>
+            <PaperClipOutlined /> 原图核验
+          </span>
+        }
+        extra={<Text type="secondary">共 {originalImages.length} 张现场图像</Text>}
+      >
+        {originalImages.length > 0 ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10 }}>
+            {originalImages.slice(0, 6).map((url, index) => (
+              <figure key={`${url}-${index}`} style={{ margin: 0 }}>
+                <img
+                  src={url}
+                  alt={`${displayTitle || "诊断"} 现场原图 ${index + 1}`}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  style={{
+                    width: "100%",
+                    height: 164,
+                    objectFit: "cover",
+                    borderRadius: 10,
+                    border: "1px solid var(--fm-border, #e6e2d8)",
+                    display: "block",
+                  }}
+                />
+                <figcaption style={{ marginTop: 4, fontSize: 12, color: "var(--fm-ink-muted, #7d7a72)" }}>
+                  现场原图 {index + 1}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        ) : (
+          <Alert
+            type="info"
+            showIcon
+            title="该诊断未附带可展示的现场原图"
+            description="无法完成原图核验，请补充现场照片后重新诊断或由专家复核。"
+          />
+        )}
+        <Text type="secondary" style={{ display: "block", marginTop: 8 }}>
+          原图用于核对 AI 所述病斑、虫害或黄化是否真实存在；低置信度结论不能直接作为防治依据。
+        </Text>
       </Card>
 
       <Card
@@ -472,7 +547,7 @@ export default function DiagnosisDetail() {
         <div>
           <Flex align="center" gap={12} wrap>
             <Title level={2}>{viewModel.field.name} 诊断</Title>
-            <StatusBadge tone="completed" label="诊断完成" />
+            <StatusBadge tone={lowConfidence ? "attention" : "completed"} label={lowConfidence ? `低置信度 ${displayDiagnosis.confidence}% · 待复核` : "诊断完成"} />
             <Tag color={viewModel.mode === "DEMO" ? "gold" : "blue"}>{viewModel.mode === "DEMO" ? "流程演示" : "真实多模态检索"}</Tag>
             <Tag icon={<CalendarOutlined />}>{displayDiagnosis.createdAt}</Tag>
             <Tag icon={<PaperClipOutlined />}>{displayDiagnosis.sourceCount} 类数据源</Tag>

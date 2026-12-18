@@ -28,6 +28,11 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
   const [busyId, setBusyId] = useState("");
   const [actionHint, setActionHint] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const itemsRef = useRef<ProactiveNotificationItem[]>([]);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const syncNotifications = useCallback(async () => {
     if (!signedIn) return;
@@ -59,11 +64,21 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
         controller = new AbortController();
         try {
           await subscribeProactiveNotifications((incoming) => {
-            setItems((prev) => [
-              incoming,
-              ...prev.filter((row) => row.notificationId !== incoming.notificationId),
-            ].slice(0, 25));
-            setUnreadCount((prev) => prev + 1);
+            const alreadyKnown = itemsRef.current.some((row) => row.notificationId === incoming.notificationId);
+            setItems((prev) => {
+              const next = [
+                incoming,
+                ...prev.filter((row) => row.notificationId !== incoming.notificationId),
+              ].slice(0, 25);
+              itemsRef.current = next;
+              return next;
+            });
+            // Re-sync the authoritative unread count instead of blindly
+            // incrementing on duplicate SSE deliveries.
+            if (!alreadyKnown && incoming.status === "UNREAD") {
+              setUnreadCount((prev) => prev + 1);
+            }
+            void syncNotifications();
             if (incoming.conversationId) setReminderConvId(incoming.conversationId);
             setActiveToast(incoming);
             setActionHint("");
@@ -89,14 +104,17 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
   }, [signedIn, syncNotifications]);
 
   useEffect(() => {
-    if (!popoverOpen) return;
+    if (!popoverOpen && !activeToast) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+      if (popoverOpen && rootRef.current && !rootRef.current.contains(event.target as Node)) {
         setPopoverOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPopoverOpen(false);
+      if (event.key === "Escape") {
+        setPopoverOpen(false);
+        setActiveToast(null);
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -104,7 +122,7 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [popoverOpen]);
+  }, [popoverOpen, activeToast]);
 
   if (!signedIn) return null;
 
@@ -113,8 +131,13 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
     if (item && item.status === "UNREAD") {
       try {
         await markProactiveNotificationRead(item.notificationId);
-        setItems((prev) => prev.map((row) => row.notificationId === item.notificationId ? { ...row, status: "READ" } : row));
+        setItems((prev) => {
+          const next = prev.map((row) => row.notificationId === item.notificationId ? { ...row, status: "READ" } : row);
+          itemsRef.current = next;
+          return next;
+        });
         setUnreadCount((prev) => Math.max(0, prev - 1));
+        void syncNotifications();
       } catch { /* ignore */ }
     }
     setPopoverOpen(false);
@@ -130,7 +153,11 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
   const handleMarkAllRead = async () => {
     try {
       await markAllProactiveNotificationsRead();
-      setItems((prev) => prev.map((row) => ({ ...row, status: row.status === "UNREAD" ? "READ" : row.status })));
+      setItems((prev) => {
+        const next = prev.map((row) => ({ ...row, status: row.status === "UNREAD" ? "READ" : row.status }));
+        itemsRef.current = next;
+        return next;
+      });
       setUnreadCount(0);
     } catch { /* ignore */ }
   };
@@ -141,8 +168,13 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
     try {
       await startReminderTask(item.taskId);
       await markProactiveNotificationRead(item.notificationId);
-      setItems((prev) => prev.map((row) => row.notificationId === item.notificationId ? { ...row, status: "READ" } : row));
+      setItems((prev) => {
+        const next = prev.map((row) => row.notificationId === item.notificationId ? { ...row, status: "READ" } : row);
+        itemsRef.current = next;
+        return next;
+      });
       setUnreadCount((prev) => Math.max(0, prev - 1));
+      void syncNotifications();
       setActionHint("已将该计划标记为执行中。");
       window.setTimeout(() => setActiveToast(null), 1600);
     } catch {
@@ -157,8 +189,13 @@ export function ProactiveReminderHost({ signedIn }: ProactiveReminderHostProps) 
     setBusyId(item.notificationId);
     try {
       const res = await snoozeProactiveNotification(item.notificationId);
-      setItems((prev) => prev.map((row) => row.notificationId === item.notificationId ? { ...row, status: "SNOOZED" } : row));
+      setItems((prev) => {
+        const next = prev.map((row) => row.notificationId === item.notificationId ? { ...row, status: "SNOOZED" } : row);
+        itemsRef.current = next;
+        return next;
+      });
       setUnreadCount((prev) => Math.max(0, prev - 1));
+      void syncNotifications();
       setActionHint(`已顺延至 ${res.remindAt || "明天 08:00"} 提醒。`);
       window.setTimeout(() => setActiveToast(null), 1800);
     } catch {

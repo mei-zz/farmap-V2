@@ -9,7 +9,7 @@ import { useAIContextStore } from "@/store/aiContext";
 import { useCopilotStore } from "@/store/copilot";
 import StatusBadge from "@/components/commercial/StatusBadge";
 import VideoPlayer from "@/views/monitor/VideoPlayer";
-import { getMonitorAccessToken, getMonitorPreview } from "@/views/monitor/monitorService";
+import { getMonitorPreview } from "@/views/monitor/monitorService";
 import { cameraBindingLabel, selectedCameraContext, type FarmCamera } from "@/features/farm/cameras";
 
 const { Text, Title } = Typography;
@@ -78,8 +78,7 @@ function OverviewMonitorCard({ overview }: { overview: OverviewViewModel }) {
       }
 
       setPreviewStates((current) => ({ ...current, [camera.cameraId]: { status: "loading" } }));
-      void getMonitorAccessToken()
-        .then((token) => getMonitorPreview(token.accessToken, camera.serial))
+      void getMonitorPreview(camera.serial)
         .then((preview) => {
           if (!active) return;
           previewCache.current[camera.cameraId] = preview.previewUrl;

@@ -24,7 +24,7 @@ import {
 import { useSearchParams } from "react-router";
 import MapContainer, { type FieldVisualStatus, type MapControlApi } from "@/views/dashboard/Map";
 import VideoPlayer from "@/views/monitor/VideoPlayer";
-import { getMonitorAccessToken, getMonitorPreview } from "@/views/monitor/monitorService";
+import { getMonitorPreview } from "@/views/monitor/monitorService";
 import { listDiagnosisFields, type DiagnosisField } from "@/features/diagnosis/service";
 import { toFarmStore, type CanonicalFarmMapData } from "@/features/farm/mapData";
 import { selectedCameraContext, type FarmCamera } from "@/features/farm/cameras";
@@ -81,7 +81,6 @@ export default function SpatialWorkspace() {
   const [videoUrl, setVideoUrl] = useState("");
   const [videoLoading, setVideoLoading] = useState(false);
   const [videoError, setVideoError] = useState("");
-  const [accessToken, setAccessToken] = useState("");
   const [evaluationScope, setEvaluationScope] = useState<"camera" | "field">("field");
   const [maturityJobId, setMaturityJobId] = useState<string>();
   const [maturityJob, setMaturityJob] = useState<MaturityJob>();
@@ -166,20 +165,6 @@ export default function SpatialWorkspace() {
     };
   }, [farm.id, token, setFarm]);
 
-  // Fetch monitor access token quietly in the background
-  useEffect(() => {
-    if (farm.id <= 0) return;
-    let active = true;
-    getMonitorAccessToken()
-      .then((res) => {
-        if (active) setAccessToken(res.accessToken);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [farm.id]);
-
   const selectField = useCallback(
     (id: string) => {
       const field = fields.find((item) => item.fieldId === id);
@@ -256,9 +241,7 @@ export default function SpatialWorkspace() {
       setVideoLoading(true);
       setVideoError("");
       try {
-        const tok = accessToken || (await getMonitorAccessToken()).accessToken;
-        if (!accessToken && tok) setAccessToken(tok);
-        const preview = await getMonitorPreview(tok, camera.serial);
+        const preview = await getMonitorPreview(camera.serial);
         if (videoRequestVersion.current !== reqVer) return;
         setVideoUrl(preview.previewUrl);
         setVideoError("");
@@ -270,7 +253,7 @@ export default function SpatialWorkspace() {
         if (videoRequestVersion.current === reqVer) setVideoLoading(false);
       }
     },
-    [accessToken],
+    [],
   );
 
   // Load preview when active camera changes
@@ -587,36 +570,45 @@ export default function SpatialWorkspace() {
               }}
             />
           </div>
-          {searchOpen && searchQuery.trim() && (searchResults.fields.length > 0 || searchResults.cameras.length > 0) && (
+          {searchOpen && searchQuery.trim() && (
             <div className="fm-spatial-search__dropdown" role="listbox" aria-label="空间搜索结果">
-              {searchResults.fields.map((field) => (
-                <button
-                  type="button"
-                  key={field.fieldId}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    selectField(field.fieldId);
-                    setFilterFieldId(field.fieldId);
-                    mapControlRef.current?.fitField(field.fieldId);
-                    setSearchOpen(false);
-                  }}>
-                  <span>{field.name}</span>
-                  <small>监测片区</small>
-                </button>
-              ))}
-              {searchResults.cameras.map((cam) => (
-                <button
-                  type="button"
-                  key={cam.cameraId}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    handleSelectCamera(cam);
-                    setSearchOpen(false);
-                  }}>
-                  <span>{cam.serial} · {cam.name}</span>
-                  <small>{cam.fieldName ? shortFieldCode(cam.fieldName) : "摄像头"}</small>
-                </button>
-              ))}
+              {searchResults.fields.length > 0 || searchResults.cameras.length > 0 ? (
+                <>
+                  {searchResults.fields.map((field) => (
+                    <button
+                      type="button"
+                      key={field.fieldId}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        selectField(field.fieldId);
+                        setFilterFieldId(field.fieldId);
+                        mapControlRef.current?.fitField(field.fieldId);
+                        setSearchOpen(false);
+                      }}>
+                      <span>{field.name}</span>
+                      <small>监测片区</small>
+                    </button>
+                  ))}
+                  {searchResults.cameras.map((cam) => (
+                    <button
+                      type="button"
+                      key={cam.cameraId}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        handleSelectCamera(cam);
+                        setSearchOpen(false);
+                      }}>
+                      <span>{cam.serial} · {cam.name}</span>
+                      <small>{cam.fieldName ? shortFieldCode(cam.fieldName) : "摄像头"}</small>
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <div className="fm-spatial-search__empty" role="status">
+                  <strong>未找到匹配的监测区或摄像头</strong>
+                  <span>请尝试输入片区编号（如 L-01）、地块名称或摄像头序列号。</span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -985,7 +977,7 @@ export default function SpatialWorkspace() {
                 </span>
                 {videoUrl ? (
                   <>
-                    <VideoPlayer videoUrl={videoUrl} />
+                    <VideoPlayer videoUrl={videoUrl} title={activeCamera ? `${activeCamera.name} 实时监控画面` : "实时监控画面"} />
                     {activeCamera && (
                       <div className="fm-inspector-video__overlay">
                         <span>{activeCamera.serial}</span>

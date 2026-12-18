@@ -13,7 +13,7 @@ import { permanence } from "@/utils/permanence";
 import { Flex } from "antd";
 import { CloseCircleOutlined } from "@ant-design/icons";
 import Window from "@/components/Window";
-import { getMonitorAccessToken, getMonitorPreview } from "../monitor/monitorService";
+import { getMonitorPreview } from "../monitor/monitorService";
 import type { FarmCamera } from "@/features/farm/cameras";
 import { cameraBindingLabel, cameraSourceLabel, selectedCameraContext } from "@/features/farm/cameras";
 import { stageLabel, type MaturityParcel } from "@/features/maturity/service";
@@ -390,23 +390,6 @@ export default function MapContainer(props: MapProps) {
     focusedCameraRef.current = "";
   }, [props.farmId]);
 
-  const localAccessToken = permanence.accessToken.useAccessToken();
-  const [accessToken, setAccessToken] = useState<string>("");
-  useEffect(() => {
-    if (props.readOnly || props.suppressVideoModal || props.embedded) return;
-    let active = true;
-    getMonitorAccessToken()
-      .then((token) => {
-        if (active) setAccessToken(token.accessToken);
-      })
-      .catch((error: unknown) => {
-        if (active) setMonitorError(error instanceof Error ? error.message : "摄像头服务连接失败");
-      });
-    return () => {
-      active = false;
-    };
-  }, [localAccessToken?.accessToken, localAccessToken?.expiresAt, props.readOnly, props.suppressVideoModal, props.embedded]);
-
   const {
     readOnly,
     suppressVideoModal,
@@ -454,12 +437,12 @@ export default function MapContainer(props: MapProps) {
       });
 
       if (suppressVideoModal || embedded) return;
-      if (!accessToken) {
-        setMonitorError(readOnly ? "当前地图为只读模式，无法获取实时画面。" : "摄像头服务正在连接，请稍后重试。");
+      if (readOnly) {
+        setMonitorError("当前地图为只读模式，无法获取实时画面。");
         return;
       }
       try {
-        const preview = await getMonitorPreview(accessToken, camera.serial);
+        const preview = await getMonitorPreview(camera.serial);
         setMonitorError("");
         setVideoUrl(preview.previewUrl);
         setAIContext({ selectedDevice: selectedCameraContext(camera, true) });
@@ -468,7 +451,7 @@ export default function MapContainer(props: MapProps) {
         setMonitorError(error instanceof Error ? error.message : "该摄像头暂时无法获取画面。");
       }
     },
-    [accessToken, readOnly, suppressVideoModal, embedded, onCameraSelect, onFieldSelect, setAIContext],
+    [readOnly, suppressVideoModal, embedded, onCameraSelect, onFieldSelect, setAIContext],
   );
 
   // Draw legacy polygon or upgraded Voronoi + glowing field polygons

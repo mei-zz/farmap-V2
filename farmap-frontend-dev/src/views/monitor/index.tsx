@@ -9,7 +9,6 @@ import MonitorListView from "./list/MonitorListView";
 import { permanence } from "@/utils/permanence";
 import PredictPic from "./PredictPic";
 import { useAIContextStore } from "@/store/aiContext";
-import { getMonitorAccessToken } from "./monitorService";
 import { loadFarmCameras, selectedCameraContext, cameraBindingLabel, cameraSourceLabel, type FarmCamera } from "@/features/farm/cameras";
 
 export default function Monitor() {
@@ -30,31 +29,6 @@ export default function Monitor() {
       .finally(() => { if (active) setCameraLoading(false); });
     return () => { active = false; };
   }, [authToken, currentFarm.id]);
-  // Get the user's access token
-  const localAccessToken = permanence.accessToken.useAccessToken();
-  const [accessToken, setAccessToken] = useState<string>("");
-  const [tokenLoading, setTokenLoading] = useState(true);
-  const [tokenError, setTokenError] = useState("");
-  useEffect(() => {
-    let active = true;
-    setTokenLoading(true);
-    setTokenError("");
-    getMonitorAccessToken()
-      .then((token) => {
-        if (!active) return;
-        setAccessToken(token.accessToken);
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setAccessToken("");
-        setTokenError(error instanceof Error ? error.message : "摄像头服务连接失败");
-      })
-      .finally(() => {
-        if (active) setTokenLoading(false);
-      });
-    return () => { active = false; };
-  }, [localAccessToken?.accessToken, localAccessToken?.expiresAt]);
-
   // Select video in monitor list
   const [selectedVideo, setSelectedVideo] = useState<string>(""); // this is the request url for video
   const [selectedDevice, setSelectedDevice] = useState<FarmCamera>();
@@ -78,15 +52,14 @@ export default function Monitor() {
               <BarsOutlined />
               &nbsp;&nbsp;监控列表
               </span>
-              <Tag color={tokenLoading || cameraLoading ? "processing" : accessToken ? "green" : "red"}>
-                {tokenLoading || cameraLoading ? "连接中" : accessToken ? `已连接 · ${cameras.length} 路` : "未连接"}
+              <Tag color={cameraLoading ? "processing" : cameras.length ? "green" : "red"}>
+                {cameraLoading ? "连接中" : cameras.length ? `已连接 · ${cameras.length} 路` : "未连接"}
               </Tag>
             </Flex>
           }
           style={{ flex: "0 0 300px" }}
           styles={{ body: { height: "calc(300px - 100px)" } }}>
           <MonitorListView
-            accessToken={accessToken}
             cameras={cameras}
             onSelect={getSelectVideoUrl}
             onLocate={locateOnMap}
@@ -102,16 +75,13 @@ export default function Monitor() {
           }
           style={{ flex: "1 0 400px" }}
           styles={{ body: { height: "calc(100% - 60px)" } }}>
-          {(tokenError || previewError) && (
+          {previewError && (
             <Alert
               type="warning"
               showIcon
               closable
-              title={tokenError || previewError}
-              onClose={() => {
-                setTokenError("");
-                setPreviewError("");
-              }}
+              title={previewError}
+              onClose={() => setPreviewError("")}
               style={{ marginBottom: 8 }}
             />
           )}

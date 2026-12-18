@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import {
   AlertTriangle,
@@ -60,6 +60,46 @@ const WINDOW_LABEL: Record<WindowLevel, string> = {
   caution: "注意",
   avoid: "不宜",
 };
+
+/** Diagnoses below this confidence are shown as unconfirmed leads, not definite disease names. */
+const LOW_CONFIDENCE_THRESHOLD = 0.7;
+
+function isLowConfidence(confidence?: number): boolean {
+  return typeof confidence === "number" && Number.isFinite(confidence) && confidence < LOW_CONFIDENCE_THRESHOLD;
+}
+
+function confidencePercent(confidence?: number): string {
+  return typeof confidence === "number" && Number.isFinite(confidence)
+    ? `${Math.round(confidence * 100)}%`
+    : "—";
+}
+
+function taskStatusMeta(status?: string): { label: string; cls: string } {
+  const st = (status || "").toUpperCase();
+  if (st === "COMPLETED" || st === "DONE") return { label: "已完工", cls: "is-optimal" };
+  if (st === "IN_PROGRESS" || st === "STARTED") return { label: "执行中", cls: "is-info" };
+  if (st === "BLOCKED") return { label: "前置阻塞", cls: "is-caution" };
+  if (st === "CANCELLED") return { label: "已取消", cls: "is-muted" };
+  if (st === "ASSIGNED") return { label: "已分配", cls: "is-caution" };
+  return { label: "待执行", cls: "is-caution" };
+}
+
+function todayShanghaiKey(): string {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function isOverdueTask(task: { status?: string; scheduledFor?: string }): boolean {
+  const st = (task.status || "").toUpperCase();
+  if (st === "COMPLETED" || st === "DONE" || st === "CANCELLED") return false;
+  const scheduled = (task.scheduledFor || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(scheduled)) return false;
+  return scheduled < todayShanghaiKey();
+}
 
 const SIGNAL_KEY_LABELS: Record<string, string> = {
   rainfall_24h: "24小时降雨",
@@ -268,10 +308,23 @@ export default function MonitoringWorkspace() {
   const [loading, setLoading] = useState(true);
   const [reschedulingId, setReschedulingId] = useState<string>();
   const [toastMsg, setToastMsg] = useState<string>();
+  const loadedFarmRef = useRef<number>();
 
   const effectiveFarmId = farm.id > 0 ? farm.id : 7;
 
   const loadAll = useCallback(async () => {
+    // Drop stale farm data immediately when switching farms so old content never lingers.
+    if (loadedFarmRef.current !== undefined && loadedFarmRef.current !== effectiveFarmId) {
+      setCenterData(undefined);
+      setAgriculture(undefined);
+      setMaturityRuns([]);
+      setSelectedDiagnosisId(undefined);
+      setSelectedDayIndex(0);
+      setRiskFilter("all");
+      setTaskSearch("");
+      setTaskPriorityFilter("all");
+    }
+    loadedFarmRef.current = effectiveFarmId;
     setLoading(true);
     try {
       const authHeader = { Authorization: `Bearer ${permanence.token.useToken()}` };
@@ -445,9 +498,22 @@ export default function MonitoringWorkspace() {
   };
 
   const farmLabel = farm.id > 0 && farm.name !== "未选择农场" ? farm.name : "巫山脆李基地";
-  const openTasksCount = (centerData?.taskStats.open ?? 0) + (centerData?.taskStats.inProgress ?? 0);
-  const completedTasksCount = centerData?.taskStats.completed ?? 0;
-  const totalTasksCount = centerData?.taskStats.total ?? 0;
+  const taskCounts = useMemo(() => {
+    let open = 0, inProgress = 0, blocked = 0, completed = 0, cancelled = 0;
+    for (const task of centerData?.tasks ?? []) {
+      const st = (task.status || "").toUpperCase();
+      if (st === "COMPLETED" || st === "DONE") completed++;
+      else if (st === "CANCELLED") cancelled++;
+      else if (st === "BLOCKED") blocked++;
+      else if (st === "IN_PROGRESS" || st === "STARTED") inProgress++;
+      else open++;
+    }
+    return { open, inProgress, blocked, completed, cancelled, total: open + inProgress + blocked + completed + cancelled };
+  }, [centerData?.tasks]);
+  const openTasksCount = taskCounts.open + taskCounts.inProgress + taskCounts.blocked;
+  const completedTasksCount = taskCounts.completed;
+  const cancelledTasksCount = taskCounts.cancelled;
+  const totalTasksCount = taskCounts.total;
   const completionPct = totalTasksCount > 0 ? Math.round((completedTasksCount / totalTasksCount) * 100) : 0;
   const signalRules = centerData?.signalRules ?? [];
   const visibleRules = showAllRules ? signalRules : signalRules.slice(0, 5);
@@ -519,7 +585,7 @@ export default function MonitoringWorkspace() {
                 {todayWindow
                   ? `今日气象 ${todayWindow.condition}（${todayWindow.tempRange}），打药窗口「${WINDOW_LABEL[todayWindow.spray]}」；`
                   : "已同步最新气象与农情规则；"}
-                当前有 <strong>{highRiskCount}</strong> 条高风险视觉诊断待复核、<strong>{openTasksCount}</strong> 项待办农事工单。
+                当前有 <strong>{highRiskCount}</strong> 条高风险视觉诊断待复核、<strong>{openTasksCount}</strong> 项未完成农事工单（共 {totalTasksCount} 条台账）。
               </span>
             </div>
             <div className="mc-brief-actions">
@@ -608,9 +674,12 @@ export default function MonitoringWorkspace() {
               <div className="mc-kpi-ring-copy">
                 <span className="mc-kpi-label">农事工单闭环进度</span>
                 <div className="mc-kpi-value">
-                  {openTasksCount} 待办 · {completedTasksCount} 已完工
+                  {openTasksCount} 未完成 · {completedTasksCount} 已完工
                 </div>
-                <span className="mc-kpi-sub">共 {totalTasksCount} 条全生命周期台账</span>
+                <span className="mc-kpi-sub">
+                  共 {totalTasksCount} 条台账（待执行 {taskCounts.open} · 执行中 {taskCounts.inProgress} · 阻塞 {taskCounts.blocked}
+                  {cancelledTasksCount > 0 ? ` · 已取消 ${cancelledTasksCount}` : ""}）
+                </span>
               </div>
               <CompletionRing percent={completionPct} />
             </button>
@@ -656,7 +725,7 @@ export default function MonitoringWorkspace() {
                           <span>采收</span>
                         </div>
                         {workWindows.map((w, idx) => {
-                          const isGolden = w.spray === "optimal";
+                          const isGolden = w.spray === "optimal" && !/雨|雪|雷/.test(w.condition);
                           const isSelected = idx === selectedDayIndex;
                           return (
                             <button
@@ -732,7 +801,7 @@ export default function MonitoringWorkspace() {
               <section className="mc-card">
                 <div className="mc-card-head">
                   <h2><ShieldAlert size={16} /> 农情预警规则库</h2>
-                  <span className="mc-card-sub">实时生效 {signalRules.length} 条</span>
+                  <span className="mc-card-sub">当前作物生效 {signalRules.length} 条</span>
                 </div>
                 <div className="mc-rule-list">
                   {visibleRules.map((rule) => {
@@ -863,13 +932,14 @@ export default function MonitoringWorkspace() {
                   </div>
                 ) : (
                   <div className="mc-inbox-grid">
-                    {filteredDiagnoses.slice(0, 12).map((item) => {
+                    {filteredDiagnoses.slice(0, 24).map((item) => {
                       const badge = riskBadge(item.riskLevel);
                       const isSelected = activeDiagnosis?.diagnosisId === item.diagnosisId;
+                      const lowConfidence = isLowConfidence(item.confidence);
                       return (
                         <article
                           key={item.diagnosisId}
-                          className={`mc-inbox-card mc-inbox-card--selectable is-${badge.tone}${isSelected ? " is-selected" : ""}`}
+                          className={`mc-inbox-card mc-inbox-card--selectable is-${badge.tone}${isSelected ? " is-selected" : ""}${lowConfidence ? " is-low-confidence" : ""}`}
                           onClick={() => setSelectedDiagnosisId(item.diagnosisId)}
                         >
                           <div className="mc-inbox-top">
@@ -877,13 +947,20 @@ export default function MonitoringWorkspace() {
                             <div className="mc-inbox-badges">
                               <span className={`mc-pill ${badge.cls}`}>{badge.text}</span>
                               {typeof item.confidence === "number" && (
-                                <span className="mc-conf-pill">置信度 {Math.round(item.confidence * 100)}%</span>
+                                <span className="mc-conf-pill">置信度 {confidencePercent(item.confidence)}</span>
                               )}
+                              {lowConfidence && <span className="mc-pill is-caution">低置信度 · 待复核</span>}
                             </div>
                           </div>
+                          {item.title && (
+                            <p className="mc-inbox-title">
+                              {lowConfidence ? "待确认方向：" : "初步结论："}{formatDiagnosisSummary(item.title)}
+                            </p>
+                          )}
                           {item.imageUrl && (
                             <div className="mc-inbox-thumb">
-                              <img src={item.imageUrl} alt={formatFieldLabel(item.fieldId)} loading="lazy" />
+                              <img src={item.imageUrl} alt={`${formatFieldLabel(item.fieldId)} 现场原图`} loading="lazy" />
+                              <span className="mc-inbox-thumb__tag">现场原图</span>
                             </div>
                           )}
                           <p className="mc-inbox-summary">{formatDiagnosisSummary(item.summary)}</p>
@@ -927,6 +1004,14 @@ export default function MonitoringWorkspace() {
 
               {activeDiagnosis && (() => {
                 const badge = riskBadge(activeDiagnosis.riskLevel);
+                const lowConfidence = isLowConfidence(activeDiagnosis.confidence);
+                const gallery = (activeDiagnosis.imageUrls?.length
+                  ? activeDiagnosis.imageUrls
+                  : activeDiagnosis.imageUrl
+                    ? [activeDiagnosis.imageUrl]
+                    : []).filter(Boolean);
+                const confidenceText = confidencePercent(activeDiagnosis.confidence);
+                const knownTitle = activeDiagnosis.title ? formatDiagnosisSummary(activeDiagnosis.title) : "";
                 return (
                   <aside className="mc-card mc-triage-detail" aria-label="视觉诊断精检详情">
                     <div className="mc-triage-detail__head">
@@ -934,24 +1019,51 @@ export default function MonitoringWorkspace() {
                         <h3>
                           {formatFieldLabel(activeDiagnosis.fieldId)} · {formatCropLabel(activeDiagnosis.crop)}
                         </h3>
+                        {knownTitle && (
+                          <p className="mc-triage-detail__title">
+                            {lowConfidence ? "待确认方向：" : "初步结论："}{knownTitle}
+                          </p>
+                        )}
                         <small>
                           检测时间：{(activeDiagnosis.createdAt || "").slice(0, 16) || "近期"}
                           {typeof activeDiagnosis.confidence === "number"
-                            ? ` · 置信度 ${Math.round(activeDiagnosis.confidence * 100)}%`
+                            ? ` · 置信度 ${confidenceText}`
                             : ""}
                         </small>
                       </div>
                       <span className={`mc-pill ${badge.cls}`}>{badge.text}</span>
                     </div>
 
-                    {activeDiagnosis.imageUrl ? (
-                      <div className="mc-triage-detail__media">
-                        <img src={activeDiagnosis.imageUrl} alt={formatFieldLabel(activeDiagnosis.fieldId)} />
+                    {lowConfidence && (
+                      <div className="mc-low-conf-banner" role="note">
+                        <AlertTriangle size={16} />
+                        <div>
+                          <strong>低置信度诊断（{confidenceText}），尚不能作为确诊病名</strong>
+                          <span>
+                            该结论低于 {Math.round(LOW_CONFIDENCE_THRESHOLD * 100)}% 复核阈值。请先对照现场原图核验，再由专家复核后决定是否处置。
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {gallery.length > 0 ? (
+                      <div className={`mc-triage-detail__media${gallery.length > 1 ? " is-multi" : ""}`}>
+                        <div className="mc-triage-detail__gallery">
+                          {gallery.slice(0, 4).map((url, index) => (
+                            <img
+                              key={`${url}-${index}`}
+                              src={url}
+                              alt={`${formatFieldLabel(activeDiagnosis.fieldId)} 现场原图 ${index + 1}`}
+                              loading="lazy"
+                            />
+                          ))}
+                        </div>
+                        <span className="mc-triage-detail__media-caption">现场原图核验 · 共 {gallery.length} 张</span>
                       </div>
                     ) : (
                       <div className="mc-triage-detail__placeholder">
                         <ImageOff size={20} />
-                        <span>该诊断记录未附带现场原图，以下为结构化农艺诊断结论</span>
+                        <span>该诊断记录未附带现场原图，无法完成原图核验；请现场补拍后再复核。</span>
                       </div>
                     )}
 
@@ -964,15 +1076,26 @@ export default function MonitoringWorkspace() {
                       <button
                         type="button"
                         className="mc-btn-primary-full"
-                        onClick={() =>
+                        onClick={() => {
+                          if (lowConfidence) {
+                            navigate(`/diagnosis/${encodeURIComponent(activeDiagnosis.diagnosisId)}`);
+                            return;
+                          }
                           askWithPrompt(
                             `基于诊断记录 ${activeDiagnosis.diagnosisId}（${activeDiagnosis.fieldId || farmLabel}，风险：${badge.text}，结论：${(activeDiagnosis.summary || "").slice(0, 80)}），请生成一条可执行的农事防治工单并推荐适宜打药窗口。`,
-                          )
-                        }
+                          );
+                        }}
                       >
-                        <ClipboardList size={15} /> 一键转为农事处置工单
+                        <ClipboardList size={15} /> {lowConfidence ? "查看原图并提交专家复核" : "一键转为农事处置工单"}
                       </button>
                       <div className="mc-triage-detail__sub-actions">
+                        <button
+                          type="button"
+                          className="mc-btn-outline"
+                          onClick={() => navigate(`/diagnosis/${encodeURIComponent(activeDiagnosis.diagnosisId)}`)}
+                        >
+                          <BookOpen size={13} /> 查看诊断详情与原图
+                        </button>
                         <button
                           type="button"
                           className="mc-btn-outline"
@@ -1025,7 +1148,7 @@ export default function MonitoringWorkspace() {
                 className={`mc-filter-pill${opsScope === "all" && opsSubView === "tasks" ? " is-active" : ""}`}
                 onClick={() => { setOpsScope("all"); setOpsSubView("tasks"); }}
               >
-                全基地工单 ({totalTasksCount})
+                本场全部工单 ({totalTasksCount})
               </button>
               {(
                 [
@@ -1061,7 +1184,7 @@ export default function MonitoringWorkspace() {
                 <div className="mc-ledger-head">
                   <div className="mc-ledger-title">
                     <h2>农事任务台账</h2>
-                    <span className="mc-pill is-info">{openTasksCount} 项进行中</span>
+                    <span className="mc-pill is-info">{openTasksCount} 项未完成 / 共 {totalTasksCount} 项</span>
                   </div>
                   <div className="mc-ledger-tools">
                     <label className="mc-search-input">
@@ -1116,23 +1239,9 @@ export default function MonitoringWorkspace() {
                           </td>
                         </tr>
                       ) : (
-                        filteredAllTasks.slice(0, 20).map((t) => {
-                          const stCls =
-                            t.status === "COMPLETED"
-                              ? "is-optimal"
-                              : t.status === "IN_PROGRESS"
-                                ? "is-info"
-                                : t.status === "CANCELLED"
-                                  ? "is-muted"
-                                  : "is-caution";
-                          const stLabel =
-                            t.status === "COMPLETED"
-                              ? "已完工"
-                              : t.status === "IN_PROGRESS"
-                                ? "执行中"
-                                : t.status === "CANCELLED"
-                                  ? "已取消"
-                                  : "待执行";
+                        filteredAllTasks.map((t) => {
+                          const statusMeta = taskStatusMeta(t.status);
+                          const overdue = isOverdueTask(t);
                           const pr = formatPriority(t.priority);
                           return (
                             <tr key={t.taskId}>
@@ -1141,7 +1250,12 @@ export default function MonitoringWorkspace() {
                                 {t.goal && <div className="mc-task-goal">{t.goal}</div>}
                               </td>
                               <td>{formatFieldLabel(t.fieldId)}</td>
-                              <td><span className={`mc-pill ${stCls}`}>{stLabel}</span></td>
+                              <td>
+                                <span className="mc-task-status-cell">
+                                  <span className={`mc-pill ${statusMeta.cls}`}>{statusMeta.label}</span>
+                                  {overdue && <span className="mc-pill is-avoid">已逾期</span>}
+                                </span>
+                              </td>
                               <td>
                                 <span className={`mc-priority-dot ${pr.cls}`}>
                                   <i aria-hidden="true" />
@@ -1170,7 +1284,9 @@ export default function MonitoringWorkspace() {
                   </table>
                 </div>
                 <div className="mc-ledger-foot">
-                  共 {filteredAllTasks.length} 条记录
+                  {filteredAllTasks.length === totalTasksCount
+                    ? `共 ${totalTasksCount} 条记录`
+                    : `当前显示 ${filteredAllTasks.length} 条 / 共 ${totalTasksCount} 条记录`}
                 </div>
               </>
             ) : (

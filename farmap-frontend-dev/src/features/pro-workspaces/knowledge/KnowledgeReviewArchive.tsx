@@ -49,9 +49,25 @@ type CaseItem = {
   [key: string]: unknown;
 };
 
+type DiagnosisItem = {
+  diagnosisId: string;
+  sourceRunId?: string;
+  farmId?: number;
+  fieldId?: string;
+  crop?: string;
+  status?: string;
+  riskLevel?: string;
+  confidence?: number;
+  summary?: string;
+  mode?: string;
+  createdAt?: string;
+  title?: string;
+  imageUrl?: string;
+};
+
 type QueueItem = {
   id: string;
-  kind: "review" | "case";
+  kind: "review" | "case" | "diagnosis";
   title: string;
   fieldId?: string;
   fieldName?: string;
@@ -61,9 +77,24 @@ type QueueItem = {
   imageUrl?: string;
   review?: ExpertReviewRecord;
   caseItem?: CaseItem;
+  diagnosisItem?: DiagnosisItem;
 };
 
 type ReviewFilter = "all" | "pending" | "archived" | "attention";
+
+const LOW_CONFIDENCE_THRESHOLD = 0.7;
+
+function polishReviewText(value: string): string {
+  return value
+    .replace(/field-wushan-plum-[a-z-]+/gi, "巫山脆李监测区")
+    .replace(/field-[0-9a-f-]{16,}/gi, "示范监测片区")
+    .replace(/（\s*plum\s*）|\(\s*plum\s*\)/gi, "（巫山脆李）")
+    .replace(/（\s*citrus\s*）|\(\s*citrus\s*\)/gi, "（柑橘）")
+    .replace(/（\s*rice\s*）|\(\s*rice\s*\)/gi, "（水稻）")
+    .replace(/\bplum\b/gi, "巫山脆李")
+    .replace(/\bcitrus\b/gi, "柑橘")
+    .replace(/\brice\b/gi, "水稻");
+}
 
 const FILTERS: Array<{ key: ReviewFilter; label: string }> = [
   { key: "all", label: "全部记录" },
@@ -103,14 +134,14 @@ function objectValue(value: unknown, keys: string[]): unknown {
 
 function formatDiagnosis(value: unknown): string {
   if (value === undefined || value === null || value === "") return "尚未记录 AI 诊断结论";
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return polishReviewText(value);
   if (Array.isArray(value)) return value.map(formatDiagnosis).filter(Boolean).join("；");
   if (typeof value === "object") {
     const text = objectValue(value, ["summary", "conclusion", "diagnosis", "text", "title", "label", "description"]);
     if (text !== undefined) return formatDiagnosis(text);
     return "已记录结构化 AI 诊断，展开技术信息可查看完整依据。";
   }
-  return String(value);
+  return polishReviewText(String(value));
 }
 
 function formatList(value: unknown): string[] {
@@ -206,6 +237,7 @@ export function KnowledgeReviewArchive({
   const currentFarmId = useAIContextStore((state) => state.context.currentFarm.id);
   const [reviews, setReviews] = useState<ExpertReviewRecord[]>([]);
   const [cases, setCases] = useState<CaseItem[]>([]);
+  const [diagnoses, setDiagnoses] = useState<DiagnosisItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [filter, setFilter] = useState<ReviewFilter>("all");
@@ -220,16 +252,16 @@ export function KnowledgeReviewArchive({
     if (currentFarmId <= 0) {
       setReviews([]);
       setCases([]);
+      setDiagnoses([]);
       return;
     }
     setLoading(true);
     setError(undefined);
     const auth = { Authorization: `Bearer ${permanence.token.useToken()}` };
     const params = new URLSearchParams({ farmId: String(currentFarmId) });
-    const [reviewResult, caseResult] = await Promise.allSettled([
-      listExpertReviewsV2()
-        .then(normalizeExpertReviews)
-        .catch(() => listExpertReviews().then(normalizeExpertReviews)),
+    const [reviewResult, legacyResult, caseResult, diagnosisResult] = await Promise.allSettled([
+      listExpertReviewsV2().then(normalizeExpertReviews),
+      listExpertReviews().then(normalizeExpertReviews),
       req
         .get<{ data?: { items?: CaseItem[] }; msg?: string }>(
           `/api/historical-cases/library?${params.toString()}`,
@@ -241,12 +273,33 @@ export function KnowledgeReviewArchive({
           }
           return response.data.items;
         }),
+      req
+        .get<{ data?: { items?: DiagnosisItem[] }; msg?: string }>(
+          `/api/farms/${currentFarmId}/diagnoses?limit=20`,
+          auth,
+        )
+        .then((response) => Array.isArray(response.data?.items) ? response.data.items : []),
     ]);
-    if (reviewResult.status === "fulfilled") setReviews(reviewResult.value);
-    else setReviews([]);
+    const mergedReviews: ExpertReviewRecord[] = [];
+    if (reviewResult.status === "fulfilled") mergedReviews.push(...reviewResult.value);
+    if (legacyResult.status === "fulfilled") {
+      for (const legacy of legacyResult.value) {
+        if (!mergedReviews.some((item) => item.diagnosisId === legacy.diagnosisId)) {
+          mergedReviews.push(legacy);
+        }
+      }
+    }
+    setReviews(mergedReviews);
     if (caseResult.status === "fulfilled") setCases(caseResult.value);
     else setCases([]);
-    if (reviewResult.status === "rejected" && caseResult.status === "rejected") {
+    if (diagnosisResult.status === "fulfilled") setDiagnoses(diagnosisResult.value);
+    else setDiagnoses([]);
+    if (
+      reviewResult.status === "rejected"
+      && legacyResult.status === "rejected"
+      && caseResult.status === "rejected"
+      && diagnosisResult.status === "rejected"
+    ) {
       setError("复核与案例数据暂不可用，请稍后重试。");
     }
     setLoading(false);
@@ -258,7 +311,7 @@ export function KnowledgeReviewArchive({
     const reviewItems: QueueItem[] = reviews.map((review) => {
       const field = reviewField(review);
       return {
-        id: review.reviewId ?? review.diagnosisId,
+        id: `review:${review.reviewId ?? review.diagnosisId}`,
         kind: "review",
         title: `诊断 ${shortId(review.diagnosisId)}`,
         fieldId: field.fieldId,
@@ -270,8 +323,23 @@ export function KnowledgeReviewArchive({
         review,
       };
     });
+    const reviewedDiagnosisIds = new Set(reviews.map((review) => review.diagnosisId));
+    const diagnosisItems: QueueItem[] = diagnoses
+      .filter((item) => item.diagnosisId && !reviewedDiagnosisIds.has(item.diagnosisId))
+      .map((item) => ({
+        id: `dx:${item.diagnosisId}`,
+        kind: "diagnosis" as const,
+        title: item.title ? polishReviewText(item.title) : `诊断 ${shortId(item.diagnosisId)}`,
+        fieldId: item.fieldId,
+        fieldName: item.fieldId,
+        status: "PENDING",
+        time: item.createdAt,
+        confidence: confidenceOf(item.confidence),
+        imageUrl: item.imageUrl,
+        diagnosisItem: item,
+      }));
     const caseItems: QueueItem[] = cases.map((item, index) => ({
-      id: valueText(item.caseId) ?? valueText(item.id) ?? `case-${index}`,
+      id: `case:${valueText(item.caseId) ?? valueText(item.id) ?? index}`,
       kind: "case",
       title: valueText(item.title) ?? valueText(item.summary) ?? "历史案例",
       fieldId: valueText(item.fieldId),
@@ -282,13 +350,17 @@ export function KnowledgeReviewArchive({
       imageUrl: imageOfCase(item),
       caseItem: item,
     }));
-    return [...reviewItems, ...caseItems].sort((left, right) =>
+    return [...diagnosisItems, ...reviewItems, ...caseItems].sort((left, right) =>
       String(right.time ?? "").localeCompare(String(left.time ?? "")),
     );
-  }, [cases, reviews]);
+  }, [cases, diagnoses, reviews]);
 
-  const pending = queue.filter((item) => item.kind === "review" && ["PENDING", "IN_REVIEW"].includes(item.status));
-  const archived = queue.filter((item) => item.kind === "case" || ["CONFIRMED", "CORRECTED"].includes(item.status));
+  const isPendingItem = (item: QueueItem) =>
+    item.kind === "diagnosis" || (item.kind === "review" && ["PENDING", "IN_REVIEW"].includes(item.status));
+  const isArchivedItem = (item: QueueItem) =>
+    item.kind === "case" || (item.kind === "review" && ["CONFIRMED", "CORRECTED"].includes(item.status));
+  const pending = queue.filter(isPendingItem);
+  const archived = queue.filter(isArchivedItem);
   const fields = new Set(
     queue
       .map((item) => fieldLabel(item.fieldId, item.fieldName))
@@ -298,11 +370,11 @@ export function KnowledgeReviewArchive({
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return queue.filter((item) => {
-      if (filter === "pending" && !(item.kind === "review" && ["PENDING", "IN_REVIEW"].includes(item.status))) return false;
-      if (filter === "archived" && !(item.kind === "case" || ["CONFIRMED", "CORRECTED"].includes(item.status))) return false;
-      if (filter === "attention" && !(item.kind === "review" && (item.status === "IN_REVIEW" || (item.confidence !== undefined && item.confidence < 0.8)))) return false;
+      if (filter === "pending" && !(item.kind === "diagnosis" || (item.kind === "review" && ["PENDING", "IN_REVIEW"].includes(item.status)))) return false;
+      if (filter === "archived" && !(item.kind === "case" || (item.kind === "review" && ["CONFIRMED", "CORRECTED"].includes(item.status)))) return false;
+      if (filter === "attention" && !(item.kind === "diagnosis" && item.confidence !== undefined && item.confidence < 0.8) && !(item.kind === "review" && (item.status === "IN_REVIEW" || (item.confidence !== undefined && item.confidence < 0.8)))) return false;
       if (!query) return true;
-      return `${item.title} ${item.fieldId ?? ""} ${item.fieldName ?? ""} ${item.review?.diagnosisId ?? ""}`
+      return `${item.title} ${item.fieldId ?? ""} ${item.fieldName ?? ""} ${item.review?.diagnosisId ?? ""} ${item.diagnosisItem?.summary ?? ""}`
         .toLowerCase()
         .includes(query);
     });
@@ -319,6 +391,8 @@ export function KnowledgeReviewArchive({
   const selected = filtered.find((item) => item.id === selectedId) ?? filtered[0];
   const review = selected?.kind === "review" ? selected.review : undefined;
   const caseItem = selected?.kind === "case" ? selected.caseItem : undefined;
+  const diagnosisItem = selected?.kind === "diagnosis" ? selected.diagnosisItem : undefined;
+  const selectedLowConfidence = selected?.confidence !== undefined && selected.confidence < LOW_CONFIDENCE_THRESHOLD;
 
   useEffect(() => {
     setCorrecting(false);
@@ -328,7 +402,11 @@ export function KnowledgeReviewArchive({
 
   const citations = useMemo(() => {
     if (!selected) return [];
-    const ids = review ? evidenceIds(review.evidence) : [caseItem?.diagnosisId, caseItem?.title].filter((item): item is string => Boolean(item));
+    const ids = review
+      ? evidenceIds(review.evidence)
+      : diagnosisItem
+        ? [diagnosisItem.diagnosisId, diagnosisItem.title, diagnosisItem.summary].filter((item): item is string => Boolean(item))
+        : [caseItem?.diagnosisId, caseItem?.title].filter((item): item is string => Boolean(item));
     const nodes = (graph?.nodes ?? []).filter(
       (node) =>
         ids.includes(node.id) ||
@@ -336,7 +414,7 @@ export function KnowledgeReviewArchive({
         ids.some((id) => node.label.includes(id) || id.includes(node.label)),
     );
     return nodes.slice(0, 4);
-  }, [caseItem, graph?.nodes, review, selected]);
+  }, [caseItem, diagnosisItem, graph?.nodes, review, selected]);
 
   const saveReview = async (decision: "CONFIRMED" | "CORRECTED") => {
     if (!review) return;
@@ -366,6 +444,36 @@ export function KnowledgeReviewArchive({
       await loadData();
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "复核提交失败，请稍后重试。");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitDiagnosisReview = async () => {
+    if (!diagnosisItem) return;
+    setSaving(true);
+    setNotice(undefined);
+    try {
+      await saveExpertReviewRecord(diagnosisItem.diagnosisId, {
+        decision: "IN_REVIEW",
+        aiDiagnosis: {
+          id: diagnosisItem.diagnosisId,
+          title: diagnosisItem.title,
+          summary: diagnosisItem.summary,
+          confidence: diagnosisItem.confidence,
+          fieldId: diagnosisItem.fieldId,
+          crop: diagnosisItem.crop,
+          riskLevel: diagnosisItem.riskLevel,
+          imageUrl: diagnosisItem.imageUrl,
+        },
+        expertDiagnosis: null,
+        evidence: [],
+        recommendations: [],
+      });
+      setNotice("已提交专家复核，待复核队列已同步，请等待专家确认或修正。");
+      await loadData();
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : "提交专家复核失败，请稍后重试。");
     } finally {
       setSaving(false);
     }
@@ -474,11 +582,12 @@ export function KnowledgeReviewArchive({
               <>
                 <div className="kc-case-detail-head">
                   <div>
-                    <span className="kc-eyebrow">{selected.kind === "review" ? "专家复核" : "案例归档"}</span>
+                    <span className="kc-eyebrow">{selected.kind === "review" ? "专家复核" : selected.kind === "diagnosis" ? "AI 诊断 · 待复核" : "案例归档"}</span>
                     <h3>{selected.title}</h3>
                     <p>
                       {fieldLabel(selected.fieldId, selected.fieldName)} · {timeText(selected.time)}
                       {selected.confidence !== undefined ? ` · ${Math.round(selected.confidence * 100)}% 置信度` : ""}
+                      {selectedLowConfidence ? " · 低置信度，病名仅作待排查方向" : ""}
                     </p>
                   </div>
                   <span className={`kc-status-badge is-${statusMeta(selected.status).tone}`}>
@@ -489,9 +598,9 @@ export function KnowledgeReviewArchive({
                 <div className="kc-case-body">
                   <div className="kc-case-photo">
                     {selected.imageUrl ? (
-                      <img src={selected.imageUrl} alt={`${selected.title} 现场图片`} loading="lazy" referrerPolicy="no-referrer" />
+                      <img src={selected.imageUrl} alt={`${selected.title} 现场原图`} loading="lazy" referrerPolicy="no-referrer" />
                     ) : (
-                      <div className="kc-photo-placeholder"><ImageIcon size={24} /><span>现场图片暂未归档</span></div>
+                      <div className="kc-photo-placeholder"><ImageIcon size={24} /><span>{diagnosisItem ? "现场原图暂未归档，请进入诊断详情核验" : "现场图片暂未归档"}</span></div>
                     )}
                     <div className="kc-case-photo-meta">
                       <span><MapPin size={13} /> {fieldLabel(selected.fieldId, selected.fieldName)}</span>
@@ -517,6 +626,29 @@ export function KnowledgeReviewArchive({
                         <div className="kc-finding-block">
                           <span><Edit3 size={15} /> 专家判断</span>
                           <p className="kc-finding-clamped" title={formatDiagnosis(review.expertDiagnosis ?? review.after)}>{formatDiagnosis(review.expertDiagnosis ?? review.after)}</p>
+                        </div>
+                      </>
+                    ) : diagnosisItem ? (
+                      <>
+                        {selectedLowConfidence && (
+                          <div className="kc-review-notice kc-review-notice--warning">
+                            <AlertTriangle size={15} />
+                            低置信度诊断（{Math.round((diagnosisItem.confidence ?? 0) * 100)}%）：病名仅作待排查方向，请先对照现场原图核验，再提交专家复核。
+                          </div>
+                        )}
+                        <div className="kc-finding-block">
+                          <span><Stethoscope size={15} /> AI 初步方向</span>
+                          <p className="kc-finding-clamped">
+                            {diagnosisItem.title ? polishReviewText(diagnosisItem.title) : `诊断 ${shortId(diagnosisItem.diagnosisId)}`}
+                          </p>
+                        </div>
+                        <div className="kc-finding-block">
+                          <span><FileText size={15} /> 诊断摘要</span>
+                          <p className="kc-finding-clamped">{formatDiagnosis(diagnosisItem.summary) || "暂无文字摘要，请打开诊断详情查看证据链。"}</p>
+                        </div>
+                        <div className="kc-finding-block">
+                          <span><Edit3 size={15} /> 专家判断</span>
+                          <p className="kc-muted">尚未提交专家复核，复核后此处将记录确认或修正结论。</p>
                         </div>
                       </>
                     ) : (
@@ -547,6 +679,25 @@ export function KnowledgeReviewArchive({
                   </div>
                 </div>
 
+                {diagnosisItem && (
+                  <div className="kc-case-actions">
+                    <button
+                      type="button"
+                      className="kc-secondary-button"
+                      onClick={() => navigate(`/diagnosis/${encodeURIComponent(diagnosisItem.diagnosisId)}`)}
+                    >
+                      <ImageIcon size={15} /> 查看诊断详情与原图
+                    </button>
+                    <button
+                      type="button"
+                      className="kc-primary-button"
+                      disabled={saving}
+                      onClick={() => void submitDiagnosisReview()}
+                    >
+                      {saving ? <Loader2 size={15} className="kc-spin" /> : <ShieldCheck size={15} />} 提交专家复核
+                    </button>
+                  </div>
+                )}
                 {review && (
                   <div className="kc-case-actions">
                     {correcting && (

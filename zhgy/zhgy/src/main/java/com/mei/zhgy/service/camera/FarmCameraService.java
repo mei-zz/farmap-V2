@@ -116,6 +116,23 @@ public class FarmCameraService {
         return camera;
     }
 
+    /** Resolves an active device serial inside the actor's accessible farms. */
+    public FarmCamera getBySerial(String serial, Long actorId) {
+        if (serial == null || serial.isBlank()) {
+            throw new FieldAccessException(400, "CAMERA_SERIAL_REQUIRED", "deviceSerial is required");
+        }
+        ensureSchema();
+        seedRegistry();
+        List<FarmCamera> cameras = jdbc.query(
+                "SELECT c.camera_id,c.serial,c.name,c.farm_id,c.field_id,ff.name AS field_name,ff.crop,ff.growth_stage,ff.area AS field_area,ff.source_mode AS field_source_mode,c.point_id,c.longitude,c.latitude,c.source_longitude,c.source_latitude,c.binding_distance_meters,c.binding_status,c.binding_method,c.status,f.name AS farm_name " +
+                        "FROM farm_cameras c JOIN farm f ON f.id=c.farm_id LEFT JOIN farm_fields ff ON ff.field_id=c.field_id WHERE c.serial=? AND c.status='ACTIVE'",
+                (rs, rowNum) -> map(rs, rs.getString("farm_name")), serial.trim());
+        if (cameras.isEmpty()) throw new FieldAccessException(404, "CAMERA_NOT_FOUND", "camera not found");
+        FarmCamera camera = cameras.get(0);
+        farmAccess.requireFarm(camera.farmId(), actorId);
+        return camera;
+    }
+
     private FarmCamera map(ResultSet rs, String farmName) throws java.sql.SQLException {
         return new FarmCamera(
                 rs.getString("camera_id"), rs.getString("serial"), rs.getString("name"),

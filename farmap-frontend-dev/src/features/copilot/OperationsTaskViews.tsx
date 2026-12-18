@@ -41,7 +41,7 @@ type CalendarEvent = {
 const TIME_ZONE = "Asia/Shanghai";
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 const EMPTY_TASKS: OperationsTaskViewItem[] = [];
-const EMPTY_COUNTS: OperationsTaskViewCounts = { total: 0, pending: 0, inProgress: 0, completed: 0 };
+const EMPTY_COUNTS: OperationsTaskViewCounts = { total: 0, pending: 0, inProgress: 0, blocked: 0, completed: 0, cancelled: 0 };
 const STATUS_LABELS: Record<OperationsTaskStatus, string> = {
   BLOCKED: "前置阻塞",
   OPEN: "待处理",
@@ -200,6 +200,12 @@ function canSchedule(task: OperationsTaskViewItem): boolean {
     && task.version >= 0;
 }
 
+function isTaskOverdue(task: OperationsTaskViewItem): boolean {
+  if (task.status === "COMPLETED" || task.status === "CANCELLED") return false;
+  const scheduled = dateKeyFromValue(task.scheduledFor);
+  return Boolean(scheduled && scheduled < todayDateKey());
+}
+
 
 function searchableText(task: OperationsTaskViewItem): string {
   return [
@@ -312,6 +318,7 @@ function TaskCard({
         <div className="farmap-ops-view__task-title-row">
           <h4 id={titleId}>{task.title}</h4>
           <StatusBadge status={task.status} />
+          {isTaskOverdue(task) && <span className="farmap-ops-view__overdue">已逾期</span>}
         </div>
         <div className="farmap-ops-view__task-meta">
           <span className={`farmap-ops-view__task-date${primaryDate.value ? "" : " is-empty"}`}>
@@ -763,7 +770,9 @@ export function OperationsTaskView({
       <div><dt>任务总数</dt><dd>{data ? counts.total : "—"}</dd></div>
       <div><dt>待执行</dt><dd>{data ? counts.pending : "—"}</dd></div>
       <div><dt>执行中</dt><dd>{data ? counts.inProgress : "—"}</dd></div>
+      <div><dt>前置阻塞</dt><dd>{data ? counts.blocked : "—"}</dd></div>
       <div><dt>已完成</dt><dd>{data ? counts.completed : "—"}</dd></div>
+      <div><dt>已取消</dt><dd>{data ? counts.cancelled : "—"}</dd></div>
     </dl>
 
     {notice && <p className="farmap-ops-view__notice" role="status">{notice}</p>}

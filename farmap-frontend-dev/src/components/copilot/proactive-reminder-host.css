@@ -281,3 +281,76 @@
   gap: 6px;
   padding-top: 2px;
 }
+
+/* Narrow screens: keep reminder surfaces inside the viewport and away from the composer. */
+@media (max-width: 680px) {
+  .fm-proactive-popover {
+    position: fixed;
+    top: 58px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 76px);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .fm-proactive-popover__head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    padding: 10px 12px;
+  }
+
+  .fm-proactive-popover__head-actions {
+    flex-wrap: wrap;
+  }
+
+  .fm-proactive-popover__list {
+    max-height: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .fm-proactive-toast {
+    position: fixed;
+    top: 58px;
+    left: 12px;
+    right: 12px;
+    bottom: auto;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 76px);
+    overflow-y: auto;
+    padding: 12px 14px;
+  }
+
+  .fm-proactive-toast__actions button {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 34px;
+  }
+}
+
+@media (max-width: 400px) {
+  .fm-proactive-popover {
+    top: 52px;
+    left: 8px;
+    right: 8px;
+    max-height: calc(100dvh - 64px);
+  }
+
+  .fm-proactive-toast {
+    top: 52px;
+    left: 8px;
+    right: 8px;
+    max-height: calc(100dvh - 64px);
+  }
+
+  .fm-proactive-popover__head > div:first-child {
+    flex-wrap: wrap;
+  }
+}
